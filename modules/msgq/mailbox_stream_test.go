@@ -11,105 +11,11 @@ import (
 	"google.golang.org/grpc"
 )
 
-type mailboxReadClient struct {
-	grpc.BidiStreamingClient[msgqpb.MailboxStreamRequest, msgqpb.MailboxStreamResponse]
-	ctx       context.Context
-	responses chan *msgqpb.MailboxStreamResponse
-}
-
-func (c *mailboxReadClient) Recv() (*msgqpb.MailboxStreamResponse, error) {
-	select {
-	case r := <-c.responses:
-		return r, nil
-	case <-c.ctx.Done():
-		return nil, c.ctx.Err()
-	}
-}
 func testMailboxStream() *grpcMailboxStream {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &grpcMailboxStream{ctx: ctx, cancel: cancel, requests: make(chan *msgqpb.MailboxStreamRequest, 256), done: make(chan struct{}), sessions: make(map[SessionHeader]*grpcMailboxSession)}
+	return &grpcMailboxStream{ctx: ctx, cancel: cancel, requests: make(chan *msgqpb.MailboxStreamRequest, 256), done: make(chan struct{}), sessions: make(map[SessionHeader]*grpcMailboxSession), ackReady: make(chan struct{}, 1)}
 }
 
-func TestMailboxSessionTryRecvOnlyTakesQueuedMessage(t *testing.T) {
-	ctx, cancel := context.WithCancelCause(context.Background())
-	defer cancel(context.Canceled)
-	session := &grpcMailboxSession{ctx: ctx, cancel: cancel, items: make(chan mailboxResponse, 1)}
-	if _, ready, err := session.TryRecv(); err != nil || ready {
-		t.Fatalf("empty TryRecv = %t, %v", ready, err)
-	}
-	session.items <- mailboxResponse{response: &msgqpb.MailboxStreamResponse{Message: &msgqpb.FetchResponse{Seq: 7, Payload: []byte("down")}}}
-	message, ready, err := session.TryRecv()
-	if err != nil || !ready || message.Seq != 7 || string(message.Payload) != "down" {
-		t.Fatalf("queued TryRecv = %+v, %t, %v", message, ready, err)
-	}
-	cancel(context.Canceled)
-	if _, ready, err := session.TryRecv(); !errors.Is(err, context.Canceled) || ready {
-		t.Fatalf("canceled TryRecv = %t, %v", ready, err)
-	}
-}
-
-func TestMailboxSessionCancellationUnblocksRecv(t *testing.T) {
-	s := testMailboxStream()
-	defer s.fail(context.Canceled)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	session, err := openTestMailboxSession(s, ctx, SessionHeader{RoleID: 1, SessionID: 1, ConnectionID: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { _, err := session.Recv(); done <- err }()
-	cancel()
-	returned := false
-	select {
-	case <-done:
-		returned = true
-	case <-time.After(100 * time.Millisecond):
-		t.Error("取消会话后 Recv 仍阻塞")
-	}
-	session.(*grpcMailboxSession).closed <- nil
-	session.Close()
-	if !returned {
-		<-done
-	}
-}
-func TestMailboxSlowSessionDoesNotBlockOtherSession(t *testing.T) {
-	s := testMailboxStream()
-	defer s.fail(context.Canceled)
-	fake := &mailboxReadClient{ctx: s.ctx, responses: make(chan *msgqpb.MailboxStreamResponse, 100)}
-	s.client = fake
-	a, _ := openTestMailboxSession(s, context.Background(), SessionHeader{RoleID: 1, SessionID: 1, ConnectionID: 1})
-	b, _ := openTestMailboxSession(s, context.Background(), SessionHeader{RoleID: 2, SessionID: 2, ConnectionID: 2})
-	for i := 0; i < 65; i++ {
-		fake.responses <- &msgqpb.MailboxStreamResponse{Header: headerToProto(a.(*grpcMailboxSession).header), Message: &msgqpb.FetchResponse{Seq: int64(i + 1)}}
-	}
-	fake.responses <- &msgqpb.MailboxStreamResponse{Header: headerToProto(b.(*grpcMailboxSession).header), Message: &msgqpb.FetchResponse{Seq: 1}}
-	go s.readLoop()
-	done := make(chan error, 1)
-	go func() { _, err := b.Recv(); done <- err }()
-	returned := false
-	select {
-	case <-done:
-		returned = true
-	case <-time.After(100 * time.Millisecond):
-		t.Error("慢会话 A 阻塞了健康会话 B")
-	}
-	if _, err := a.Recv(); !errors.Is(err, ErrMailboxBackpressure) {
-		t.Fatalf("慢会话应终止: %v", err)
-	}
-	if err := a.Renew(context.Background()); !errors.Is(err, ErrMailboxBackpressure) {
-		t.Fatalf("失败会话仍可续期: %v", err)
-	}
-	a.(*grpcMailboxSession).closed <- nil
-	a.Close()
-	if !returned {
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("关闭 A 后 B 仍阻塞")
-		}
-	}
-}
 func TestMailboxClosedStreamRejectsOpen(t *testing.T) {
 	s := testMailboxStream()
 	s.fail(errors.New("closed"))
@@ -135,13 +41,20 @@ func TestMailboxControlDeadlineAndLocalClose(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err := item.Ack(ctx, 0); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Ack 未遵守期限: %v", err)
+	if err := item.Ack(ctx, 0); err != nil {
+		t.Fatalf("控制队列已满时，登记 Ack 不应等待写入: %v", err)
+	}
+	cancel()
+	if err := item.Ack(ctx, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("已取消的操作仍登记 Ack: %v", err)
 	}
 	closed := make(chan error, 1)
 	go func() { closed <- item.Close() }()
 	select {
-	case <-closed:
+	case err := <-closed:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("缺少远端回执，Close 应超时: %v", err)
+		}
 	case <-time.After(6 * time.Second):
 		t.Fatal("Close 未遵守有界等待期限")
 	}
@@ -171,7 +84,7 @@ func (s *blockedMailboxServer) Send(*msgqpb.MailboxStreamResponse) error {
 	<-s.ctx.Done()
 	return s.ctx.Err()
 }
-func TestMailboxServerProcessesAckWhileDownstreamBlocked(t *testing.T) {
+func TestMailboxServerProcessesAckWhileControlSendBlocked(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	mailbox, err := NewServer(ServerOptions{InstanceID: "msgq-a", Store: &testSessionStore{}, MaxBacklogMessages: 4})
@@ -185,7 +98,7 @@ func TestMailboxServerProcessesAckWhileDownstreamBlocked(t *testing.T) {
 	stream := &blockedMailboxServer{ctx: ctx, requests: make(chan *msgqpb.MailboxStreamRequest, 2), sending: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() { done <- (&mailboxService{mailbox: mailbox}).MailboxStream(stream) }()
-	stream.requests <- &msgqpb.MailboxStreamRequest{Kind: msgqpb.MailboxStreamRequest_KIND_OPEN, Header: headerToProto(header), Max: 1, Init: initToProto(InitRequest{Header: header, Restore: true})}
+	stream.requests <- &msgqpb.MailboxStreamRequest{Kind: msgqpb.MailboxStreamRequest_KIND_OPEN, Header: headerToProto(header), Init: initToProto(InitRequest{Header: header, Restore: true})}
 	if _, err = mailbox.PubSession(ctx, header.SessionID, []byte("down")); err != nil {
 		t.Fatal(err)
 	}
@@ -193,6 +106,10 @@ func TestMailboxServerProcessesAckWhileDownstreamBlocked(t *testing.T) {
 	case <-stream.sending:
 	case <-time.After(time.Second):
 		t.Fatal("下行未开始")
+	}
+	// 控制回复被阻塞时，已有合法下行确认仍须处理。
+	if _, err := mailbox.FetchSome(ctx, FetchSomeRequest{Header: header, Max: 1}); err != nil {
+		t.Fatal(err)
 	}
 	stream.requests <- &msgqpb.MailboxStreamRequest{Kind: msgqpb.MailboxStreamRequest_KIND_ACK, Header: headerToProto(header), Ack: 1}
 	mailbox.mu.Lock()
@@ -207,7 +124,7 @@ func TestMailboxServerProcessesAckWhileDownstreamBlocked(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Error("下行 Send 阻塞了 Ack 处理")
+			t.Error("控制 Send 阻塞了 Ack 处理")
 			break
 		}
 		time.Sleep(time.Millisecond)
@@ -252,13 +169,9 @@ func TestMailboxRemoteSlowSessionCanRestoreWithoutLosingUnackedMessages(t *testi
 			t.Fatal(err)
 		}
 	}
-	select {
-	case <-a.(*grpcMailboxSession).done:
-	case <-ctx.Done():
-		t.Fatal("慢会话未被隔离")
-	}
-	if _, err := a.Recv(); !errors.Is(err, ErrMailboxBackpressure) {
-		t.Fatalf("慢会话错误: %v", err)
+	// 暂停读取不影响另一个会话；关闭后全部未 Ack 下行仍须可回放。
+	if err := context.Cause(a.Context()); err != nil {
+		t.Fatalf("窗口满不应断开慢会话: %v", err)
 	}
 	if _, err := mailbox.PubSession(ctx, second.SessionID, []byte("healthy")); err != nil {
 		t.Fatal(err)
@@ -348,12 +261,13 @@ func TestMailboxServerReclaimsExpiredSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := startMailboxTestGRPC(t, mailbox)
-	stream, err := client.client.MailboxStream(ctx)
-	if err != nil {
+	session, err := client.OpenMailboxStream(ctx, InitRequest{Header: header, Restore: true}, nil)
+	// 过期可发生在绑定 Header 前后，二者都必须终止对应读取上下文。
+	if err != nil && !errors.Is(err, ErrSessionChanged) {
 		t.Fatal(err)
 	}
-	if err = stream.Send(&msgqpb.MailboxStreamRequest{Kind: msgqpb.MailboxStreamRequest_KIND_OPEN, Header: headerToProto(header), Max: 1, Init: initToProto(InitRequest{Header: header, Restore: true})}); err != nil {
-		t.Fatal(err)
+	if session != nil {
+		defer session.Close()
 	}
 	select {
 	case fetchCtx := <-store.fetchContext:
@@ -381,4 +295,27 @@ func openTestMailboxSession(stream *grpcMailboxStream, ctx context.Context, head
 		}
 	}()
 	return stream.open(ctx, InitRequest{Header: header}, nil)
+}
+
+// 重开的流可能在取得句柄与登记 CLOSE 之间结束；旧 CID 不得重新进入已清空的接入表。
+func TestMailboxCloseCannotRegisterOnFailedReplacementStream(t *testing.T) {
+	original := testMailboxStream()
+	session, err := openTestMailboxSession(original, t.Context(), SessionHeader{RoleID: 1, SessionID: 2, ConnectionID: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := testMailboxStream()
+	original.reopen = func(context.Context) (*grpcMailboxStream, error) {
+		replacement.fail(context.Canceled)
+		return replacement, nil
+	}
+	original.fail(context.Canceled)
+	if err = session.Close(); err == nil {
+		t.Fatal("流失败不能代替 CLOSED")
+	}
+	replacement.mu.Lock()
+	defer replacement.mu.Unlock()
+	if len(replacement.sessions) != 0 {
+		t.Fatal("旧 CID 重新登记到了已关闭的控制流")
+	}
 }

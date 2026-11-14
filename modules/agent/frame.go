@@ -29,6 +29,12 @@ const (
 	FrameLoggedOut
 	// FrameHandshakeRejected 表示本次接入未被接受，不宣称票据永久失效。
 	FrameHandshakeRejected
+	// FrameAccountReady 表示当前物理连接已通过账号认证，可以提交选角前请求。
+	FrameAccountReady
+	// FrameAccountRequest 是本连接内串行的账号操作，不携带角色路由或 Seq/Ack。
+	FrameAccountRequest
+	// FrameAccountResult 在当前连接上返回账号操作结果，不进入角色邮箱。
+	FrameAccountResult
 )
 
 const (
@@ -100,7 +106,20 @@ func (f Frame) validAck() bool {
 }
 
 func (f Frame) validReady() bool {
-	return f.Kind == FrameReady && f.Seq == 0 && f.Ack == 0 && !f.Restore && len(f.Payload) == 0 && !f.hasCommandRoute()
+	return f.Kind == FrameReady && f.Seq == 0 && f.Ack == 0 && !f.Restore && !f.hasCommandRoute()
+}
+
+func (f Frame) validAccountFrame() bool {
+	if f.Seq != 0 || f.Ack != 0 || f.Restore || f.hasCommandRoute() {
+		return false
+	}
+	switch f.Kind {
+	case FrameAccountReady:
+		return len(f.Payload) == 0
+	case FrameAccountRequest, FrameAccountResult:
+		return len(f.Payload) > 0
+	}
+	return false
 }
 
 func (f Frame) validSessionEnded() bool {
@@ -154,7 +173,7 @@ func EncodeFrame(frame Frame, maxFrameBytes int) ([]byte, error) {
 }
 
 func prepareFrame(frame Frame, maxFrameBytes int) (encodedFrame, error) {
-	if maxFrameBytes < frameHeaderBytes || (!frame.validHandshake() && !frame.validUpMsg() && !frame.validDownMsg() && !frame.validAck() && !frame.validReady() && !frame.validSessionEnded() && !frame.validLogout() && !frame.validLoggedOut() && !frame.validHandshakeRejected()) {
+	if maxFrameBytes < frameHeaderBytes || (!frame.validHandshake() && !frame.validUpMsg() && !frame.validDownMsg() && !frame.validAck() && !frame.validReady() && !frame.validSessionEnded() && !frame.validLogout() && !frame.validLoggedOut() && !frame.validHandshakeRejected() && !frame.validAccountFrame()) {
 		return encodedFrame{}, ErrInvalidFrame
 	}
 	routeKey, err := encodeRouteKey(frame.RouteKey)
@@ -236,7 +255,7 @@ func DecodeFrame(encoded []byte, maxFrameBytes int) (Frame, error) {
 		RouteKey:    routeKey,
 		Payload:     cloneBytes(encoded[frameHeaderBytes+routeKeySize:]),
 	}
-	if (!frame.validHandshake() && !frame.validUpMsg() && !frame.validDownMsg() && !frame.validAck() && !frame.validReady() && !frame.validSessionEnded() && !frame.validLogout() && !frame.validLoggedOut() && !frame.validHandshakeRejected()) || (frame.Restore && frame.Kind != FrameHandshake) {
+	if (!frame.validHandshake() && !frame.validUpMsg() && !frame.validDownMsg() && !frame.validAck() && !frame.validReady() && !frame.validSessionEnded() && !frame.validLogout() && !frame.validLoggedOut() && !frame.validHandshakeRejected() && !frame.validAccountFrame()) || (frame.Restore && frame.Kind != FrameHandshake) {
 		return Frame{}, ErrInvalidFrame
 	}
 	return frame, nil

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/nats-io/nats.go"
 	"github.com/ngnl47/tx/internal/actorhost"
 	actorpb "github.com/ngnl47/tx/modules/actor/pb"
+	"github.com/ngnl47/tx/modules/discovery"
 )
 
 // Caller 是两种传输共有的完成结果契约；TellAccepted 的分路径接纳语义不推广到 Agent 直连。
@@ -35,10 +37,14 @@ func (c *RoutedCaller) Call(ctx context.Context, id actorhost.Identity, delivery
 
 func (c *RoutedCaller) Tell(ctx context.Context, id actorhost.Identity, delivery *actorpb.Delivery) error {
 	target, err := c.Router.Resolve(ctx, id)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err != nil {
+		// 新槽位先向候选实例预检容量；没有控制端时，普通上行尚未投递。
+		if errors.Is(err, nats.ErrNoResponders) {
+			return errors.Join(discovery.ErrSlotRuntimeUnavailable, err)
+		}
 		return err
 	}
 	teller, ok := c.Transport.(Teller)

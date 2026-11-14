@@ -1,0 +1,348 @@
+{
+  "date": "2026-11-10",
+  "scope": "本地正式 Agent 链路可撤销单发送者 A/B/B/A 对照",
+  "adopted": false,
+  "productionSenderChanged": false,
+  "cloudTested": false,
+  "configuration": {
+    "sessions": 2000,
+    "ratePerSession": 20,
+    "downFramesPerRequest": 2.5,
+    "warmupSeconds": 5,
+    "measurementSeconds": 20,
+    "GOMAXPROCSPerService": 2,
+    "servicesPerType": 2,
+    "nodeWorkers": 4,
+    "maxInFlight": 8,
+    "mailboxMessages": 1024,
+    "mailboxBytes": 8388608,
+    "completionThreshold": 0.9999,
+    "p99LimitMs": 60
+  },
+  "identity": {
+    "heads": {
+      "tx": "70adf320b252952653747b05219514530a226a40",
+      "txgame": "dbef99a5a1edf9ad9198a23b87422d5970b78918",
+      "txclient": "2777da2756292e9ff80e8a594f7d8d9572d96e33"
+    },
+    "sourceSHA256": {
+      "tx/modules/rpc/sender.go": "8b6a29bb2bbcecff33f9e882169a39ee1887c813c2d93fa50405c402488a045e",
+      "tx/modules/rpc/delivery.go": "8acd86827315f3736645b9d76eb379d6e56aa296530e353d9e540c49f953ae1f",
+      "tx/modules/agent/actor_dispatcher.go": "383e278ec0cd1f36cb205d129584d51feb25e17bf72b4c9709333492a678b8a0",
+      "tx/modules/agent/session_connection.go": "b5979faf05e4ff66048854771c3bc1db0be1dc864951f0b89ba057153b68765e",
+      "tx/metrics/metrics.go": "eaffe4ba41f0fa7b08ed836bfe9b4b941ae3f2f8723c512888d3080d10e4238a",
+      "txgame/server/cmd/internal/clusterperf/perf.go": "85d9f346a19ffc9c23125f09fbed3d69a7fe9dcedc80a69621617bb36565983a",
+      "txgame/server/cmd/server/profile_txbench.go": "563d77f29b51e7edda17107fe9a442fddae1f0c7f060f263bbac394ffc6867b7",
+      "txclient/src/cli/cluster-perf.ts": "a56c9bd7768d77eed496150c31efef8e857e6866ddb67074cc39ed618a12512b"
+    },
+    "prototypeSHA256": {
+      "sender_baseline.go": "8b6a29bb2bbcecff33f9e882169a39ee1887c813c2d93fa50405c402488a045e",
+      "sender_baseline_measured.go": "f270a94d8e51ba4bc5d5f6155bdd5a36b262cd5eb5a3ca334647f8005d7f1435",
+      "metrics.go": "54c7623e40cf58c90d30109d43fa630f78045d3ce34aea02f42a023a61262aef",
+      "sender_contract_test.go": "b93cdf4a43d17a6e4a16a4ec6df79417d418824efafb8d80de539363c96ef1fb",
+      "sender_early_return.go": "777284b7730b5511ee9109dc6a7a0accdd361cb5c9fa0ec187d3b71789c889c9",
+      "sender_single.go": "91a8d1aad42c3d0121ae24aef12bd2d185abf6c5039d15be6a2933c43d4694dd",
+      "sender_single_measured.go": "d4465748456c2b0e65835f5780f487afd1f39fc8883ff1a8a8bf50a4a777fdcd",
+      "profile_txbench.go": "7169cc46e1f40b7727ef5fdff6ee7d26a07bf242da40072d0818e5cf0e850781"
+    }
+  },
+  "runs": [
+    {
+      "name": "a1",
+      "variant": "baseline",
+      "planned": 800000,
+      "completed": 625231,
+      "notSent": 174769,
+      "failed": 0,
+      "completionPercent": 78.153875,
+      "throughputPerSecond": 30472.4,
+      "downCompleted": 1563091,
+      "p99Ms": 962.3229930000016,
+      "p50Ms": 432.4922839999999,
+      "status": "failed",
+      "agents": {
+        "agent": {
+          "dispatchUs": 61501.277636245904,
+          "preSendWaitUs": 61450.288187909246,
+          "sendUs": 40.26199367088607,
+          "totalWaitUs": 61451.37734526408,
+          "cpuCores": 1.6681240806359587
+        },
+        "agent-b": {
+          "dispatchUs": 62598.6027566323,
+          "preSendWaitUs": 62472.29624432461,
+          "sendUs": 43.920017297297285,
+          "totalWaitUs": 62473.43680605409,
+          "cpuCores": 1.66797180990253
+        }
+      },
+      "exits": {
+        "msgq-b": 0,
+        "agent": 0,
+        "agent-b": 0,
+        "login-a": 0,
+        "game-b": 0,
+        "game-a": 0,
+        "login-b": 0,
+        "msgq-a": 0
+      },
+      "completedAfterDeadline": 15783,
+      "downCompletedAfterDeadline": 39453,
+      "plannedDownFrames": 2000000,
+      "agentOwners": {
+        "txgame-8ce2fc02-d726-4dca-b41a-cdb615d22f65": 1000,
+        "txgame-b5b40bc2-a6b2-4c10-b46d-fc9b0ad37b03": 1000
+      }
+    },
+    {
+      "name": "b1",
+      "variant": "single",
+      "planned": 800000,
+      "completed": 506795,
+      "notSent": 293205,
+      "failed": 0,
+      "completionPercent": 63.349374999999995,
+      "throughputPerSecond": 24552.3,
+      "downCompleted": 1266974,
+      "p99Ms": 880.4753559999954,
+      "p50Ms": 598.1680770000021,
+      "status": "failed",
+      "agents": {
+        "agent": {
+          "dispatchUs": 78991.43649123966,
+          "preSendWaitUs": 69646.47816208142,
+          "sendUs": 185.66977417597408,
+          "totalWaitUs": 78711.30887632821,
+          "cpuCores": 1.536238893723398
+        },
+        "agent-b": {
+          "dispatchUs": 78895.7234030005,
+          "preSendWaitUs": 69692.7709756433,
+          "sendUs": 140.6156034482761,
+          "totalWaitUs": 78663.11186425849,
+          "cpuCores": 1.5304280326533224
+        }
+      },
+      "exits": {
+        "msgq-b": 0,
+        "agent": 0,
+        "agent-b": 0,
+        "login-a": 0,
+        "game-b": 0,
+        "game-a": 0,
+        "login-b": 0,
+        "msgq-a": 0
+      },
+      "completedAfterDeadline": 15749,
+      "downCompletedAfterDeadline": 39363,
+      "plannedDownFrames": 2000000,
+      "agentOwners": {
+        "txgame-2aed8cfe-b06f-485f-b4a5-3a4c5cd1e7ac": 1000,
+        "txgame-2d2273de-b766-4fd2-a582-5b7a5e7c217f": 1000
+      }
+    },
+    {
+      "name": "b2",
+      "variant": "single",
+      "planned": 800000,
+      "completed": 534398,
+      "notSent": 265602,
+      "failed": 0,
+      "completionPercent": 66.79975,
+      "throughputPerSecond": 25989.4,
+      "downCompleted": 1335979,
+      "p99Ms": 834.1631669999988,
+      "p50Ms": 572.1822549999997,
+      "status": "failed",
+      "agents": {
+        "agent": {
+          "dispatchUs": 75802.9101975019,
+          "preSendWaitUs": 68785.16088010486,
+          "sendUs": 169.49472774869056,
+          "totalWaitUs": 75614.73560549734,
+          "cpuCores": 1.5545222876900888
+        },
+        "agent-b": {
+          "dispatchUs": 74996.51325678374,
+          "preSendWaitUs": 67970.32189633683,
+          "sendUs": 161.40507248636044,
+          "totalWaitUs": 74749.67189243966,
+          "cpuCores": 1.5742709483057609
+        }
+      },
+      "exits": {
+        "msgq-b": 0,
+        "agent": 0,
+        "agent-b": 0,
+        "login-a": 0,
+        "game-b": 0,
+        "game-a": 0,
+        "login-b": 0,
+        "msgq-a": 0
+      },
+      "completedAfterDeadline": 14610,
+      "downCompletedAfterDeadline": 36510,
+      "plannedDownFrames": 2000000,
+      "agentOwners": {
+        "txgame-1bb5b44d-3544-4e89-a4ab-4223efb438b7": 1000,
+        "txgame-8e9ca39f-1afd-4b9d-8e3b-2c75629cfe66": 1000
+      }
+    },
+    {
+      "name": "a2",
+      "variant": "baseline",
+      "planned": 800000,
+      "completed": 520676,
+      "notSent": 279324,
+      "failed": 0,
+      "completionPercent": 65.0845,
+      "throughputPerSecond": 25246.95,
+      "downCompleted": 1301717,
+      "p99Ms": 857.629203000004,
+      "p50Ms": 594.7493759999998,
+      "status": "failed",
+      "agents": {
+        "agent": {
+          "dispatchUs": 77296.84563487601,
+          "preSendWaitUs": 77201.17458732701,
+          "sendUs": 63.36726011714568,
+          "totalWaitUs": 77202.49046645343,
+          "cpuCores": 1.5648921323858198
+        },
+        "agent-b": {
+          "dispatchUs": 76937.64896511647,
+          "preSendWaitUs": 76894.63813746348,
+          "sendUs": 22.723648217136944,
+          "totalWaitUs": 76895.87418612059,
+          "cpuCores": 1.564014946880554
+        }
+      },
+      "exits": {
+        "msgq-b": 0,
+        "agent": 0,
+        "agent-b": 0,
+        "login-a": 0,
+        "game-b": 0,
+        "game-a": 0,
+        "login-b": 0,
+        "msgq-a": 0
+      },
+      "completedAfterDeadline": 15737,
+      "downCompletedAfterDeadline": 39348,
+      "plannedDownFrames": 2000000,
+      "agentOwners": {
+        "txgame-3bf73eae-e2ad-41ab-b19a-89755e7bb658": 1000,
+        "txgame-642a3233-5ab5-4c44-b93b-11bf8a90c2bc": 1000
+      }
+    }
+  ],
+  "tests": {
+    "baselineContracts": "passed",
+    "prototypeRPC": "passed",
+    "prototypeRPCRaceAndActorDirectCount": 3,
+    "negativeEarlySuccess": "failed as expected",
+    "measuredPrototypeRPC": "passed"
+  },
+  "artifactDirectory": "txgame/dist/acceptance/single-sender-20261110",
+  "limitations": [
+    "两组各两次，宿主资源波动，不能把吞吐差异全部归因于原型",
+    "四轮均未达正式阈值，未缩小分母",
+    "本轮未新增 trace，不分解 gRPC writer 调度、HTTP/2 窗口与实际 I/O",
+    "原型无竞争路径增加分配与延迟；未做对象池等二次优化"
+  ],
+  "cleanup": {
+    "noProcessesRemaining": true,
+    "ownershipCleanupSucceeded": true,
+    "serviceExitZeros": 32
+  },
+  "benchmarks": {
+    "baseline": [
+      {
+        "name": "BenchmarkTellStreamSend",
+        "iterations": 2699275,
+        "nsPerOp": 438.5,
+        "bytesPerOp": 240,
+        "allocationsPerOp": 3
+      },
+      {
+        "name": "BenchmarkTellStreamSend",
+        "iterations": 2729344,
+        "nsPerOp": 440.5,
+        "bytesPerOp": 240,
+        "allocationsPerOp": 3
+      },
+      {
+        "name": "BenchmarkTellStreamSend",
+        "iterations": 2647354,
+        "nsPerOp": 449.6,
+        "bytesPerOp": 240,
+        "allocationsPerOp": 3
+      },
+      {
+        "name": "BenchmarkTellStreamGRPC",
+        "iterations": 674910,
+        "nsPerOp": 1738.0,
+        "bytesPerOp": 1327,
+        "allocationsPerOp": 19
+      },
+      {
+        "name": "BenchmarkTellStreamGRPC",
+        "iterations": 649509,
+        "nsPerOp": 1659.0,
+        "bytesPerOp": 1321,
+        "allocationsPerOp": 19
+      },
+      {
+        "name": "BenchmarkTellStreamGRPC",
+        "iterations": 719359,
+        "nsPerOp": 1576.0,
+        "bytesPerOp": 1318,
+        "allocationsPerOp": 19
+      }
+    ],
+    "single": [
+      {
+        "name": "BenchmarkTellStreamSend",
+        "iterations": 651106,
+        "nsPerOp": 1630.0,
+        "bytesPerOp": 480,
+        "allocationsPerOp": 5
+      },
+      {
+        "name": "BenchmarkTellStreamSend",
+        "iterations": 758367,
+        "nsPerOp": 1577.0,
+        "bytesPerOp": 480,
+        "allocationsPerOp": 5
+      },
+      {
+        "name": "BenchmarkTellStreamSend",
+        "iterations": 741909,
+        "nsPerOp": 1590.0,
+        "bytesPerOp": 480,
+        "allocationsPerOp": 5
+      },
+      {
+        "name": "BenchmarkTellStreamGRPC",
+        "iterations": 427784,
+        "nsPerOp": 2698.0,
+        "bytesPerOp": 1555,
+        "allocationsPerOp": 22
+      },
+      {
+        "name": "BenchmarkTellStreamGRPC",
+        "iterations": 420254,
+        "nsPerOp": 2555.0,
+        "bytesPerOp": 1553,
+        "allocationsPerOp": 22
+      },
+      {
+        "name": "BenchmarkTellStreamGRPC",
+        "iterations": 426534,
+        "nsPerOp": 2554.0,
+        "bytesPerOp": 1552,
+        "allocationsPerOp": 22
+      }
+    ]
+  }
+}

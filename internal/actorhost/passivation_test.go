@@ -76,15 +76,25 @@ func TestIdlePassivationKeepsBusyActorAndDrains(t *testing.T) {
 		if r.Probe(id).State != Closing {
 			t.Fatal("退出回调结束前释放了激活")
 		}
-		if _, err := r.Submit(id, "premature reload"); !errors.Is(err, ErrDeactivated) {
-			t.Fatalf("清理期间重新激活: %v", err)
+		old := handle
+		next, err := r.Submit(id, "idle pending")
+		if err != nil {
+			t.Fatalf("idle 清理期间接纳后续消息: %v", err)
+		}
+		old.After(0, "stale delayed")
+		synctest.Wait()
+		if loads != 1 || handled != 3 {
+			t.Fatal("旧清理未完成便执行后续消息或旧定时消息")
 		}
 		close(cleanup)
+		if _, err := next.Await(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 		synctest.Wait()
-		if r.Probe(id).State != Unloaded || handled != 3 || removed != 1 {
+		if r.Probe(id).State != Ready || handled != 4 || removed != 1 {
 			t.Fatalf("state=%v handled=%d removed=%d", r.Probe(id), handled, removed)
 		}
-		old := handle
+		old.Deactivate()
 		if _, err := r.Call(context.Background(), id, "reload"); err != nil {
 			t.Fatal(err)
 		}
@@ -93,6 +103,11 @@ func TestIdlePassivationKeepsBusyActorAndDrains(t *testing.T) {
 		}
 		if _, err := old.Post("stale"); !errors.Is(err, ErrDeactivated) {
 			t.Fatalf("旧激活句柄: %v", err)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if r.Probe(id).State != Unloaded || removed != 2 {
+			t.Fatalf("无后续请求时未完成空闲卸载: state=%v removed=%d", r.Probe(id), removed)
 		}
 	})
 }

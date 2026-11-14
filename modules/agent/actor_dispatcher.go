@@ -5,7 +5,12 @@ import (
 	"errors"
 	"time"
 
+	"github.com/ngnl47/tx/lifecycle"
 	txactor "github.com/ngnl47/tx/modules/actor"
+	"github.com/ngnl47/tx/modules/discovery"
+	"github.com/ngnl47/tx/modules/rpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const defaultActorDispatchTimeout = 5 * time.Second
@@ -35,7 +40,7 @@ func (f ActorDispatchResolverFunc) ResolveActorDispatch(ctx context.Context, r D
 
 // ActorDispatcherOptions 的 Teller 应使用 CModActorDirect 提供的 gRPC 投递视图。
 type ActorDispatcherOptions struct {
-	// Teller 必须提供；投递成功只表示本地入队或远端写流，不表示远端邮箱接纳或业务完成。
+	// Teller 必须提供；内置直连投递成功只表示本地发送队列接纳。
 	Teller txactor.Teller
 	// Resolver 必须提供，用于解析业务身份和投递信封。
 	Resolver ActorDispatchResolver
@@ -43,7 +48,7 @@ type ActorDispatcherOptions struct {
 	DispatchTimeout time.Duration
 }
 
-// NewActorDispatcher 将上行写入目标实例的流，不等待远端邮箱确认；业务下行由目标服务发布到 MsgQ。
+// NewActorDispatcher 校验业务路由后投递上行；目标暂时拒绝时返回带原始原因的 ErrUplinkDropped。
 func NewActorDispatcher(o ActorDispatcherOptions) (Dispatcher, error) {
 	if o.Teller == nil {
 		return nil, ErrActorTellerNil
@@ -69,6 +74,33 @@ func NewActorDispatcher(o ActorDispatcherOptions) (Dispatcher, error) {
 		d.Delivery.Origin = txactor.OriginClient
 		dispatch, cancel := context.WithTimeout(ctx, o.DispatchTimeout)
 		defer cancel()
-		return o.Teller.Tell(dispatch, d.Target, d.Delivery)
+		err = o.Teller.Tell(dispatch, d.Target, d.Delivery)
+		if err == nil {
+			return nil
+		}
+		if sessionErr := ctx.Err(); sessionErr != nil {
+			return sessionErr
+		}
+		// 发送器已确认额度不足时，单帧期限到达仍按队满处理。
+		if dispatchErr := dispatch.Err(); dispatchErr != nil && !errors.Is(err, rpc.ErrTellQueueFull) {
+			return dispatchErr
+		}
+		if targetRejectsUplink(err) {
+			return errors.Join(ErrUplinkDropped, err)
+		}
+		return err
 	}), nil
+}
+
+func targetRejectsUplink(err error) bool {
+	for _, cause := range [...]error{
+		rpc.ErrTellQueueFull, txactor.ErrMailboxFull,
+		rpc.ErrRouteUnavailable, discovery.ErrSlotRuntimeUnavailable, discovery.ErrSlotNotFound, discovery.ErrSlotReleased,
+		txactor.ErrRuntimeDraining, txactor.ErrCapacity, txactor.ErrDeactivated, lifecycle.ErrDraining, lifecycle.ErrNotReady,
+	} {
+		if errors.Is(err, cause) {
+			return true
+		}
+	}
+	return status.Code(err) == codes.Unavailable
 }

@@ -2,6 +2,68 @@
 
 本页以现行契约组织验收，不重复维护测试实现。框架异常边界在 tx 定向测试中构造，两组应用使用已有真实集群入口验证接入；不向业务 Handler 增加故障开关。历史报告只证明对应构建，本轮结果单独记录。
 
+## 2026-11-10 gRPC 写额度与窗口反馈诊断
+
+保持正式 sendGate、P2、2000 会话和 20/50，完成三轮本地正式包诊断，完整分母均未达阈值；24 服务退出码 0，专用夹具清理成功。临时同版本 gRPC 副本与 overlay 的 RPC 回归、开启 trace 的 race 回归通过；正式 Sender 与模块缓存未修改。
+
+写额度归还前等待的 92.0%～95.8% 与连接窗口耗尽重叠；跨进程窗口序列确认 Game 反馈写出至 Agent 解析平均约 33～34ms。reader 调度和 GC 放大长尾有堆栈证据，网络等待不能进一步等同内核故障或线路慢。下一步补接收唤醒取证，尚未决定优化实现。见[诊断报告](grpc-writequota-diagnosis-20261110.md)与[机器记录](validation/grpc-writequota-diagnosis-20261110.json)。
+
+## 2026-11-10 单发送者可撤销对照
+
+基线与单发送者原型通过临时 overlay 运行，正式 Sender 保持不变。既有取消、发送完成与顺序契约、两个临时行为测试，以及 RPC / Actor 直连三轮 race 回归通过；“入队立即成功”的负向变体被测试检出。无竞争 benchmark 记录了原型增加的分配和耗时。
+
+正式 Agent 链路按 A/B/B/A 顺序运行，2000 会话、上行 20/s、下行平均 50/s、每轮 20 秒，完整 800,000 / 2,000,000 分母。基线完成率 78.15% / 65.08%，原型 63.35% / 66.80%；四轮均未达既有阈值。原型发送后结果唤醒多出约 7～9ms，总等待与端到端长尾没有稳定收益，现阶段不采用；基线波动也不允许将全部差异归因于原型。
+
+32 份服务退出码为 0，最终本轮服务/客户端无残留，专用数据经 ownership 清理成功。原始日志、二进制、原型与失败结果已归档并逐文件校验；不扩展为 SLG、全库或云验收。见[对照报告](single-sender-ab-20261110.md)及[机器记录](validation/single-sender-ab-20261110.json)。
+
+## 2026-11-10 正式 Agent 链路发送等待诊断
+
+复用 txgame 正式打包、集群与 txclient 发流入口，2000 会话、每会话 20 次/秒、20 秒测量、每轮完整 800,000 请求。两组 1:1 / 2.5 倍下行对照加一次同窗口 trace，共五轮；仅临时 overlay 开放诊断端点，没有修改生产发送实现或增加永久探针。
+
+无 profile 对照的 gate 均值分别约 22ms 与 56～68ms；最后一轮 trace 观察到发送权交接调度平均 60.98µs，以及 131 次上行 `writeQuota.get` 阻塞、平均 12.10ms。证据支持本地上下行竞争放大共享发送入口等待，不能将本地写额度直接等同 TCP 窗口或当作云端最终根因。
+
+五轮均未达 99.99% / P99 <60ms，失败与迟到原样保留。后四轮八服务退出码 0；第一轮共享清理期限耗尽，仅五份正常退出码，后续 PID 核验全部退出。最终无本轮进程残留，专用数据 ownership 清理成功。原始日志、二进制、profile/trace 和脚本已归档；详见[报告](agent-sendgate-diagnosis-20261110.md)及[机器记录](validation/agent-sendgate-diagnosis-20261110.json)。不重复 SLG 或云验收。
+
+## 2026-11-10 发送 gate 本地诊断与云证据归档
+
+七台云实例已退订，第四轮诊断在发流前 SSH 中断，未取得测量或退出证据。四轮结果、诊断包及脚本在 txgame `dist/acceptance/cloud-20261110` 归档，逐文件 SHA-256 校验一致；不再连接旧地址。第三轮未达标结论保持不变。
+
+Agent→Game 未改为每 Session 流。通过临时 Go overlay 做四种发送路径对照与执行轨迹：当前实现 2500 个饱和调用者共用一条流时，等待在 gate 队列，唤醒均值约 2.37µs，gRPC 写额度只有一次 6.08µs 阻塞。每 Agent 5000 会话、两流、每秒十万次均匀计划发起的三轮 3 秒切片各完成 300,000 次，gate 均值 6～8µs，未复现云端长等待。现有取消和完成契约定向回归通过；未修改生产实现或新增永久探针。结果不覆盖完整 Agent 或云端根因，详见[诊断报告](sendgate-diagnosis-20261110.md)及[机器记录](validation/sendgate-diagnosis-20261110.json)。
+
+## 2026-11-10 七机第三轮万连 20/50
+
+复用 txgame 正式诊断包与七机入口，重新构建包含正常 idle Closing 修复的版本；万连接入和存活复核通过，完成 10 秒预热与 180 秒测量。固定 36M / 90M 分母，上行完成 31,407,273、下行完整响应 78,517,760，完成率 87.242425% / 87.241956%，三机 P99 520～522ms，**未达标**。4,592,727 个计划请求未发送，已尝试请求全部完成，未重投。
+
+八个服务正常退出，三台客户端以验收失败码 1 退出。资源采样无整机 CPU/内存耗尽证据；现有指标显示 Agent 上行投递平均约 57ms，主要位于本地发送 gate 等待，但尚未确认其最终成因。本轮不修改实现、不扩展云诊断轮，不将结果外推为 SLG 云验收。原始文件：`/private/tmp/txgame-cloud-run-20261110-03`；统计、资源与关闭边界见[云端报告](https://github.com/ngnl47/txgame/blob/master/docs/acceptance/cloud-2050-20261110.md#第三轮完成-180-秒测量吞吐与长尾未达标)。
+
+## 2026-11-10 慢消费写入阻塞取证补验
+
+保留旧断言并记录 Write/Recv 时间线，复现 WebSocket `19→22`：原 Write #58 在旧暂停判断后 0.126ms 返回，后续 Recv 均晚于写入完成，最终阻塞的是 Write #66。失败源于把不同 Write 的 `writing=true` 当作同一次持续阻塞。测试改按写入边沿序号建立一致快照，并要求同一次未返回 Write 中 Recv 调用/成功计数不变、健康收发和新接入均完成；期限与 1024 条 / 8 MiB 不变。
+
+真实 TCP/WS 十次重复、最终背压/关闭/Ready 等十轮 race、tx 全包回归通过。确定性可控 Write 测试经临时 overlay 预读注入可反向检出；未修改生产文件、不重复两组应用或云验收。原失败、取证与验证命令见[本轮补验](independent-downlink-acceptance-20261110.md#慢消费写入阻塞取证补验)。
+
+## 2026-11-10 Actor 空闲卸载接纳窗口
+
+确定性红测复现正常 idle Closing 期间的身份投递被拒绝。修复复用同一有界邮箱与 worker，旧清理完成后再初始化下一代；保留旧句柄失效、显式卸载、排水和容量边界，不增加网络重投。FIFO、下一代预留、失败完成、跨代排水及 RPC 接收侧不等待清理的专项通过；Actor/RPC race 与两应用 server 全包通过。
+
+本机六组交替微基准中，Runtime.Call 和 gRPC Call 的分配次数分别保持 6、80；冷激活周期增加 1 次分配、16 字节。tx 全包未全部通过：既有 Agent TCP/WebSocket 慢消费稳定计数断言在原样复验中仍失败；该夹具不经过 Actor runtime，观察逻辑与实际写入阻塞尚需单独取证。完整结果、原始日志及未验证边界见[本地报告](actor-idle-admission-20261110.md)。未运行云测试，不据此认定此前云端准备期超时根因或万连吞吐达标。
+
+## 2026-11-10 不限容量槽位冷分配修复
+
+用户确认修复云端接入暴露的冷分配放大：不限容量时只读取目标成员，并在同一 etcd 事务比较该成员和目标槽位版本；保留有限容量的目录快照及原子容量保证，不改变热命中、正常排水或未知写入结果的处理。
+
+```sh
+TX_ETCD_ENDPOINT=127.0.0.1:2379 go test ./modules/discovery -run 'TestEtcdUnlimitedSlot|TestEtcdSlotUnknownWrite|TestEtcdSlotWritesValidateMemberThroughWrapper|TestEtcdSlotCapacityIsAtomicAndFollowsOwnership|TestEtcdConcurrentHandoffHasOneWinner' -count=1 -v
+TX_ETCD_ENDPOINT=127.0.0.1:2379 go test -race ./etcd ./modules/discovery ./internal/actorrpc ./internal/actorhost -count=1
+go test ./...
+```
+
+以上通过，两组应用 server 全包回归通过。真实 etcd 复核成员更新/删除、同槽并发唯一胜出、有限容量竞争、晋升和已提交但响应未知的分支；未知结果不重写或改派。普通全包测试仍保留未配置外部依赖时的既有跳过，不能计作全部存储集成验收。
+
+固定本地样本为 1024 个既有槽位、32 个不同槽位并发创建：前缀 Range 从 505 次降为 0 次，Txn 从 505 次降为 32 次；Range 响应编码从 79,953,421 字节降为 5,760 字节。新版每次创建各一次成员读取和一次事务，测试不以耗时设阈值。原始红/绿/race/全包日志为 `/private/tmp/tx-slot-cold-allocation-20261110-{before,after,race,all}.log`；单次耗时不外推云端吞吐。限定差异审查未发现待修项。
+
+后续七机新包完成万连接入，但准备期保活失败，完整 180 秒 20/50 未验收通过。原始失败及退出证据统一见[应用云端报告](https://github.com/ngnl47/txgame/blob/master/docs/acceptance/cloud-2050-20261110.md)。
+
 ## 2026-11-04 立即重连窗口修复与会话补验
 
 | 验证项 | 结果与边界 |
@@ -451,3 +513,27 @@ TX_ACTORTRIAL_NATS_URL=nats://127.0.0.1:4222 TX_ETCD_ENDPOINT=127.0.0.1:2379 \
 复用原入口，Role/Room 生命周期、World 指定启动/交接和保存后重载均通过；txgame Game、SLG Role、SLG World 三轮 180 秒完成率分别为 99.993333%、99.997530%、99.999261%。39 条进程记录全部退出，3 个故意失败进程符合预期，专用数据清理已只读核对。详情见[本轮报告](lifecycle-rollout-acceptance.md)与[机器可读证据](validation/lifecycle-rollout-20261030.json)。
 
 这是前述启动/关闭补修之后的新实测；没有重跑 A1/A2 整套故障场景，不替换其历史版本说明。Login/Agent/MsgQ 只覆盖启动与最终关闭，不宣称全服务滚动或云端容量。
+
+
+## 2026-11-09 账号接入第二批本地回归
+
+第二批将正式入口切换为 Login 账号票据 → Agent AccountReady → 显式建角/一次 RoleLogin → MsgQ 接纳 → Ready 返回角色恢复凭据。Login 不调用 Game，不预留角色，也不分配 SessionID；Agent 不访问账号数据库。框架只提供控制帧与应用回调，账号策略和凭据格式在应用工程。
+
+| 工程 / 范围 | 已执行的验证 | 结果与边界 |
+| --- | --- | --- |
+| tx | `go test ./modules/agent ./modules/msgq ./modules/agent/service ./bee/services/agent ./ant/services/agent` | 全部通过；覆盖选角前不接入邮箱、等待远端 OPENED 后返回凭据 |
+| tx 并发 | `go test -race -count=1 ./modules/agent ./modules/agent/service ./modules/msgq` | 全部通过，无 race 报告 |
+| 两组 server | 分别 `go test ./...` | 全包通过；默认跳过的可选外部测试不计为已执行 |
+| 两组 Mongo 建角 | 显式设置各自 `TXGAME_LOGIN_MONGO_TEST_URI` / `TXGAMESLG_LOGIN_MONGO_TEST_URI` 为本机 Mongo，`go test -count=1 -v` 执行 `services/internal/rolecreation`、各自 `modules/internal/role` 和 `services/login` | 全部通过且没有跳过；验证预留竞争、回执丢失后恢复、角色保留及账号摘要确认。使用随机专用库，成功后仅清理本轮库 |
+| txgame 应用接线 | `go test -count=1 -v ./services/agent -run '^TestApplicationAgentUsesLocalMsgQ$'` | 实际执行并通过；覆盖恢复凭据到本地 MsgQ，非完整新账号建角链路 |
+| txgameslg 应用接线 | `go test -count=1 -v ./services/integration -run '^TestAgentRoutesRoleCommandToActorAndReturnsResponse$'` | 实际执行并通过；覆盖已准备角色的账号选角、真实 Agent/Actor/MsgQ 和业务响应 |
+| txclient | `npm test`、`npm run build` | 163 项测试通过，生产构建通过 |
+| txclientslg | `npm test`、`npm run build` | 173 项测试通过，生产构建通过 |
+
+本轮先复现并修正 txclient 验收假设：自动下发的 `Role_EnterResp` 不应计入 Ping 压测样本；生命周期测试不能再把首条下行固定为 Ping/Seq=1。积压统计在首次进入响应处理后开始，不修改 1024 条 / 8 MiB 限额。
+
+Go 使用本机 1.26.5；Mongo 建角模块测试验证持久化恢复，不替代正式 Fusion 延迟写回验收。本轮没有运行云测试、180 秒流量或正式包多进程场景，也没有据此宣称新的完成率。下一批复用已有打包和集群入口，核验跨实例建角、独占借号、原地址新 Agent 的原 SID / 新 CID 恢复及未确认下行接续。
+
+## 2026-11-09 WebSocket 恢复传输窗口
+
+真实共享 gRPC 的 128 条恢复在第 65 条稳定触发背压，保持窗口 64 并补消费 CREDIT 后，普通/race、各 20 次恢复与关闭专项及 SLG 正式包通过。业务 Ack、1024 条 / 8 MiB 和验收断言不变。历史首次失败没有 cause，不倒推为直接证据。详见 [修复报告](ws-restore-window-20261109.md)。

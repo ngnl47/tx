@@ -14,15 +14,21 @@ import (
 func TestAgentUsesMailboxStreamForAckAndDownlink(t *testing.T) {
 	client := &streamOnlySessionClient{down: make(chan msgq.FetchResult, 1), acks: make(chan int64, 4)}
 	client.down <- msgq.FetchResult{Seq: 1, Payload: testDownPacket("down")}
-	var dispatched atomic.Int64
+	dispatched := make(chan struct{})
+	forward := make(chan struct{})
 	var connectionID atomic.Int64
 	server, err := NewServer(ServerOptions{
 		IdentityResolver: IdentityResolverFunc(func(context.Context, AuthRequest) (AuthResult, error) {
 			return AuthResult{SessionPrincipal: protocol.SessionPrincipal{RoleID: 470001, SessionID: 99}}, nil
 		}),
-		Dispatcher: DispatchFunc(func(_ context.Context, request DispatchRequest) error {
-			dispatched.Add(1)
-			return nil
+		Dispatcher: DispatchFunc(func(ctx context.Context, request DispatchRequest) error {
+			close(dispatched)
+			select {
+			case <-forward:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}),
 		Sessions:     sessionControlRouter{client: client},
 		ConnectionID: func() (int64, error) { return connectionID.Add(1), nil },
@@ -31,7 +37,8 @@ func TestAgentUsesMailboxStreamForAckAndDownlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	transport := newInitializingSessionTransport()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(ctx, transport) }()
 	select {
@@ -51,14 +58,10 @@ func TestAgentUsesMailboxStreamForAckAndDownlink(t *testing.T) {
 		t.Fatal("MailboxStream downlink timeout")
 	}
 	transport.reads <- Frame{Kind: FrameUpMsg, Seq: 5, Ack: 1, CommandHash: 1, Payload: []byte("request")}
-	deadline := time.After(time.Second)
-	for dispatched.Load() == 0 {
-		select {
-		case <-deadline:
-			t.Fatal("upstream message was not dispatched")
-		default:
-			time.Sleep(time.Millisecond)
-		}
+	select {
+	case <-dispatched:
+	case <-time.After(time.Second):
+		t.Fatal("上行未进入转发")
 	}
 	select {
 	case cursor := <-client.acks:
@@ -66,9 +69,10 @@ func TestAgentUsesMailboxStreamForAckAndDownlink(t *testing.T) {
 			t.Fatalf("piggybacked cursor = %+v, want only Ack 1", cursor)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("upstream Ack was not sent over MailboxStream")
+		t.Fatal("上行转发尚未返回时，应已登记有效下行 Ack")
 	}
 
+	close(forward)
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Serve = %v, want context canceled", err)
@@ -146,7 +150,7 @@ func TestMailboxFailureInterruptsBlockedSocketWrite(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("未开始下行写入")
 	}
-	client.fail(msgq.ErrMailboxBackpressure)
+	client.fail(msgq.ErrRouteUnavailable)
 	select {
 	case <-done:
 	case <-time.After(100 * time.Millisecond):

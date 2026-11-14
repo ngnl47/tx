@@ -25,6 +25,8 @@ var (
 
 // Delivery 表示一条定向内部消息，Payload 使用调用方选择的编解码格式。
 type Delivery struct {
+	// OrderKey 仅在本地选择普通 Tell 的发送连接，不写入协议；零值使用第一条。
+	OrderKey    uint64
 	Route       Route
 	MessageType string
 	CommandHash uint32
@@ -157,7 +159,7 @@ func (s *deliveryService) Call(ctx context.Context, request *rpcpb.Delivery) (*r
 	return response, nil
 }
 
-func (s *deliveryService) CallStream(stream grpc.BidiStreamingServer[rpcpb.StreamCallRequest, rpcpb.StreamCallResponse]) error {
+func (s *deliveryService) CallStream(stream grpc.BidiStreamingServer[rpcpb.StreamCallFrame, rpcpb.StreamCallResponse]) error {
 	receiver, ok := s.callReceiver.(StreamCallReceiver)
 	if !ok {
 		return status.Error(codes.Unimplemented, "method CallStream not implemented")
@@ -177,7 +179,7 @@ func (s *deliveryService) CallStream(stream grpc.BidiStreamingServer[rpcpb.Strea
 	// 停止读取即可把 gRPC 流控传回发送方，避免无限创建等待 Actor 的 goroutine。
 	slots := make(chan struct{}, 1024)
 	for {
-		request, err := stream.Recv()
+		frame, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
 			workers.Wait()
 			return sendErr
@@ -185,77 +187,79 @@ func (s *deliveryService) CallStream(stream grpc.BidiStreamingServer[rpcpb.Strea
 		if err != nil {
 			return err
 		}
-		if request.GetId() == 0 {
-			return status.Error(codes.InvalidArgument, "stream call id is zero")
-		}
-		if request.GetCancel() {
-			callsMu.Lock()
-			cancel := calls[request.GetId()]
-			callsMu.Unlock()
-			if cancel != nil {
-				cancel()
+		for _, request := range frame.GetItems() {
+			if request.GetId() == 0 {
+				return status.Error(codes.InvalidArgument, "stream call id is zero")
 			}
-			continue
-		}
-		delivery, err := deliveryFromProto(request.GetDelivery())
-		if err != nil {
-			return status.Error(codes.InvalidArgument, err.Error())
-		}
-		if request.GetOneWay() {
-			submitter, ok := s.callReceiver.(StreamSubmitReceiver)
-			if !ok {
-				return status.Error(codes.Unimplemented, "method SubmitStream not implemented")
-			}
-			started := time.Now()
-			err := submitter.SubmitStream(stream.Context(), delivery)
-			txmetrics.RecordRPCSubmit(err, time.Since(started))
-			if err != nil {
-				txlog.Error("one-way stream delivery failed", "message_type", delivery.MessageType, "err", err)
-			}
-			continue
-		}
-		select {
-		case slots <- struct{}{}:
-		case <-stream.Context().Done():
-			return stream.Context().Err()
-		}
-		itemCtx, cancel := context.WithCancel(stream.Context())
-		callsMu.Lock()
-		if calls[request.GetId()] != nil {
-			callsMu.Unlock()
-			cancel()
-			<-slots
-			return status.Error(codes.InvalidArgument, "duplicate stream call id")
-		}
-		calls[request.GetId()] = cancel
-		callsMu.Unlock()
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			defer func() { <-slots }()
-			defer func() {
+			if request.GetCancel() {
 				callsMu.Lock()
-				delete(calls, request.GetId())
+				cancel := calls[request.GetId()]
+				callsMu.Unlock()
+				if cancel != nil {
+					cancel()
+				}
+				continue
+			}
+			delivery, err := deliveryFromProto(request.GetDelivery())
+			if err != nil {
+				return status.Error(codes.InvalidArgument, err.Error())
+			}
+			if request.GetOneWay() {
+				submitter, ok := s.callReceiver.(StreamSubmitReceiver)
+				if !ok {
+					return status.Error(codes.Unimplemented, "method SubmitStream not implemented")
+				}
+				started := time.Now()
+				err := submitter.SubmitStream(stream.Context(), delivery)
+				txmetrics.RecordRPCSubmit(err, time.Since(started))
+				if err != nil {
+					txlog.Error("one-way stream delivery failed", "message_type", delivery.MessageType, "err", err)
+				}
+				continue
+			}
+			select {
+			case slots <- struct{}{}:
+			case <-stream.Context().Done():
+				return stream.Context().Err()
+			}
+			itemCtx, cancel := context.WithCancel(stream.Context())
+			callsMu.Lock()
+			if calls[request.GetId()] != nil {
 				callsMu.Unlock()
 				cancel()
-			}()
-			result, callErr := receiver.CallStream(itemCtx, delivery)
-			response := &rpcpb.StreamCallResponse{Id: request.GetId()}
-			if callErr != nil {
-				setStreamCallError(response, callErr)
-			} else {
-				response.Result, callErr = resultToProto(result)
+				<-slots
+				return status.Error(codes.InvalidArgument, "duplicate stream call id")
+			}
+			calls[request.GetId()] = cancel
+			callsMu.Unlock()
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				defer func() { <-slots }()
+				defer func() {
+					callsMu.Lock()
+					delete(calls, request.GetId())
+					callsMu.Unlock()
+					cancel()
+				}()
+				result, callErr := receiver.CallStream(itemCtx, delivery)
+				response := &rpcpb.StreamCallResponse{Id: request.GetId()}
 				if callErr != nil {
-					response.ErrorCode = int32(codes.InvalidArgument)
-					response.ErrorMessage = callErr.Error()
+					setStreamCallError(response, callErr)
+				} else {
+					response.Result, callErr = resultToProto(result)
+					if callErr != nil {
+						response.ErrorCode = int32(codes.InvalidArgument)
+						response.ErrorMessage = callErr.Error()
+					}
 				}
-			}
-			sendMu.Lock()
-			if sendErr == nil {
-				sendErr = stream.Send(response)
-			}
-			sendMu.Unlock()
-		}()
+				sendMu.Lock()
+				if sendErr == nil {
+					sendErr = stream.Send(response)
+				}
+				sendMu.Unlock()
+			}()
+		}
 	}
 }
 

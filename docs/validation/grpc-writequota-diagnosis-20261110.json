@@ -1,0 +1,3478 @@
+{
+  "date": "2026-11-10",
+  "scope": "本地正式 Agent，保持 sendGate、P2、2000 会话、20/50、800000/2000000 完整分母与原阈值；未运行云测试、未提交",
+  "verdict": "已确认写额度长等待主要与 HTTP/2 连接窗口耗尽重叠；Game 反馈已写出后的 Agent 接收等待占主要部分，内核收包与 netpoll 唤醒尚未分开，不改生产实现",
+  "productionSenderSHA256": "8b6a29bb2bbcecff33f9e882169a39ee1887c813c2d93fa50405c402488a045e",
+  "moduleCacheUnchangedSHA256": {
+    "/Users/a47/go/pkg/mod/google.golang.org/grpc@v1.82.1/internal/transport/flowcontrol.go": "aff3b1bb108e20a280a2e2ae58ef77025ccffe2c4d60dc2bff843d03cf4e53c6",
+    "/Users/a47/go/pkg/mod/google.golang.org/grpc@v1.82.1/internal/transport/http2_client.go": "71830eb7918bccbc3b2718689cc7971f74b5a177981f182bf4fdfe1dcafe860f",
+    "/Users/a47/go/pkg/mod/google.golang.org/grpc@v1.82.1/internal/transport/controlbuf.go": "9d0148757ecf51ad6155b62d4b33802635806a5651c79b6f6bdaba6843e1823b",
+    "/Users/a47/go/pkg/mod/google.golang.org/grpc@v1.82.1/internal/transport/http_util.go": "07382705949ecf5ef0dd22980c8807a01fee304bb903723a2fc69c324be79dbb",
+    "/Users/a47/go/pkg/mod/google.golang.org/grpc@v1.82.1/internal/transport/http2_server.go": "b74a585d5c247df8d30894271c92fccb431bcbf165780c46b6aabd17cdffd6b3"
+  },
+  "runs": [
+    {
+      "name": "diag-1",
+      "command": {
+        "command": [
+          "./cmd/cluster-perf.sh",
+          "--concurrency",
+          "2000",
+          "--rate-per-session",
+          "20",
+          "--max-in-flight",
+          "8",
+          "--connect-rate",
+          "200",
+          "--client-processes",
+          "4",
+          "--warmup",
+          "5s",
+          "--duration",
+          "20s",
+          "--log-level",
+          "warn",
+          "--timeout",
+          "8m",
+          "--artifact-root",
+          "/private/tmp/tx-grpc-writequota-20261110/diag-1/runs",
+          "--extra-down"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2",
+          "GOWORK": "/private/tmp/tx-grpc-writequota-20261110/go.work",
+          "GOFLAGS": "-overlay=/private/tmp/tx-grpc-writequota-20261110/overlay-diag.json",
+          "TXGAME_PROFILE_DIR": "/private/tmp/tx-grpc-writequota-20261110/diag-1/profiles",
+          "TXCLIENT_PERF_TIMINGS": "1"
+        }
+      },
+      "summary": {
+        "schemaVersion": 1,
+        "artifactDirectory": "/private/tmp/tx-grpc-writequota-20261110/diag-1/runs/20261110-145241.190507000",
+        "startedAt": "2026-11-10T14:52:41.192334+08:00",
+        "finishedAt": "2026-11-10T14:54:21.333893+08:00",
+        "runtime": {
+          "goVersion": "go1.27.0",
+          "nodeVersion": "v26.0.0",
+          "os": "darwin",
+          "arch": "amd64",
+          "cpuCount": 16,
+          "goMaxProcs": 2
+        },
+        "workload": "system-ping",
+        "transport": "tcp",
+        "parameters": {
+          "maxInFlight": 8,
+          "extraDown": true,
+          "storageIO": false,
+          "clientProcesses": 4,
+          "logLevel": "warn",
+          "connectRate": 200,
+          "ratePerSession": 20,
+          "concurrency": [
+            2000
+          ],
+          "warmupMilliseconds": 5000,
+          "measureMilliseconds": 20000,
+          "requestTimeoutMilliseconds": 5000,
+          "roleBase": 480100
+        },
+        "redisDatabase": 12,
+        "mongoDatabase": "txgame_cluster_e2e",
+        "actorPrefix": "/tx/e2e/txgame/actor",
+        "discoveryPrefix": "/tx/e2e/txgame/discovery",
+        "tiers": [
+          {
+            "completedAfterDeadline": 15388,
+            "downCompleted": 907633,
+            "downCompletedAfterDeadline": 38466,
+            "downThroughputPerSecond": 43458.35,
+            "ratePerSession": 20,
+            "planned": 800000,
+            "notSent": 436938,
+            "agentOwners": {
+              "txgame-08d5736e-0db5-4382-b5cd-4d0ea8fed40f": 1000,
+              "txgame-6569d7ca-e69f-4188-9ce2-7a005d245973": 1000
+            },
+            "artifactDirectory": "/private/tmp/tx-grpc-writequota-20261110/diag-1/runs/20261110-145241.190507000/tiers/concurrency-2000",
+            "concurrency": 2000,
+            "roleBase": 480100,
+            "warmupMilliseconds": 5000,
+            "measureMilliseconds": 20000,
+            "attempted": 363062,
+            "completed": 363062,
+            "failed": 0,
+            "throughputPerSecond": 17383.7,
+            "latency": {
+              "p50Milliseconds": 845.8878150000019,
+              "p95Milliseconds": 1255.4982060000038,
+              "p99Milliseconds": 1420.552512999995,
+              "maxMilliseconds": 1808.0714729999963
+            },
+            "msgqOwners": null,
+            "sessions": null,
+            "processes": [
+              {
+                "services": "msgq",
+                "goMaxProcs": 2,
+                "name": "msgq-a",
+                "instanceID": "txgame-367a3bf3-6df8-41be-a7ca-5917fa4c9800",
+                "status": "terminated"
+              },
+              {
+                "services": "msgq",
+                "goMaxProcs": 2,
+                "name": "msgq-b",
+                "instanceID": "txgame-5bce20ad-f105-45b4-a7e9-d2d6e78115bd",
+                "status": "terminated"
+              },
+              {
+                "services": "game",
+                "goMaxProcs": 2,
+                "name": "game-a",
+                "instanceID": "txgame-59694bb3-6923-4130-81e2-9d38956e524f",
+                "status": "terminated"
+              },
+              {
+                "services": "game",
+                "goMaxProcs": 2,
+                "name": "game-b",
+                "instanceID": "txgame-31927240-7859-4a43-b7fa-06bf5da537e7",
+                "status": "terminated"
+              },
+              {
+                "services": "agent",
+                "goMaxProcs": 2,
+                "name": "agent",
+                "instanceID": "txgame-6569d7ca-e69f-4188-9ce2-7a005d245973",
+                "status": "terminated"
+              },
+              {
+                "services": "agent",
+                "goMaxProcs": 2,
+                "name": "agent-b",
+                "instanceID": "txgame-08d5736e-0db5-4382-b5cd-4d0ea8fed40f",
+                "status": "terminated"
+              },
+              {
+                "services": "login",
+                "goMaxProcs": 2,
+                "name": "login-a",
+                "instanceID": "txgame-2fd1fcf1-7fcc-401e-9416-75c6f8eab004",
+                "status": "terminated"
+              },
+              {
+                "services": "login",
+                "goMaxProcs": 2,
+                "name": "login-b",
+                "instanceID": "txgame-5a25dbd7-2ef6-40a7-97de-a841c4a0e9d0",
+                "status": "terminated"
+              }
+            ],
+            "status": "failed",
+            "error": "cluster perf: client exited: exit status 1: "
+          }
+        ],
+        "status": "failed",
+        "error": "cluster perf: client exited: exit status 1: "
+      },
+      "serviceMetrics": {
+        "msgq-a": {
+          "tx_msgq_mailbox_send_seconds": {
+            "count": 6018.0,
+            "meanUs": 3.4846003655699618,
+            "p99Ms": [
+              0.025,
+              0.05
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.85861825942993,
+            "meanCPUCore": 0.7427134272149691,
+            "goroutinesBefore": 2064.0,
+            "goroutinesAfter": 2064.0
+          }
+        },
+        "msgq-b": {
+          "tx_msgq_mailbox_send_seconds": {
+            "count": 6030.0,
+            "meanUs": 3.609692371475949,
+            "p99Ms": [
+              0.025,
+              0.05
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.861241817474365,
+            "meanCPUCore": 0.7418900693503618,
+            "goroutinesBefore": 2064.0,
+            "goroutinesAfter": 2063.0
+          }
+        },
+        "game-a": {
+          "tx_actor_mailbox_wait_seconds": {
+            "count": 2400.0,
+            "meanUs": 2407.738624583328,
+            "p99Ms": [
+              10.0,
+              20.0
+            ]
+          },
+          "tx_msgq_publish_stream_queue_seconds": {
+            "count": 6000.0,
+            "meanUs": 936.4057230000053,
+            "p99Ms": [
+              5.0,
+              10.0
+            ]
+          },
+          "tx_msgq_publish_stream_send_seconds": {
+            "count": 6000.0,
+            "meanUs": 3.4706349999999966,
+            "p99Ms": [
+              0.01,
+              0.025
+            ]
+          },
+          "tx_rpc_stream_submit_seconds": {
+            "count": 153614.0,
+            "meanUs": 8.321236853411952,
+            "p99Ms": [
+              0.025,
+              0.05
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.861003160476685,
+            "meanCPUCore": 0.7515164956709419,
+            "goroutinesBefore": 1225.0,
+            "goroutinesAfter": 1091.0
+          }
+        },
+        "game-b": {
+          "tx_actor_mailbox_wait_seconds": {
+            "count": 2828.0,
+            "meanUs": 2843.431088755307,
+            "p99Ms": [
+              10.0,
+              20.0
+            ]
+          },
+          "tx_msgq_publish_stream_queue_seconds": {
+            "count": 7072.0,
+            "meanUs": 1146.1035989819,
+            "p99Ms": [
+              5.0,
+              10.0
+            ]
+          },
+          "tx_msgq_publish_stream_send_seconds": {
+            "count": 7072.0,
+            "meanUs": 3.350716204751127,
+            "p99Ms": [
+              0.01,
+              0.025
+            ]
+          },
+          "tx_rpc_stream_submit_seconds": {
+            "count": 180957.0,
+            "meanUs": 8.566005658803164,
+            "p99Ms": [
+              0.025,
+              0.05
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.857172966003418,
+            "meanCPUCore": 0.8680502124846998,
+            "goroutinesBefore": 1259.0,
+            "goroutinesAfter": 1080.0
+          }
+        },
+        "agent": {
+          "tx_agent_downlink_write_seconds": {
+            "count": 411854.0,
+            "meanUs": 57.082284933495046,
+            "p99Ms": [
+              0.5,
+              1.0
+            ]
+          },
+          "tx_agent_uplink_dispatch_seconds": {
+            "count": 164604.0,
+            "meanUs": 112089.24460971309,
+            "p99Ms": [
+              150.0,
+              250.0
+            ]
+          },
+          "tx_rpc_stream_send_lock_seconds": {
+            "count": 2572.0,
+            "meanUs": 112016.34259253473,
+            "p99Ms": [
+              150.0,
+              250.0
+            ]
+          },
+          "tx_rpc_stream_send_seconds": {
+            "count": 2572.0,
+            "meanUs": 67.38528965785383,
+            "p99Ms": [
+              0.1,
+              0.25
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.869829177856445,
+            "meanCPUCore": 1.4908732736708201,
+            "goroutinesBefore": 3088.0,
+            "goroutinesAfter": 3088.0
+          }
+        },
+        "agent-b": {
+          "tx_agent_downlink_write_seconds": {
+            "count": 424052.0,
+            "meanUs": 40.06284654004815,
+            "p99Ms": [
+              0.5,
+              1.0
+            ]
+          },
+          "tx_agent_uplink_dispatch_seconds": {
+            "count": 169831.0,
+            "meanUs": 108936.53313923182,
+            "p99Ms": [
+              150.0,
+              250.0
+            ]
+          },
+          "tx_rpc_stream_send_lock_seconds": {
+            "count": 2654.0,
+            "meanUs": 108913.4721522232,
+            "p99Ms": [
+              150.0,
+              250.0
+            ]
+          },
+          "tx_rpc_stream_send_seconds": {
+            "count": 2654.0,
+            "meanUs": 56.257957045968325,
+            "p99Ms": [
+              0.25,
+              0.5
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.908313274383545,
+            "meanCPUCore": 1.4926688906850767,
+            "goroutinesBefore": 3088.0,
+            "goroutinesAfter": 3088.0
+          }
+        },
+        "login-a": {
+          "process": {
+            "intervalSeconds": 18.862370014190674,
+            "meanCPUCore": 0.002971895894197067,
+            "goroutinesBefore": 49.0,
+            "goroutinesAfter": 49.0
+          }
+        },
+        "login-b": {
+          "process": {
+            "intervalSeconds": 18.86274266242981,
+            "meanCPUCore": 0.0028545159610985265,
+            "goroutinesBefore": 48.0,
+            "goroutinesAfter": 48.0
+          }
+        }
+      },
+      "observer": {
+        "exitCode": 1,
+        "nodes": {
+          "msgq-a": {
+            "pid": 87359,
+            "address": "127.0.0.1:55143"
+          },
+          "msgq-b": {
+            "pid": 87362,
+            "address": "127.0.0.1:55148"
+          },
+          "game-a": {
+            "pid": 87365,
+            "address": "127.0.0.1:55153"
+          },
+          "game-b": {
+            "pid": 87370,
+            "address": "127.0.0.1:55162"
+          },
+          "agent": {
+            "pid": 87374,
+            "address": "127.0.0.1:55172"
+          },
+          "agent-b": {
+            "pid": 87376,
+            "address": "127.0.0.1:55178"
+          },
+          "login-a": {
+            "pid": 87379,
+            "address": "127.0.0.1:55184"
+          },
+          "login-b": {
+            "pid": 87385,
+            "address": "127.0.0.1:55191"
+          }
+        },
+        "loadStarted": true,
+        "events": [
+          {
+            "label": "before.prom",
+            "node": "login-b",
+            "started": 1794293630.22073,
+            "finished": 1794293630.3709161,
+            "bytes": 23741
+          },
+          {
+            "label": "before.prom",
+            "node": "msgq-a",
+            "started": 1794293630.214804,
+            "finished": 1794293630.3716428,
+            "bytes": 24089
+          },
+          {
+            "label": "before.prom",
+            "node": "login-a",
+            "started": 1794293630.220115,
+            "finished": 1794293630.371819,
+            "bytes": 23772
+          },
+          {
+            "label": "before.prom",
+            "node": "game-b",
+            "started": 1794293630.218147,
+            "finished": 1794293630.372417,
+            "bytes": 24111
+          },
+          {
+            "label": "before.prom",
+            "node": "game-a",
+            "started": 1794293630.2171268,
+            "finished": 1794293630.3728058,
+            "bytes": 24097
+          },
+          {
+            "label": "before.prom",
+            "node": "msgq-b",
+            "started": 1794293630.215756,
+            "finished": 1794293630.3730571,
+            "bytes": 24082
+          },
+          {
+            "label": "before.prom",
+            "node": "agent-b",
+            "started": 1794293630.219486,
+            "finished": 1794293630.3876438,
+            "bytes": 24117
+          },
+          {
+            "label": "before.prom",
+            "node": "agent",
+            "started": 1794293630.2185988,
+            "finished": 1794293630.39956,
+            "bytes": 24118
+          },
+          {
+            "label": "trace-before.prom",
+            "node": "agent",
+            "started": 1794293640.2817202,
+            "finished": 1794293640.3639638,
+            "bytes": 24162
+          },
+          {
+            "label": "trace.out",
+            "node": "agent",
+            "started": 1794293640.3639739,
+            "finished": 1794293642.40814,
+            "bytes": 2025681
+          },
+          {
+            "label": "trace-after.prom",
+            "node": "agent",
+            "started": 1794293642.408778,
+            "finished": 1794293642.495958,
+            "bytes": 24163
+          },
+          {
+            "label": "after.prom",
+            "node": "game-b",
+            "started": 1794293649.218306,
+            "finished": 1794293649.22959,
+            "bytes": 24150
+          },
+          {
+            "label": "after.prom",
+            "node": "msgq-a",
+            "started": 1794293649.2168581,
+            "finished": 1794293649.230261,
+            "bytes": 24130
+          },
+          {
+            "label": "after.prom",
+            "node": "login-b",
+            "started": 1794293649.220188,
+            "finished": 1794293649.2336588,
+            "bytes": 23739
+          },
+          {
+            "label": "after.prom",
+            "node": "game-a",
+            "started": 1794293649.217022,
+            "finished": 1794293649.233809,
+            "bytes": 24148
+          },
+          {
+            "label": "after.prom",
+            "node": "login-a",
+            "started": 1794293649.221575,
+            "finished": 1794293649.234189,
+            "bytes": 23772
+          },
+          {
+            "label": "after.prom",
+            "node": "msgq-b",
+            "started": 1794293649.216652,
+            "finished": 1794293649.234299,
+            "bytes": 24126
+          },
+          {
+            "label": "after.prom",
+            "node": "agent",
+            "started": 1794293649.2186089,
+            "finished": 1794293649.2693892,
+            "bytes": 24171
+          },
+          {
+            "label": "after.prom",
+            "node": "agent-b",
+            "started": 1794293649.218946,
+            "finished": 1794293649.295957,
+            "bytes": 24167
+          }
+        ]
+      },
+      "serviceExits": {
+        "msgq-b.exit": "0",
+        "agent.exit": "0",
+        "agent-b.exit": "0",
+        "login-a.exit": "0",
+        "game-b.exit": "0",
+        "game-a.exit": "0",
+        "login-b.exit": "0",
+        "msgq-a.exit": "0"
+      },
+      "trace": {
+        "traceSeconds": 2.002354945,
+        "incompleteRegions": {
+          "beginWithoutEnd": 1
+        },
+        "streams": {
+          "0xa3c4ec45b68": {
+            "writerGoID": 152,
+            "wait": {
+              "count": 39,
+              "sumMs": 376.01216,
+              "meanMs": 9.641337435897436,
+              "p50Ms": 8.011072,
+              "p99Ms": 21.856128,
+              "maxMs": 38.619392
+            },
+            "matchedBeforeQuota": {
+              "count": 39,
+              "sumMs": 360.849344,
+              "meanMs": 9.252547282051282,
+              "p50Ms": 7.801984,
+              "p99Ms": 21.668224,
+              "maxMs": 38.024768
+            },
+            "matchedAfterQuota": {
+              "count": 39,
+              "sumMs": 15.162816,
+              "meanMs": 0.3887901538461539,
+              "p50Ms": 0.296512,
+              "p99Ms": 0.877952,
+              "maxMs": 0.944768
+            },
+            "unmatchedWaits": 0,
+            "writerBeforeQuotaMs": {
+              "Runnable:runtime.Gosched": 71.567104,
+              "Running": 1.515136,
+              "Waiting:select": 286.166273,
+              "Runnable": 1.600831
+            },
+            "callerAfterQuotaMs": {
+              "Waiting:select": 0.045568,
+              "Runnable": 14.951488,
+              "Running": 0.16576
+            },
+            "overlapBeforeQuotaMs": {
+              "conn": 315.633344,
+              "stream": 68.338816,
+              "ioRegion": 0.0
+            },
+            "allWriterStatesMs": {
+              "Runnable": 114.53587,
+              "Running": 19.69677,
+              "Waiting:select": 417.141248,
+              "Runnable:runtime.Gosched": 1439.214656,
+              "Syscall": 10.751553,
+              "Runnable:preempted": 0.389504,
+              "Waiting:sync": 0.0048
+            },
+            "io": {
+              "count": 219,
+              "sumMs": 11.647227,
+              "meanMs": 0.053183684931506846,
+              "p50Ms": 0.030976,
+              "p99Ms": 0.54688,
+              "maxMs": 0.773248
+            },
+            "ioStatesMs": {
+              "Running": 0.895674,
+              "Syscall": 10.751553
+            },
+            "windowTransitions": {
+              "conn": 79,
+              "stream": 19
+            },
+            "windowInitialBlocked": {
+              "conn": true,
+              "stream": false
+            },
+            "windowBlockedMs": {
+              "conn": 1047.050625,
+              "stream": 269.786368
+            },
+            "longestWaits": [
+              {
+                "startRelativeMs": 1655.395264,
+                "totalMs": 38.619392,
+                "beforeQuotaMs": 38.024768,
+                "afterQuotaMs": 0.594624,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.044672,
+                  "Running": 0.019776,
+                  "Waiting:select": 37.950784,
+                  "Runnable": 0.009536
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 38.016768,
+                  "stream": 38.020672,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1719.397312,
+                "totalMs": 21.856128,
+                "beforeQuotaMs": 21.668224,
+                "afterQuotaMs": 0.187904,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 21.645696,
+                  "Running": 0.022528
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 0.0,
+                  "stream": 21.664512,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1308.388288,
+                "totalMs": 21.061696,
+                "beforeQuotaMs": 20.777216,
+                "afterQuotaMs": 0.28448,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 6.42848,
+                  "Running": 0.073408,
+                  "Waiting:select": 14.260736,
+                  "Runnable": 0.014592
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 20.768832,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 47.336768,
+                "totalMs": 19.296064,
+                "beforeQuotaMs": 18.884928,
+                "afterQuotaMs": 0.411136,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.016128,
+                  "Running": 0.035648,
+                  "Waiting:select": 18.81952,
+                  "Runnable": 0.013632
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 18.877888,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 930.39968,
+                "totalMs": 18.594816,
+                "beforeQuotaMs": 18.314112,
+                "afterQuotaMs": 0.280704,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.008064,
+                  "Running": 0.039424,
+                  "Waiting:select": 18.2544,
+                  "Runnable": 0.012224
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 18.306816,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 863.618432,
+                "totalMs": 17.786368,
+                "beforeQuotaMs": 17.082688,
+                "afterQuotaMs": 0.70368,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.003008,
+                  "Running": 0.029952,
+                  "Waiting:select": 15.856128,
+                  "Runnable": 1.1936
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 17.07488,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 124.82528,
+                "totalMs": 17.064512,
+                "beforeQuotaMs": 16.787456,
+                "afterQuotaMs": 0.277056,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.060672,
+                  "Running": 0.03456,
+                  "Waiting:select": 16.675008,
+                  "Runnable": 0.017216
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 16.7808,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 424.829056,
+                "totalMs": 16.30528,
+                "beforeQuotaMs": 16.081408,
+                "afterQuotaMs": 0.223872,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.080768,
+                  "Running": 0.028672,
+                  "Waiting:select": 15.958656,
+                  "Runnable": 0.013312
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 16.074496,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              }
+            ]
+          },
+          "0xa3c4ec44a88": {
+            "writerGoID": 128,
+            "wait": {
+              "count": 43,
+              "sumMs": 719.68416,
+              "meanMs": 16.736840930232557,
+              "p50Ms": 15.712192,
+              "p99Ms": 39.122176,
+              "maxMs": 41.373504
+            },
+            "matchedBeforeQuota": {
+              "count": 43,
+              "sumMs": 708.977088,
+              "meanMs": 16.487839255813956,
+              "p50Ms": 15.454976,
+              "p99Ms": 38.881344,
+              "maxMs": 41.083968
+            },
+            "matchedAfterQuota": {
+              "count": 43,
+              "sumMs": 10.707072,
+              "meanMs": 0.24900167441860463,
+              "p50Ms": 0.236416,
+              "p99Ms": 0.492736,
+              "maxMs": 0.672192
+            },
+            "unmatchedWaits": 0,
+            "writerBeforeQuotaMs": {
+              "Runnable:runtime.Gosched": 47.15072,
+              "Running": 1.504705,
+              "Waiting:select": 659.715263,
+              "Runnable": 0.6064
+            },
+            "callerAfterQuotaMs": {
+              "Waiting:select": 0.051328,
+              "Runnable": 10.497216,
+              "Running": 0.158528
+            },
+            "overlapBeforeQuotaMs": {
+              "conn": 708.845378,
+              "stream": 0.0,
+              "ioRegion": 0.0
+            },
+            "allWriterStatesMs": {
+              "Waiting": 0.001088,
+              "Runnable": 214.153854,
+              "Running": 13.356803,
+              "Syscall": 3.6944,
+              "Waiting:select": 764.981056,
+              "Runnable:runtime.Gosched": 1003.326592,
+              "Runnable:preempted": 0.192128
+            },
+            "io": {
+              "count": 95,
+              "sumMs": 4.03347,
+              "meanMs": 0.04245757894736842,
+              "p50Ms": 0.030016,
+              "p99Ms": 0.273024,
+              "maxMs": 0.392768
+            },
+            "ioStatesMs": {
+              "Running": 0.33907,
+              "Syscall": 3.6944
+            },
+            "windowTransitions": {
+              "conn": 94,
+              "stream": 95
+            },
+            "windowInitialBlocked": {
+              "conn": false,
+              "stream": false
+            },
+            "windowBlockedMs": {
+              "conn": 1974.902019,
+              "stream": 0.128576
+            },
+            "longestWaits": [
+              {
+                "startRelativeMs": 1818.710336,
+                "totalMs": 41.373504,
+                "beforeQuotaMs": 41.083968,
+                "afterQuotaMs": 0.289536,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 4.02688,
+                  "Running": 0.051456,
+                  "Waiting:select": 36.957248,
+                  "Runnable": 0.048384
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 41.059456,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1655.26112,
+                "totalMs": 39.122176,
+                "beforeQuotaMs": 38.881344,
+                "afterQuotaMs": 0.240832,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.00608,
+                  "Running": 0.032576,
+                  "Waiting:select": 38.828992,
+                  "Runnable": 0.013696
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 38.878848,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1368.820928,
+                "totalMs": 36.72096,
+                "beforeQuotaMs": 36.048768,
+                "afterQuotaMs": 0.672192,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 3.297216,
+                  "Running": 0.13056,
+                  "Waiting:select": 32.606592,
+                  "Runnable": 0.0144
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 36.045952,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 638.293696,
+                "totalMs": 33.057664,
+                "beforeQuotaMs": 32.719616,
+                "afterQuotaMs": 0.338048,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.0048,
+                  "Running": 0.046912,
+                  "Waiting:select": 32.65376,
+                  "Runnable": 0.014144
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 32.71648,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1499.557184,
+                "totalMs": 31.403328,
+                "beforeQuotaMs": 31.247872,
+                "afterQuotaMs": 0.155456,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 6.067392,
+                  "Running": 0.012352,
+                  "Waiting:select": 25.158272,
+                  "Runnable": 0.009856
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 31.246208,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1773.254528,
+                "totalMs": 29.249216,
+                "beforeQuotaMs": 29.0128,
+                "afterQuotaMs": 0.236416,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.152448,
+                  "Running": 0.015552,
+                  "Waiting:select": 28.830784,
+                  "Runnable": 0.014016
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 29.010048,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 265.693312,
+                "totalMs": 28.439104,
+                "beforeQuotaMs": 28.2832,
+                "afterQuotaMs": 0.155904,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.131648,
+                  "Running": 0.020928,
+                  "Waiting:select": 28.11968,
+                  "Runnable": 0.010944
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 28.28064,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 851.504832,
+                "totalMs": 26.697408,
+                "beforeQuotaMs": 26.229632,
+                "afterQuotaMs": 0.467776,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.093888,
+                  "Running": 0.032193,
+                  "Waiting:select": 26.085183,
+                  "Runnable": 0.018368
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 26.226496,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              }
+            ]
+          }
+        }
+      },
+      "aggregate": {
+        "count": 82,
+        "totalMs": 1095.69632,
+        "beforeQuotaMs": 1069.8264319999998,
+        "afterQuotaMs": 25.869888,
+        "connWindowOverlapMs": 1024.478722,
+        "streamWindowOverlapMs": 68.338816,
+        "ioOverlapMs": 0.0,
+        "writerStatesMs": {
+          "Runnable:runtime.Gosched": 118.71782400000001,
+          "Running": 3.019841,
+          "Waiting:select": 945.8815360000001,
+          "Runnable": 2.207231
+        },
+        "connWindowPercent": 95.7612086742684
+      }
+    },
+    {
+      "name": "diag-2",
+      "command": {
+        "command": [
+          "./cmd/cluster-perf.sh",
+          "--concurrency",
+          "2000",
+          "--rate-per-session",
+          "20",
+          "--max-in-flight",
+          "8",
+          "--connect-rate",
+          "200",
+          "--client-processes",
+          "4",
+          "--warmup",
+          "5s",
+          "--duration",
+          "20s",
+          "--log-level",
+          "warn",
+          "--timeout",
+          "8m",
+          "--artifact-root",
+          "/private/tmp/tx-grpc-writequota-20261110/diag-2/runs",
+          "--extra-down"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2",
+          "GOWORK": "/private/tmp/tx-grpc-writequota-20261110/go.work",
+          "GOFLAGS": "-overlay=/private/tmp/tx-grpc-writequota-20261110/overlay-diag.json",
+          "TXGAME_PROFILE_DIR": "/private/tmp/tx-grpc-writequota-20261110/diag-2/profiles",
+          "TXCLIENT_PERF_TIMINGS": "1"
+        }
+      },
+      "summary": {
+        "schemaVersion": 1,
+        "artifactDirectory": "/private/tmp/tx-grpc-writequota-20261110/diag-2/runs/20261110-145716.533411000",
+        "startedAt": "2026-11-10T14:57:16.535217+08:00",
+        "finishedAt": "2026-11-10T14:58:55.316489+08:00",
+        "runtime": {
+          "goVersion": "go1.27.0",
+          "nodeVersion": "v26.0.0",
+          "os": "darwin",
+          "arch": "amd64",
+          "cpuCount": 16,
+          "goMaxProcs": 2
+        },
+        "workload": "system-ping",
+        "transport": "tcp",
+        "parameters": {
+          "maxInFlight": 8,
+          "extraDown": true,
+          "storageIO": false,
+          "clientProcesses": 4,
+          "logLevel": "warn",
+          "connectRate": 200,
+          "ratePerSession": 20,
+          "concurrency": [
+            2000
+          ],
+          "warmupMilliseconds": 5000,
+          "measureMilliseconds": 20000,
+          "requestTimeoutMilliseconds": 5000,
+          "roleBase": 480100
+        },
+        "redisDatabase": 12,
+        "mongoDatabase": "txgame_cluster_e2e",
+        "actorPrefix": "/tx/e2e/txgame/actor",
+        "discoveryPrefix": "/tx/e2e/txgame/discovery",
+        "tiers": [
+          {
+            "completedAfterDeadline": 15572,
+            "downCompleted": 1336470,
+            "downCompletedAfterDeadline": 38938,
+            "downThroughputPerSecond": 64876.6,
+            "ratePerSession": 20,
+            "planned": 800000,
+            "notSent": 265425,
+            "agentOwners": {
+              "txgame-a5fb7de9-0454-48ba-86a5-5a45b16f0ebb": 1000,
+              "txgame-c39cbee5-91e4-4fb1-981a-37ab0ff68fa8": 1000
+            },
+            "artifactDirectory": "/private/tmp/tx-grpc-writequota-20261110/diag-2/runs/20261110-145716.533411000/tiers/concurrency-2000",
+            "concurrency": 2000,
+            "roleBase": 480100,
+            "warmupMilliseconds": 5000,
+            "measureMilliseconds": 20000,
+            "attempted": 534575,
+            "completed": 534575,
+            "failed": 0,
+            "throughputPerSecond": 25950.15,
+            "latency": {
+              "p50Milliseconds": 536.2349489999979,
+              "p95Milliseconds": 979.2655099999974,
+              "p99Milliseconds": 1177.1863200000007,
+              "maxMilliseconds": 1571.423904000003
+            },
+            "msgqOwners": null,
+            "sessions": null,
+            "processes": [
+              {
+                "services": "msgq",
+                "goMaxProcs": 2,
+                "name": "msgq-a",
+                "instanceID": "txgame-42fe3e88-738c-4d88-b24f-ffd71328bb97",
+                "status": "terminated"
+              },
+              {
+                "services": "msgq",
+                "goMaxProcs": 2,
+                "name": "msgq-b",
+                "instanceID": "txgame-b56ad573-4dbe-4f7b-8bfb-c019de98843d",
+                "status": "terminated"
+              },
+              {
+                "services": "game",
+                "goMaxProcs": 2,
+                "name": "game-a",
+                "instanceID": "txgame-09ec9349-f4a7-46f8-b0e4-cc1476be99ac",
+                "status": "terminated"
+              },
+              {
+                "services": "game",
+                "goMaxProcs": 2,
+                "name": "game-b",
+                "instanceID": "txgame-3123b4c7-ab9f-426a-87a8-29abac3aaa72",
+                "status": "terminated"
+              },
+              {
+                "services": "agent",
+                "goMaxProcs": 2,
+                "name": "agent",
+                "instanceID": "txgame-c39cbee5-91e4-4fb1-981a-37ab0ff68fa8",
+                "status": "terminated"
+              },
+              {
+                "services": "agent",
+                "goMaxProcs": 2,
+                "name": "agent-b",
+                "instanceID": "txgame-a5fb7de9-0454-48ba-86a5-5a45b16f0ebb",
+                "status": "terminated"
+              },
+              {
+                "services": "login",
+                "goMaxProcs": 2,
+                "name": "login-a",
+                "instanceID": "txgame-70281357-fb65-4d70-b400-e7d5ae2ad038",
+                "status": "terminated"
+              },
+              {
+                "services": "login",
+                "goMaxProcs": 2,
+                "name": "login-b",
+                "instanceID": "txgame-2035145c-4183-4983-b240-c76c7a564335",
+                "status": "terminated"
+              }
+            ],
+            "status": "failed",
+            "error": "cluster perf: client exited: exit status 1: "
+          }
+        ],
+        "status": "failed",
+        "error": "cluster perf: client exited: exit status 1: "
+      },
+      "serviceMetrics": {
+        "msgq-a": {
+          "tx_msgq_mailbox_send_seconds": {
+            "count": 9973.0,
+            "meanUs": 2.5770799157725937,
+            "p99Ms": [
+              0.01,
+              0.025
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.906455755233765,
+            "meanCPUCore": 0.7500061451800475,
+            "goroutinesBefore": 2063.0,
+            "goroutinesAfter": 2064.0
+          }
+        },
+        "msgq-b": {
+          "tx_msgq_mailbox_send_seconds": {
+            "count": 10002.0,
+            "meanUs": 2.631765446910615,
+            "p99Ms": [
+              0.01,
+              0.025
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.90726399421692,
+            "meanCPUCore": 0.7466682119802233,
+            "goroutinesBefore": 2063.0,
+            "goroutinesAfter": 2063.0
+          }
+        },
+        "game-a": {
+          "tx_actor_mailbox_wait_seconds": {
+            "count": 3647.0,
+            "meanUs": 2240.83529503702,
+            "p99Ms": [
+              10.0,
+              20.0
+            ]
+          },
+          "tx_msgq_publish_stream_queue_seconds": {
+            "count": 9116.0,
+            "meanUs": 893.6685924747694,
+            "p99Ms": [
+              5.0,
+              10.0
+            ]
+          },
+          "tx_msgq_publish_stream_send_seconds": {
+            "count": 9116.0,
+            "meanUs": 2.31086825362001,
+            "p99Ms": [
+              0.01,
+              0.025
+            ]
+          },
+          "tx_rpc_stream_submit_seconds": {
+            "count": 233379.0,
+            "meanUs": 6.594277569961317,
+            "p99Ms": [
+              0.025,
+              0.05
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.906938076019287,
+            "meanCPUCore": 0.8070604525517479,
+            "goroutinesBefore": 1356.0,
+            "goroutinesAfter": 1081.0
+          }
+        },
+        "game-b": {
+          "tx_actor_mailbox_wait_seconds": {
+            "count": 4216.0,
+            "meanUs": 2590.88141200189,
+            "p99Ms": [
+              10.0,
+              20.0
+            ]
+          },
+          "tx_msgq_publish_stream_queue_seconds": {
+            "count": 10539.0,
+            "meanUs": 1094.9412678622296,
+            "p99Ms": [
+              5.0,
+              10.0
+            ]
+          },
+          "tx_msgq_publish_stream_send_seconds": {
+            "count": 10539.0,
+            "meanUs": 2.4038007401081654,
+            "p99Ms": [
+              0.01,
+              0.025
+            ]
+          },
+          "tx_rpc_stream_submit_seconds": {
+            "count": 269791.0,
+            "meanUs": 6.968290424810247,
+            "p99Ms": [
+              0.025,
+              0.05
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.91490912437439,
+            "meanCPUCore": 0.9228778148082889,
+            "goroutinesBefore": 1309.0,
+            "goroutinesAfter": 1091.0
+          }
+        },
+        "agent": {
+          "tx_agent_downlink_write_seconds": {
+            "count": 617309.0,
+            "meanUs": 23.038366482587712,
+            "p99Ms": [
+              0.25,
+              0.5
+            ]
+          },
+          "tx_agent_uplink_dispatch_seconds": {
+            "count": 247603.0,
+            "meanUs": 70030.9875411335,
+            "p99Ms": [
+              150.0,
+              250.0
+            ]
+          },
+          "tx_rpc_stream_send_lock_seconds": {
+            "count": 3869.0,
+            "meanUs": 69947.22607598864,
+            "p99Ms": [
+              150.0,
+              250.0
+            ]
+          },
+          "tx_rpc_stream_send_seconds": {
+            "count": 3869.0,
+            "meanUs": 34.03958774877248,
+            "p99Ms": [
+              0.1,
+              0.25
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.94346594810486,
+            "meanCPUCore": 1.5723958372559546,
+            "goroutinesBefore": 3089.0,
+            "goroutinesAfter": 3088.0
+          }
+        },
+        "agent-b": {
+          "tx_agent_downlink_write_seconds": {
+            "count": 640973.0,
+            "meanUs": 26.283591678588778,
+            "p99Ms": [
+              0.25,
+              0.5
+            ]
+          },
+          "tx_agent_uplink_dispatch_seconds": {
+            "count": 256999.0,
+            "meanUs": 72580.44893087733,
+            "p99Ms": [
+              150.0,
+              250.0
+            ]
+          },
+          "tx_rpc_stream_send_lock_seconds": {
+            "count": 4015.0,
+            "meanUs": 72533.11308418436,
+            "p99Ms": [
+              150.0,
+              250.0
+            ]
+          },
+          "tx_rpc_stream_send_seconds": {
+            "count": 4015.0,
+            "meanUs": 26.56417758405983,
+            "p99Ms": [
+              0.1,
+              0.25
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.978559970855713,
+            "meanCPUCore": 1.568515000385343,
+            "goroutinesBefore": 3088.0,
+            "goroutinesAfter": 3088.0
+          }
+        },
+        "login-a": {
+          "process": {
+            "intervalSeconds": 18.907894611358643,
+            "meanCPUCore": 0.0022313959786222966,
+            "goroutinesBefore": 50.0,
+            "goroutinesAfter": 49.0
+          }
+        },
+        "login-b": {
+          "process": {
+            "intervalSeconds": 18.90691590309143,
+            "meanCPUCore": 0.002155137316358271,
+            "goroutinesBefore": 48.0,
+            "goroutinesAfter": 48.0
+          }
+        }
+      },
+      "observer": {
+        "exitCode": 1,
+        "nodes": {
+          "msgq-a": {
+            "pid": 87981,
+            "address": "127.0.0.1:57414"
+          },
+          "msgq-b": {
+            "pid": 87987,
+            "address": "127.0.0.1:57419"
+          },
+          "game-a": {
+            "pid": 87990,
+            "address": "127.0.0.1:57424"
+          },
+          "game-b": {
+            "pid": 87997,
+            "address": "127.0.0.1:57433"
+          },
+          "agent": {
+            "pid": 87999,
+            "address": "127.0.0.1:57442"
+          },
+          "agent-b": {
+            "pid": 88001,
+            "address": "127.0.0.1:57448"
+          },
+          "login-a": {
+            "pid": 88003,
+            "address": "127.0.0.1:57454"
+          },
+          "login-b": {
+            "pid": 88005,
+            "address": "127.0.0.1:57461"
+          }
+        },
+        "loadStarted": true,
+        "events": [
+          {
+            "label": "before.prom",
+            "node": "login-a",
+            "started": 1794293901.844081,
+            "finished": 1794293901.9399931,
+            "bytes": 23769
+          },
+          {
+            "label": "before.prom",
+            "node": "game-b",
+            "started": 1794293901.841884,
+            "finished": 1794293901.940635,
+            "bytes": 24133
+          },
+          {
+            "label": "before.prom",
+            "node": "msgq-b",
+            "started": 1794293901.8406432,
+            "finished": 1794293901.9406998,
+            "bytes": 24097
+          },
+          {
+            "label": "before.prom",
+            "node": "game-a",
+            "started": 1794293901.841345,
+            "finished": 1794293901.9407449,
+            "bytes": 24122
+          },
+          {
+            "label": "before.prom",
+            "node": "login-b",
+            "started": 1794293901.8444831,
+            "finished": 1794293901.940864,
+            "bytes": 23741
+          },
+          {
+            "label": "before.prom",
+            "node": "msgq-a",
+            "started": 1794293901.8400488,
+            "finished": 1794293901.941018,
+            "bytes": 24112
+          },
+          {
+            "label": "before.prom",
+            "node": "agent-b",
+            "started": 1794293901.843534,
+            "finished": 1794293901.941275,
+            "bytes": 24154
+          },
+          {
+            "label": "before.prom",
+            "node": "agent",
+            "started": 1794293901.8424478,
+            "finished": 1794293901.941408,
+            "bytes": 24159
+          },
+          {
+            "label": "trace-before.prom",
+            "node": "agent",
+            "started": 1794293911.8327522,
+            "finished": 1794293911.85872,
+            "bytes": 24185
+          },
+          {
+            "label": "trace.out",
+            "node": "agent",
+            "started": 1794293911.8587258,
+            "finished": 1794293913.8887591,
+            "bytes": 3089104
+          },
+          {
+            "label": "trace-after.prom",
+            "node": "agent",
+            "started": 1794293913.889441,
+            "finished": 1794293913.929756,
+            "bytes": 24184
+          },
+          {
+            "label": "after.prom",
+            "node": "msgq-a",
+            "started": 1794293920.833216,
+            "finished": 1794293920.8474739,
+            "bytes": 24152
+          },
+          {
+            "label": "after.prom",
+            "node": "game-a",
+            "started": 1794293920.834836,
+            "finished": 1794293920.847683,
+            "bytes": 24189
+          },
+          {
+            "label": "after.prom",
+            "node": "login-b",
+            "started": 1794293920.834622,
+            "finished": 1794293920.84778,
+            "bytes": 23741
+          },
+          {
+            "label": "after.prom",
+            "node": "login-a",
+            "started": 1794293920.834473,
+            "finished": 1794293920.8478878,
+            "bytes": 23770
+          },
+          {
+            "label": "after.prom",
+            "node": "msgq-b",
+            "started": 1794293920.835265,
+            "finished": 1794293920.8479638,
+            "bytes": 24148
+          },
+          {
+            "label": "after.prom",
+            "node": "game-b",
+            "started": 1794293920.834046,
+            "finished": 1794293920.855544,
+            "bytes": 24195
+          },
+          {
+            "label": "after.prom",
+            "node": "agent",
+            "started": 1794293920.834233,
+            "finished": 1794293920.8848739,
+            "bytes": 24183
+          },
+          {
+            "label": "after.prom",
+            "node": "agent-b",
+            "started": 1794293920.834353,
+            "finished": 1794293920.9198349,
+            "bytes": 24177
+          }
+        ]
+      },
+      "serviceExits": {
+        "msgq-b.exit": "0",
+        "agent.exit": "0",
+        "agent-b.exit": "0",
+        "login-a.exit": "0",
+        "game-b.exit": "0",
+        "game-a.exit": "0",
+        "login-b.exit": "0",
+        "msgq-a.exit": "0"
+      },
+      "trace": {
+        "traceSeconds": 2.001669889,
+        "incompleteRegions": {
+          "beginWithoutEnd": 0
+        },
+        "streams": {
+          "0x197085ba44e8": {
+            "writerGoID": 149,
+            "readerGoID": 148,
+            "initialWindow": "0x197085ba44e8 conn=0 streamLimit=96734",
+            "updateQueue": {
+              "count": 431,
+              "sumMs": 98.281857,
+              "meanMs": 0.22803215081206496,
+              "p50Ms": 0.02688,
+              "p99Ms": 8.813952,
+              "maxMs": 8.860288
+            },
+            "unmatchedUpdatesAtEdges": 0,
+            "pendingUpdateOverlapBeforeQuotaMs": 8.744449,
+            "readerBeforeQuotaMs": {
+              "Waiting": 0.00096,
+              "Runnable": 28.260352,
+              "Running": 1.740224,
+              "Syscall": 2.051712,
+              "Waiting:network": 501.157441
+            },
+            "wait": {
+              "count": 69,
+              "sumMs": 565.672193,
+              "meanMs": 8.198147724637682,
+              "p50Ms": 7.693632,
+              "p99Ms": 29.385728,
+              "maxMs": 32.976
+            },
+            "matchedBeforeQuota": {
+              "count": 69,
+              "sumMs": 546.203585,
+              "meanMs": 7.915993985507246,
+              "p50Ms": 7.477248,
+              "p99Ms": 28.955584,
+              "maxMs": 32.539776
+            },
+            "matchedAfterQuota": {
+              "count": 69,
+              "sumMs": 19.468608,
+              "meanMs": 0.28215373913043473,
+              "p50Ms": 0.24544,
+              "p99Ms": 0.658816,
+              "maxMs": 0.719104
+            },
+            "unmatchedWaits": 0,
+            "writerBeforeQuotaMs": {
+              "Runnable": 1.129599,
+              "Running": 1.52365,
+              "Waiting:select": 450.602048,
+              "Runnable:runtime.Gosched": 91.023232,
+              "Runnable:preempted": 0.38656
+            },
+            "callerAfterQuotaMs": {
+              "Waiting:select": 0.075903,
+              "Runnable": 19.200192,
+              "Running": 0.192513
+            },
+            "overlapBeforeQuotaMs": {
+              "conn": 529.349057,
+              "stream": 15.128256,
+              "ioRegion": 0.0
+            },
+            "allWriterStatesMs": {
+              "Runnable": 180.961149,
+              "Running": 22.789632,
+              "Waiting:select": 548.765954,
+              "Syscall": 12.438209,
+              "Runnable:runtime.Gosched": 1231.291841,
+              "Runnable:preempted": 0.38656,
+              "Waiting:sync": 0.002688
+            },
+            "io": {
+              "count": 343,
+              "sumMs": 13.405566,
+              "meanMs": 0.039083282798833816,
+              "p50Ms": 0.02112,
+              "p99Ms": 0.461824,
+              "maxMs": 0.573632
+            },
+            "ioStatesMs": {
+              "Running": 0.967357,
+              "Syscall": 12.438209
+            },
+            "windowTransitions": {
+              "conn": 141,
+              "stream": 145
+            },
+            "windowInitialBlocked": {
+              "conn": true,
+              "stream": false
+            },
+            "windowBlockedMs": {
+              "conn": 1409.414976,
+              "stream": 33.367552
+            },
+            "longestWaits": [
+              {
+                "startRelativeMs": 1939.622464,
+                "totalMs": 32.976,
+                "beforeQuotaMs": 32.539776,
+                "afterQuotaMs": 0.436224,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.758272,
+                  "Running": 0.1376,
+                  "Waiting:select": 31.61248,
+                  "Runnable": 0.031424
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 32.53792,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1554.009216,
+                "totalMs": 29.385728,
+                "beforeQuotaMs": 28.955584,
+                "afterQuotaMs": 0.430144,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.032896,
+                  "Running": 0.012736,
+                  "Waiting:select": 28.883264,
+                  "Runnable": 0.026688
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 28.95392,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 857.382656,
+                "totalMs": 21.238784,
+                "beforeQuotaMs": 21.09952,
+                "afterQuotaMs": 0.139264,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.003776,
+                  "Running": 0.009152,
+                  "Waiting:select": 21.076224,
+                  "Runnable": 0.010368
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 21.097984,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1393.068096,
+                "totalMs": 19.853504,
+                "beforeQuotaMs": 19.473216,
+                "afterQuotaMs": 0.380288,
+                "writerBeforeQuotaMs": {
+                  "Waiting:select": 19.449152,
+                  "Runnable": 0.015872,
+                  "Running": 0.008192
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 19.470529,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 528.63584,
+                "totalMs": 19.064064,
+                "beforeQuotaMs": 18.34496,
+                "afterQuotaMs": 0.719104,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 14.287872,
+                  "Running": 0.035968,
+                  "Waiting:select": 4.008192,
+                  "Runnable": 0.012928
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 18.342784,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 894.972672,
+                "totalMs": 16.113024,
+                "beforeQuotaMs": 15.92096,
+                "afterQuotaMs": 0.192064,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 6.10464,
+                  "Running": 0.014208,
+                  "Waiting:select": 9.787072,
+                  "Runnable": 0.01504
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 15.919168,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 323.455616,
+                "totalMs": 15.188096,
+                "beforeQuotaMs": 14.9152,
+                "afterQuotaMs": 0.272896,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 5.26432,
+                  "Running": 0.056256,
+                  "Waiting:select": 9.578496,
+                  "Runnable": 0.016128
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 0.0,
+                  "stream": 14.913088,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 3.49536,
+                "totalMs": 14.47392,
+                "beforeQuotaMs": 13.868736,
+                "afterQuotaMs": 0.605184,
+                "writerBeforeQuotaMs": {
+                  "Runnable": 0.011648,
+                  "Running": 0.055744,
+                  "Waiting:select": 12.262848
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 12.313984,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              }
+            ]
+          },
+          "0x197085b19988": {
+            "writerGoID": 135,
+            "readerGoID": 134,
+            "initialWindow": "0x197085b19988 conn=0 streamLimit=65535",
+            "updateQueue": {
+              "count": 520,
+              "sumMs": 30.378244,
+              "meanMs": 0.0584197,
+              "p50Ms": 0.027392,
+              "p99Ms": 2.069824,
+              "maxMs": 2.079488
+            },
+            "unmatchedUpdatesAtEdges": 0,
+            "pendingUpdateOverlapBeforeQuotaMs": 2.059454,
+            "readerBeforeQuotaMs": {
+              "Waiting": 0.000832,
+              "Runnable": 60.860353,
+              "Running": 1.981565,
+              "Syscall": 3.23629,
+              "Waiting:network": 680.062272
+            },
+            "wait": {
+              "count": 71,
+              "sumMs": 763.097216,
+              "meanMs": 10.747848112676056,
+              "p50Ms": 10.43296,
+              "p99Ms": 38.148928,
+              "maxMs": 41.475968
+            },
+            "matchedBeforeQuota": {
+              "count": 71,
+              "sumMs": 746.262848,
+              "meanMs": 10.510744338028168,
+              "p50Ms": 9.856768,
+              "p99Ms": 37.82112,
+              "maxMs": 41.352064
+            },
+            "matchedAfterQuota": {
+              "count": 71,
+              "sumMs": 16.834368,
+              "meanMs": 0.23710377464788734,
+              "p50Ms": 0.188544,
+              "p99Ms": 0.70912,
+              "maxMs": 0.744704
+            },
+            "unmatchedWaits": 0,
+            "writerBeforeQuotaMs": {
+              "Runnable:runtime.Gosched": 65.073856,
+              "Running": 1.658048,
+              "Waiting:select": 678.249088,
+              "Runnable": 1.281856
+            },
+            "callerAfterQuotaMs": {
+              "Waiting:select": 0.065664,
+              "Runnable": 16.5488,
+              "Running": 0.219904
+            },
+            "overlapBeforeQuotaMs": {
+              "conn": 704.150784,
+              "stream": 41.973184,
+              "ioRegion": 0.0
+            },
+            "allWriterStatesMs": {
+              "Runnable": 293.556094,
+              "Running": 17.199622,
+              "Waiting:select": 747.130557,
+              "Runnable:runtime.Gosched": 928.751486,
+              "Syscall": 6.485378
+            },
+            "io": {
+              "count": 152,
+              "sumMs": 6.913279,
+              "meanMs": 0.04548209868421053,
+              "p50Ms": 0.024448,
+              "p99Ms": 0.361792,
+              "maxMs": 0.5216
+            },
+            "ioStatesMs": {
+              "Running": 0.427901,
+              "Syscall": 6.485378
+            },
+            "windowTransitions": {
+              "conn": 145,
+              "stream": 151
+            },
+            "windowInitialBlocked": {
+              "conn": true,
+              "stream": false
+            },
+            "windowBlockedMs": {
+              "conn": 1899.007745,
+              "stream": 65.762688
+            },
+            "longestWaits": [
+              {
+                "startRelativeMs": 502.149312,
+                "totalMs": 41.475968,
+                "beforeQuotaMs": 41.352064,
+                "afterQuotaMs": 0.123904,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.066688,
+                  "Running": 0.022336,
+                  "Waiting:select": 41.248704,
+                  "Runnable": 0.014336
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 41.3504,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1933.593984,
+                "totalMs": 38.148928,
+                "beforeQuotaMs": 37.82112,
+                "afterQuotaMs": 0.327808,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.544704,
+                  "Running": 0.085888,
+                  "Waiting:select": 37.158976,
+                  "Runnable": 0.031552
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 37.818944,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 828.998656,
+                "totalMs": 28.413248,
+                "beforeQuotaMs": 28.079936,
+                "afterQuotaMs": 0.333312,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.06048,
+                  "Running": 0.024,
+                  "Waiting:select": 27.984064,
+                  "Runnable": 0.011392
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 28.0784,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 175.212224,
+                "totalMs": 26.369344,
+                "beforeQuotaMs": 26.20128,
+                "afterQuotaMs": 0.168064,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 20.01312,
+                  "Running": 0.03232,
+                  "Waiting:select": 6.139328,
+                  "Runnable": 0.016512
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 26.199232,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 647.019136,
+                "totalMs": 22.870336,
+                "beforeQuotaMs": 22.761856,
+                "afterQuotaMs": 0.10848,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.002496,
+                  "Running": 0.021632,
+                  "Waiting:select": 22.726656,
+                  "Runnable": 0.011072
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 22.760448,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 319.175808,
+                "totalMs": 19.625536,
+                "beforeQuotaMs": 19.080192,
+                "afterQuotaMs": 0.545344,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.135936,
+                  "Running": 0.022976,
+                  "Waiting:select": 18.904192,
+                  "Runnable": 0.017088
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 0.0,
+                  "stream": 19.078016,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 947.728192,
+                "totalMs": 18.421376,
+                "beforeQuotaMs": 18.312512,
+                "afterQuotaMs": 0.108864,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.04736,
+                  "Running": 0.018624,
+                  "Waiting:select": 18.235584,
+                  "Runnable": 0.010944
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 18.31104,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 50.1872,
+                "totalMs": 18.0432,
+                "beforeQuotaMs": 17.92448,
+                "afterQuotaMs": 0.11872,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.003648,
+                  "Running": 0.16544,
+                  "Waiting:select": 17.739392,
+                  "Runnable": 0.016
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 17.922816,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              }
+            ]
+          }
+        }
+      },
+      "aggregate": {
+        "count": 140,
+        "totalMs": 1328.769409,
+        "beforeQuotaMs": 1292.466433,
+        "afterQuotaMs": 36.302976,
+        "connWindowOverlapMs": 1233.499841,
+        "streamWindowOverlapMs": 57.101440000000004,
+        "ioOverlapMs": 0.0,
+        "writerStatesMs": {
+          "Runnable": 2.411455,
+          "Running": 3.181698,
+          "Waiting:select": 1128.851136,
+          "Runnable:runtime.Gosched": 156.09708799999999,
+          "Runnable:preempted": 0.38656
+        },
+        "connWindowPercent": 95.43766936653589
+      }
+    },
+    {
+      "name": "diag-3",
+      "command": {
+        "command": [
+          "./cmd/cluster-perf.sh",
+          "--concurrency",
+          "2000",
+          "--rate-per-session",
+          "20",
+          "--max-in-flight",
+          "8",
+          "--connect-rate",
+          "200",
+          "--client-processes",
+          "4",
+          "--warmup",
+          "5s",
+          "--duration",
+          "20s",
+          "--log-level",
+          "warn",
+          "--timeout",
+          "8m",
+          "--artifact-root",
+          "/private/tmp/tx-grpc-writequota-20261110/diag-3/runs",
+          "--extra-down"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2",
+          "GOWORK": "/private/tmp/tx-grpc-writequota-20261110/go.work",
+          "GOFLAGS": "-overlay=/private/tmp/tx-grpc-writequota-20261110/overlay-diag.json",
+          "TXGAME_PROFILE_DIR": "/private/tmp/tx-grpc-writequota-20261110/diag-3/profiles",
+          "TXCLIENT_PERF_TIMINGS": "1"
+        }
+      },
+      "summary": {
+        "schemaVersion": 1,
+        "artifactDirectory": "/private/tmp/tx-grpc-writequota-20261110/diag-3/runs/20261110-150259.615785000",
+        "startedAt": "2026-11-10T15:02:59.617412+08:00",
+        "finishedAt": "2026-11-10T15:04:33.66079+08:00",
+        "runtime": {
+          "goVersion": "go1.27.0",
+          "nodeVersion": "v26.0.0",
+          "os": "darwin",
+          "arch": "amd64",
+          "cpuCount": 16,
+          "goMaxProcs": 2
+        },
+        "workload": "system-ping",
+        "transport": "tcp",
+        "parameters": {
+          "maxInFlight": 8,
+          "extraDown": true,
+          "storageIO": false,
+          "clientProcesses": 4,
+          "logLevel": "warn",
+          "connectRate": 200,
+          "ratePerSession": 20,
+          "concurrency": [
+            2000
+          ],
+          "warmupMilliseconds": 5000,
+          "measureMilliseconds": 20000,
+          "requestTimeoutMilliseconds": 5000,
+          "roleBase": 480100
+        },
+        "redisDatabase": 12,
+        "mongoDatabase": "txgame_cluster_e2e",
+        "actorPrefix": "/tx/e2e/txgame/actor",
+        "discoveryPrefix": "/tx/e2e/txgame/discovery",
+        "tiers": [
+          {
+            "completedAfterDeadline": 15818,
+            "downCompleted": 1564904,
+            "downCompletedAfterDeadline": 39554,
+            "downThroughputPerSecond": 76267.5,
+            "ratePerSession": 20,
+            "planned": 800000,
+            "notSent": 174049,
+            "agentOwners": {
+              "txgame-de541192-42ea-4e0b-884b-6b0d7a6fd2d4": 1000,
+              "txgame-fab0929e-21f8-4a19-9fb2-557517942e0b": 1000
+            },
+            "artifactDirectory": "/private/tmp/tx-grpc-writequota-20261110/diag-3/runs/20261110-150259.615785000/tiers/concurrency-2000",
+            "concurrency": 2000,
+            "roleBase": 480100,
+            "warmupMilliseconds": 5000,
+            "measureMilliseconds": 20000,
+            "attempted": 625951,
+            "completed": 625951,
+            "failed": 0,
+            "throughputPerSecond": 30506.65,
+            "latency": {
+              "p50Milliseconds": 425.31636300000537,
+              "p95Milliseconds": 781.2089150000029,
+              "p99Milliseconds": 882.4100599999947,
+              "maxMilliseconds": 1052.9923199999976
+            },
+            "msgqOwners": null,
+            "sessions": null,
+            "processes": [
+              {
+                "services": "msgq",
+                "goMaxProcs": 2,
+                "name": "msgq-a",
+                "instanceID": "txgame-05c5a54b-3626-4901-b0c2-9745ba36ed11",
+                "status": "terminated"
+              },
+              {
+                "services": "msgq",
+                "goMaxProcs": 2,
+                "name": "msgq-b",
+                "instanceID": "txgame-67304997-e68c-45e9-89da-7a0baa6b472e",
+                "status": "terminated"
+              },
+              {
+                "services": "game",
+                "goMaxProcs": 2,
+                "name": "game-a",
+                "instanceID": "txgame-cfdf7029-422e-4f27-9763-3f3490f3eb2a",
+                "status": "terminated"
+              },
+              {
+                "services": "game",
+                "goMaxProcs": 2,
+                "name": "game-b",
+                "instanceID": "txgame-e918a05e-870f-4262-a62c-3e8a7346f166",
+                "status": "terminated"
+              },
+              {
+                "services": "agent",
+                "goMaxProcs": 2,
+                "name": "agent",
+                "instanceID": "txgame-de541192-42ea-4e0b-884b-6b0d7a6fd2d4",
+                "status": "terminated"
+              },
+              {
+                "services": "agent",
+                "goMaxProcs": 2,
+                "name": "agent-b",
+                "instanceID": "txgame-fab0929e-21f8-4a19-9fb2-557517942e0b",
+                "status": "terminated"
+              },
+              {
+                "services": "login",
+                "goMaxProcs": 2,
+                "name": "login-a",
+                "instanceID": "txgame-e2e779e2-4293-4637-b0dd-514e5feb42be",
+                "status": "terminated"
+              },
+              {
+                "services": "login",
+                "goMaxProcs": 2,
+                "name": "login-b",
+                "instanceID": "txgame-6224b737-f9e1-421b-ac8f-5f40bc8f1288",
+                "status": "terminated"
+              }
+            ],
+            "status": "failed",
+            "error": "cluster perf: client exited: exit status 1: "
+          }
+        ],
+        "status": "failed",
+        "error": "cluster perf: client exited: exit status 1: "
+      },
+      "serviceMetrics": {
+        "msgq-a": {
+          "tx_msgq_mailbox_send_seconds": {
+            "count": 11789.0,
+            "meanUs": 2.5774811264738173,
+            "p99Ms": [
+              0,
+              0.01
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.988194227218628,
+            "meanCPUCore": 0.7947283885672806,
+            "goroutinesBefore": 2063.0,
+            "goroutinesAfter": 2063.0
+          }
+        },
+        "msgq-b": {
+          "tx_msgq_mailbox_send_seconds": {
+            "count": 11606.0,
+            "meanUs": 3.56584542478029,
+            "p99Ms": [
+              0.01,
+              0.025
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.985429763793945,
+            "meanCPUCore": 0.7921188083231857,
+            "goroutinesBefore": 2063.0,
+            "goroutinesAfter": 2064.0
+          }
+        },
+        "game-a": {
+          "tx_actor_mailbox_wait_seconds": {
+            "count": 5474.0,
+            "meanUs": 2629.6576256850544,
+            "p99Ms": [
+              10.0,
+              20.0
+            ]
+          },
+          "tx_msgq_publish_stream_queue_seconds": {
+            "count": 13686.0,
+            "meanUs": 1179.8347563203179,
+            "p99Ms": [
+              10.0,
+              20.0
+            ]
+          },
+          "tx_msgq_publish_stream_send_seconds": {
+            "count": 13686.0,
+            "meanUs": 2.284876223878413,
+            "p99Ms": [
+              0,
+              0.01
+            ]
+          },
+          "tx_rpc_stream_submit_seconds": {
+            "count": 350418.0,
+            "meanUs": 7.382097760389149,
+            "p99Ms": [
+              0.025,
+              0.05
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.989876985549927,
+            "meanCPUCore": 1.1026149361542925,
+            "goroutinesBefore": 1354.0,
+            "goroutinesAfter": 1080.0
+          }
+        },
+        "game-b": {
+          "tx_actor_mailbox_wait_seconds": {
+            "count": 3728.0,
+            "meanUs": 2186.9280882510875,
+            "p99Ms": [
+              10.0,
+              20.0
+            ]
+          },
+          "tx_msgq_publish_stream_queue_seconds": {
+            "count": 9320.0,
+            "meanUs": 921.4383055793926,
+            "p99Ms": [
+              5.0,
+              10.0
+            ]
+          },
+          "tx_msgq_publish_stream_send_seconds": {
+            "count": 9320.0,
+            "meanUs": 2.196765665236059,
+            "p99Ms": [
+              0,
+              0.01
+            ]
+          },
+          "tx_rpc_stream_submit_seconds": {
+            "count": 238296.0,
+            "meanUs": 6.157185378688674,
+            "p99Ms": [
+              0.025,
+              0.05
+            ]
+          },
+          "process": {
+            "intervalSeconds": 18.98734998703003,
+            "meanCPUCore": 0.7679335984200046,
+            "goroutinesBefore": 1310.0,
+            "goroutinesAfter": 1090.0
+          }
+        },
+        "agent": {
+          "tx_agent_downlink_write_seconds": {
+            "count": 749354.0,
+            "meanUs": 17.39735809777453,
+            "p99Ms": [
+              0.05,
+              0.1
+            ]
+          },
+          "tx_agent_uplink_dispatch_seconds": {
+            "count": 300092.0,
+            "meanUs": 61780.42771004047,
+            "p99Ms": [
+              100.0,
+              150.0
+            ]
+          },
+          "tx_rpc_stream_send_lock_seconds": {
+            "count": 4689.0,
+            "meanUs": 61773.2438189377,
+            "p99Ms": [
+              100.0,
+              150.0
+            ]
+          },
+          "tx_rpc_stream_send_seconds": {
+            "count": 4689.0,
+            "meanUs": 33.93805758157371,
+            "p99Ms": [
+              0.1,
+              0.25
+            ]
+          },
+          "process": {
+            "intervalSeconds": 19.035852909088135,
+            "meanCPUCore": 1.6794067569589866,
+            "goroutinesBefore": 3088.0,
+            "goroutinesAfter": 3088.0
+          }
+        },
+        "agent-b": {
+          "tx_agent_downlink_write_seconds": {
+            "count": 723775.0,
+            "meanUs": 17.988519364443405,
+            "p99Ms": [
+              0.05,
+              0.1
+            ]
+          },
+          "tx_agent_uplink_dispatch_seconds": {
+            "count": 289889.0,
+            "meanUs": 52276.6227695831,
+            "p99Ms": [
+              100.0,
+              150.0
+            ]
+          },
+          "tx_rpc_stream_send_lock_seconds": {
+            "count": 4530.0,
+            "meanUs": 52175.07439028695,
+            "p99Ms": [
+              100.0,
+              150.0
+            ]
+          },
+          "tx_rpc_stream_send_seconds": {
+            "count": 4530.0,
+            "meanUs": 49.9018081677705,
+            "p99Ms": [
+              0.1,
+              0.25
+            ]
+          },
+          "process": {
+            "intervalSeconds": 19.011512756347656,
+            "meanCPUCore": 1.6878035646735372,
+            "goroutinesBefore": 3088.0,
+            "goroutinesAfter": 3088.0
+          }
+        },
+        "login-a": {
+          "process": {
+            "intervalSeconds": 18.98806095123291,
+            "meanCPUCore": 0.0020792539112550502,
+            "goroutinesBefore": 50.0,
+            "goroutinesAfter": 50.0
+          }
+        },
+        "login-b": {
+          "process": {
+            "intervalSeconds": 18.98987889289856,
+            "meanCPUCore": 0.002096485197432619,
+            "goroutinesBefore": 49.0,
+            "goroutinesAfter": 48.0
+          }
+        }
+      },
+      "observer": {
+        "exitCode": 1,
+        "nodes": {
+          "msgq-a": {
+            "pid": 88707,
+            "address": "127.0.0.1:59710"
+          },
+          "msgq-b": {
+            "pid": 88714,
+            "address": "127.0.0.1:59716"
+          },
+          "game-a": {
+            "pid": 88716,
+            "address": "127.0.0.1:59721"
+          },
+          "game-b": {
+            "pid": 88718,
+            "address": "127.0.0.1:59730"
+          },
+          "agent": {
+            "pid": 88720,
+            "address": "127.0.0.1:59739"
+          },
+          "agent-b": {
+            "pid": 88722,
+            "address": "127.0.0.1:59745"
+          },
+          "login-a": {
+            "pid": 88724,
+            "address": "127.0.0.1:59751"
+          },
+          "login-b": {
+            "pid": 88729,
+            "address": "127.0.0.1:59758"
+          }
+        },
+        "loadStarted": true,
+        "events": [
+          {
+            "label": "before.prom",
+            "node": "login-b",
+            "started": 1794294244.120821,
+            "finished": 1794294244.2233531,
+            "bytes": 23744
+          },
+          {
+            "label": "before.prom",
+            "node": "game-a",
+            "started": 1794294244.118376,
+            "finished": 1794294244.223511,
+            "bytes": 24127
+          },
+          {
+            "label": "before.prom",
+            "node": "login-a",
+            "started": 1794294244.120547,
+            "finished": 1794294244.224094,
+            "bytes": 23762
+          },
+          {
+            "label": "before.prom",
+            "node": "msgq-b",
+            "started": 1794294244.117772,
+            "finished": 1794294244.2243042,
+            "bytes": 24108
+          },
+          {
+            "label": "before.prom",
+            "node": "msgq-a",
+            "started": 1794294244.117373,
+            "finished": 1794294244.224758,
+            "bytes": 24111
+          },
+          {
+            "label": "before.prom",
+            "node": "game-b",
+            "started": 1794294244.1187441,
+            "finished": 1794294244.225357,
+            "bytes": 24123
+          },
+          {
+            "label": "before.prom",
+            "node": "agent-b",
+            "started": 1794294244.1199229,
+            "finished": 1794294244.226242,
+            "bytes": 24167
+          },
+          {
+            "label": "before.prom",
+            "node": "agent",
+            "started": 1794294244.119683,
+            "finished": 1794294244.232994,
+            "bytes": 24152
+          },
+          {
+            "label": "trace-before.prom",
+            "node": "agent",
+            "started": 1794294254.219619,
+            "finished": 1794294254.2574909,
+            "bytes": 24180
+          },
+          {
+            "label": "trace.out",
+            "node": "game-a",
+            "started": 1794294254.2576692,
+            "finished": 1794294256.2768269,
+            "bytes": 1618549
+          },
+          {
+            "label": "trace.out",
+            "node": "game-b",
+            "started": 1794294254.257756,
+            "finished": 1794294256.278644,
+            "bytes": 1134743
+          },
+          {
+            "label": "trace.out",
+            "node": "agent",
+            "started": 1794294254.257577,
+            "finished": 1794294256.304405,
+            "bytes": 3291071
+          },
+          {
+            "label": "trace-after.prom",
+            "node": "agent",
+            "started": 1794294256.305037,
+            "finished": 1794294256.334028,
+            "bytes": 24177
+          },
+          {
+            "label": "after.prom",
+            "node": "msgq-b",
+            "started": 1794294263.2011352,
+            "finished": 1794294263.209734,
+            "bytes": 24150
+          },
+          {
+            "label": "after.prom",
+            "node": "login-a",
+            "started": 1794294263.201677,
+            "finished": 1794294263.2121549,
+            "bytes": 23759
+          },
+          {
+            "label": "after.prom",
+            "node": "game-b",
+            "started": 1794294263.2013671,
+            "finished": 1794294263.212707,
+            "bytes": 24185
+          },
+          {
+            "label": "after.prom",
+            "node": "msgq-a",
+            "started": 1794294263.200966,
+            "finished": 1794294263.2129521,
+            "bytes": 24144
+          },
+          {
+            "label": "after.prom",
+            "node": "login-b",
+            "started": 1794294263.2043672,
+            "finished": 1794294263.213232,
+            "bytes": 23741
+          },
+          {
+            "label": "after.prom",
+            "node": "game-a",
+            "started": 1794294263.201251,
+            "finished": 1794294263.213388,
+            "bytes": 24185
+          },
+          {
+            "label": "after.prom",
+            "node": "agent-b",
+            "started": 1794294263.202451,
+            "finished": 1794294263.2377548,
+            "bytes": 24188
+          },
+          {
+            "label": "after.prom",
+            "node": "agent",
+            "started": 1794294263.201484,
+            "finished": 1794294263.268847,
+            "bytes": 24177
+          }
+        ]
+      },
+      "serviceExits": {
+        "msgq-b.exit": "0",
+        "agent.exit": "0",
+        "agent-b.exit": "0",
+        "login-a.exit": "0",
+        "game-b.exit": "0",
+        "game-a.exit": "0",
+        "login-b.exit": "0",
+        "msgq-a.exit": "0"
+      },
+      "trace": {
+        "traceSeconds": 2.001184193,
+        "incompleteRegions": {
+          "beginWithoutEnd": 1
+        },
+        "streams": {
+          "0xbf1e45a0c68": {
+            "writerGoID": 143,
+            "readerGoID": 142,
+            "initialWindow": "0xbf1e45a0c68 conn=24976 streamLimit=99344",
+            "updateQueue": {
+              "count": 338,
+              "sumMs": 59.782145,
+              "meanMs": 0.17687025147928992,
+              "p50Ms": 0.025408,
+              "p99Ms": 5.112448,
+              "maxMs": 5.117824
+            },
+            "unmatchedUpdatesAtEdges": 0,
+            "pendingUpdateOverlapBeforeQuotaMs": 3.835328,
+            "readerBeforeQuotaMs": {
+              "Waiting:network": 810.030719,
+              "Runnable": 63.380096,
+              "Running": 1.758974,
+              "Syscall": 1.966147,
+              "Waiting": 0.000192
+            },
+            "wait": {
+              "count": 57,
+              "sumMs": 893.796096,
+              "meanMs": 15.680633263157894,
+              "p50Ms": 12.590336,
+              "p99Ms": 41.677888,
+              "maxMs": 87.894208
+            },
+            "matchedBeforeQuota": {
+              "count": 57,
+              "sumMs": 877.136128,
+              "meanMs": 15.388353122807018,
+              "p50Ms": 12.377792,
+              "p99Ms": 40.68672,
+              "maxMs": 85.755776
+            },
+            "matchedAfterQuota": {
+              "count": 57,
+              "sumMs": 16.659968,
+              "meanMs": 0.2922801403508772,
+              "p50Ms": 0.225792,
+              "p99Ms": 1.236096,
+              "maxMs": 2.138432
+            },
+            "unmatchedWaits": 0,
+            "writerBeforeQuotaMs": {
+              "Runnable:runtime.Gosched": 146.158656,
+              "Running": 2.272256,
+              "Waiting:select": 727.860673,
+              "Runnable": 0.844543
+            },
+            "callerAfterQuotaMs": {
+              "Waiting:select": 0.061248,
+              "Runnable": 16.393984,
+              "Running": 0.204736
+            },
+            "overlapBeforeQuotaMs": {
+              "conn": 870.244288,
+              "stream": 0.0,
+              "ioRegion": 0.0
+            },
+            "allWriterStatesMs": {
+              "Waiting": 0.006336,
+              "Runnable": 102.59552,
+              "Running": 19.703035,
+              "Syscall": 7.335813,
+              "Waiting:select": 790.045187,
+              "Runnable:runtime.Gosched": 1073.244734,
+              "Waiting:sync": 7.986688
+            },
+            "io": {
+              "count": 264,
+              "sumMs": 7.964864,
+              "meanMs": 0.03016993939393939,
+              "p50Ms": 0.020032,
+              "p99Ms": 0.46816,
+              "maxMs": 1.047168
+            },
+            "ioStatesMs": {
+              "Running": 0.629051,
+              "Syscall": 7.335813
+            },
+            "windowTransitions": {
+              "conn": 110,
+              "stream": 111
+            },
+            "windowInitialBlocked": {
+              "conn": false,
+              "stream": false
+            },
+            "windowBlockedMs": {
+              "conn": 1443.502145,
+              "stream": 0.223936
+            },
+            "longestWaits": [
+              {
+                "startRelativeMs": 1299.92768,
+                "totalMs": 87.894208,
+                "beforeQuotaMs": 85.755776,
+                "afterQuotaMs": 2.138432,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 34.476032,
+                  "Running": 0.479616,
+                  "Waiting:select": 50.783872,
+                  "Runnable": 0.016256
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 85.753792,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 97.985152,
+                "totalMs": 41.677888,
+                "beforeQuotaMs": 40.441792,
+                "afterQuotaMs": 1.236096,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.06336,
+                  "Running": 0.401216,
+                  "Waiting:select": 39.956224,
+                  "Runnable": 0.020992
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 40.43936,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1770.36992,
+                "totalMs": 40.953088,
+                "beforeQuotaMs": 40.68672,
+                "afterQuotaMs": 0.266368,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 16.356288,
+                  "Running": 0.0688,
+                  "Waiting:select": 24.247936,
+                  "Runnable": 0.013696
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 40.684864,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1123.48672,
+                "totalMs": 39.888448,
+                "beforeQuotaMs": 39.65856,
+                "afterQuotaMs": 0.229888,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.143808,
+                  "Running": 0.015808,
+                  "Waiting:select": 39.484928,
+                  "Runnable": 0.014016
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 39.656768,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 905.960768,
+                "totalMs": 37.35456,
+                "beforeQuotaMs": 37.083072,
+                "afterQuotaMs": 0.271488,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.103616,
+                  "Running": 0.01248,
+                  "Waiting:select": 36.95392,
+                  "Runnable": 0.013056
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 37.081472,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 530.298432,
+                "totalMs": 35.939904,
+                "beforeQuotaMs": 35.870784,
+                "afterQuotaMs": 0.06912,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 6.527552,
+                  "Running": 0.03552,
+                  "Waiting:select": 29.292032,
+                  "Runnable": 0.01568
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 35.868352,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1040.83168,
+                "totalMs": 33.257472,
+                "beforeQuotaMs": 32.574912,
+                "afterQuotaMs": 0.68256,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 2.434368,
+                  "Running": 0.071424,
+                  "Waiting:select": 30.057984,
+                  "Runnable": 0.011136
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 32.573184,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1242.897728,
+                "totalMs": 28.860928,
+                "beforeQuotaMs": 28.633024,
+                "afterQuotaMs": 0.227904,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 6.533568,
+                  "Running": 0.01152,
+                  "Waiting:select": 22.0736,
+                  "Runnable": 0.014336
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 28.63136,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              }
+            ]
+          },
+          "0xbf1e4087d48": {
+            "writerGoID": 136,
+            "readerGoID": 135,
+            "initialWindow": "0xbf1e4087d48 conn=47596 streamLimit=149820",
+            "updateQueue": {
+              "count": 316,
+              "sumMs": 95.486464,
+              "meanMs": 0.30217235443037976,
+              "p50Ms": 0.026112,
+              "p99Ms": 9.520448,
+              "maxMs": 9.527808
+            },
+            "unmatchedUpdatesAtEdges": 0,
+            "pendingUpdateOverlapBeforeQuotaMs": 1.849536,
+            "readerBeforeQuotaMs": {
+              "Waiting": 0.000832,
+              "Runnable": 73.113599,
+              "Running": 1.534783,
+              "Syscall": 1.095361,
+              "Waiting:network": 500.054593,
+              "Waiting:sync": 8.32224
+            },
+            "wait": {
+              "count": 60,
+              "sumMs": 626.379777,
+              "meanMs": 10.439662949999999,
+              "p50Ms": 8.492032,
+              "p99Ms": 32.658304,
+              "maxMs": 67.633792
+            },
+            "matchedBeforeQuota": {
+              "count": 60,
+              "sumMs": 608.155712,
+              "meanMs": 10.135928533333333,
+              "p50Ms": 8.32384,
+              "p99Ms": 32.445952,
+              "maxMs": 67.374848
+            },
+            "matchedAfterQuota": {
+              "count": 60,
+              "sumMs": 18.224065,
+              "meanMs": 0.3037344166666667,
+              "p50Ms": 0.205952,
+              "p99Ms": 1.740288,
+              "maxMs": 2.477888
+            },
+            "unmatchedWaits": 0,
+            "writerBeforeQuotaMs": {
+              "Runnable:runtime.Gosched": 98.164608,
+              "Running": 1.44576,
+              "Waiting:select": 507.541953,
+              "Runnable": 1.003391
+            },
+            "callerAfterQuotaMs": {
+              "Waiting:select": 0.060288,
+              "Runnable": 17.969408,
+              "Running": 0.194369
+            },
+            "overlapBeforeQuotaMs": {
+              "conn": 496.572929,
+              "stream": 132.206144,
+              "ioRegion": 0.0
+            },
+            "allWriterStatesMs": {
+              "Syscall": 10.834885,
+              "Runnable": 119.4096,
+              "Running": 23.111871,
+              "Runnable:runtime.Gosched": 1272.113471,
+              "Waiting:select": 575.261758,
+              "Runnable:preempted": 0.161728,
+              "Waiting:sync": 0.005824
+            },
+            "io": {
+              "count": 425,
+              "sumMs": 11.916865,
+              "meanMs": 0.028039682352941176,
+              "p50Ms": 0.01728,
+              "p99Ms": 0.34848,
+              "maxMs": 0.637696
+            },
+            "ioStatesMs": {
+              "Running": 1.0823,
+              "Syscall": 10.834565
+            },
+            "windowTransitions": {
+              "conn": 92,
+              "stream": 97
+            },
+            "windowInitialBlocked": {
+              "conn": false,
+              "stream": false
+            },
+            "windowBlockedMs": {
+              "conn": 1015.301442,
+              "stream": 232.315199
+            },
+            "longestWaits": [
+              {
+                "startRelativeMs": 1433.75104,
+                "totalMs": 67.633792,
+                "beforeQuotaMs": 67.374848,
+                "afterQuotaMs": 0.258944,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.04512,
+                  "Running": 0.031104,
+                  "Waiting:select": 67.282304,
+                  "Runnable": 0.01632
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 67.372672,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 431.03328,
+                "totalMs": 32.658304,
+                "beforeQuotaMs": 32.445952,
+                "afterQuotaMs": 0.212352,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.022656,
+                  "Running": 0.035584,
+                  "Waiting:select": 32.372096,
+                  "Runnable": 0.015616
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 32.443648,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 615.677888,
+                "totalMs": 31.85184,
+                "beforeQuotaMs": 31.601408,
+                "afterQuotaMs": 0.250432,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.026816,
+                  "Running": 0.01696,
+                  "Waiting:select": 31.53248,
+                  "Runnable": 0.025152
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 31.591744,
+                  "stream": 0.004992,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 1760.883328,
+                "totalMs": 28.781632,
+                "beforeQuotaMs": 27.041344,
+                "afterQuotaMs": 1.740288,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.10016,
+                  "Running": 0.255104,
+                  "Waiting:select": 26.662144,
+                  "Runnable": 0.023936
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 27.03936,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 271.169664,
+                "totalMs": 25.030016,
+                "beforeQuotaMs": 24.822592,
+                "afterQuotaMs": 0.207424,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.004736,
+                  "Running": 0.042304,
+                  "Waiting:select": 24.7616,
+                  "Runnable": 0.013952
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 24.820736,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 544.257216,
+                "totalMs": 24.928768,
+                "beforeQuotaMs": 22.45088,
+                "afterQuotaMs": 2.477888,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 6.413248,
+                  "Running": 0.047488,
+                  "Waiting:select": 15.979904,
+                  "Runnable": 0.01024
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 0.0,
+                  "stream": 22.448896,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 22.847808,
+                "totalMs": 21.100928,
+                "beforeQuotaMs": 20.887232,
+                "afterQuotaMs": 0.213696,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.003648,
+                  "Running": 0.037824,
+                  "Waiting:select": 20.832192,
+                  "Runnable": 0.013568
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 0.0,
+                  "stream": 20.885568,
+                  "ioRegion": 0.0
+                }
+              },
+              {
+                "startRelativeMs": 377.93536,
+                "totalMs": 19.452864,
+                "beforeQuotaMs": 19.274112,
+                "afterQuotaMs": 0.178752,
+                "writerBeforeQuotaMs": {
+                  "Runnable:runtime.Gosched": 0.246912,
+                  "Running": 0.056128,
+                  "Waiting:select": 18.958272,
+                  "Runnable": 0.0128
+                },
+                "overlapBeforeQuotaMs": {
+                  "conn": 19.27264,
+                  "stream": 0.0,
+                  "ioRegion": 0.0
+                }
+              }
+            ]
+          }
+        }
+      },
+      "aggregate": {
+        "count": 117,
+        "totalMs": 1520.1758730000001,
+        "beforeQuotaMs": 1485.2918399999999,
+        "afterQuotaMs": 34.884033,
+        "connWindowOverlapMs": 1366.817217,
+        "streamWindowOverlapMs": 132.206144,
+        "ioOverlapMs": 0.0,
+        "writerStatesMs": {
+          "Runnable:runtime.Gosched": 244.323264,
+          "Running": 3.718016,
+          "Waiting:select": 1235.402626,
+          "Runnable": 1.847934
+        },
+        "connWindowPercent": 92.02347849699358
+      }
+    }
+  ],
+  "peer": {
+    "server/127.0.0.1:19230,127.0.0.1:59795": {
+      "node": "game-a",
+      "agentStream": "0xbf1e4087d48",
+      "writerGoID": 242,
+      "queue": {
+        "count": 170,
+        "meanMs": 0.5666970411764706,
+        "p50Ms": 0.125696,
+        "p99Ms": 5.465472,
+        "maxMs": 7.906944
+      },
+      "bufferUntilIO": {
+        "count": 170,
+        "meanMs": 0.8261771235294117,
+        "p50Ms": 0.234944,
+        "p99Ms": 4.538432,
+        "maxMs": 12.287104
+      },
+      "io": {
+        "count": 170,
+        "meanMs": 0.07212311176470589,
+        "p50Ms": 0.015168,
+        "p99Ms": 1.159616,
+        "maxMs": 1.458304
+      },
+      "queueStatesMs": {
+        "Waiting": 0.019648,
+        "Runnable": 93.809664,
+        "Running": 2.342784,
+        "Waiting:select": 0.160513,
+        "Waiting:sync": 0.004608
+      },
+      "bufferStatesMs": {
+        "Running": 1.096961,
+        "Runnable:runtime.Gosched": 139.35315
+      },
+      "incomplete": {}
+    },
+    "server/127.0.0.1:19240,127.0.0.1:59799": {
+      "node": "game-b",
+      "agentStream": "0xbf1e45a0c68",
+      "writerGoID": 229,
+      "queue": {
+        "count": 173,
+        "meanMs": 0.3038590578034682,
+        "p50Ms": 0.155392,
+        "p99Ms": 2.220224,
+        "maxMs": 2.593088
+      },
+      "bufferUntilIO": {
+        "count": 173,
+        "meanMs": 0.6706175202312139,
+        "p50Ms": 0.009088,
+        "p99Ms": 9.699072,
+        "maxMs": 9.712128
+      },
+      "io": {
+        "count": 173,
+        "meanMs": 0.10056286705202312,
+        "p50Ms": 0.015232,
+        "p99Ms": 1.565376,
+        "maxMs": 1.598272
+      },
+      "queueStatesMs": {
+        "Waiting": 0.000896,
+        "Runnable": 50.68352,
+        "Running": 1.738753,
+        "Waiting:select": 0.108544,
+        "Waiting:sync": 0.005248,
+        "Syscall": 0.02944
+      },
+      "bufferStatesMs": {
+        "Running": 1.184383,
+        "Runnable:runtime.Gosched": 114.832448
+      },
+      "incomplete": {}
+    }
+  },
+  "feedback": {
+    "server/127.0.0.1:19230,127.0.0.1:59795": {
+      "node": "game-a",
+      "matched": 166,
+      "gameUpdates": 170,
+      "agentUpdates": 166,
+      "negativeDelayExcluded": 0,
+      "afterGameWrite": {
+        "count": 166,
+        "meanMs": 33.41794543975904,
+        "p50Ms": 29.548992,
+        "p99Ms": 107.97152,
+        "maxMs": 108.320256
+      },
+      "readerStatesMs": {
+        "Waiting": 0.002496,
+        "Runnable": 259.403004,
+        "Running": 4.14784,
+        "Syscall": 3.735168,
+        "Waiting:network": 5136.562883,
+        "Waiting:sync": 24.96672
+      },
+      "longest": [
+        {
+          "increment": 37752,
+          "gameIOEnd": 4775949836564864,
+          "agentReceived": 4775949944885120,
+          "delayMs": 108.320256,
+          "readerStatesMs": {
+            "Waiting:network": 104.561728,
+            "Runnable": 3.383296,
+            "Running": 0.359744,
+            "Syscall": 0.015488
+          }
+        },
+        {
+          "increment": 30,
+          "gameIOEnd": 4775949836564864,
+          "agentReceived": 4775949944793344,
+          "delayMs": 108.22848,
+          "readerStatesMs": {
+            "Waiting:network": 104.561728,
+            "Runnable": 3.383296,
+            "Running": 0.267968,
+            "Syscall": 0.015488
+          }
+        },
+        {
+          "increment": 37752,
+          "gameIOEnd": 4775949836564864,
+          "agentReceived": 4775949944536384,
+          "delayMs": 107.97152,
+          "readerStatesMs": {
+            "Waiting:network": 104.561728,
+            "Runnable": 3.383296,
+            "Running": 0.011008,
+            "Syscall": 0.015488
+          }
+        },
+        {
+          "increment": 37789,
+          "gameIOEnd": 4775949952028352,
+          "agentReceived": 4775950053653120,
+          "delayMs": 101.624768,
+          "readerStatesMs": {
+            "Waiting:network": 47.22432,
+            "Runnable": 46.057728,
+            "Running": 0.016,
+            "Syscall": 0.00448,
+            "Waiting:sync": 8.32224
+          }
+        },
+        {
+          "increment": 37445,
+          "gameIOEnd": 4775949952028352,
+          "agentReceived": 4775950053648128,
+          "delayMs": 101.619776,
+          "readerStatesMs": {
+            "Waiting:network": 47.22432,
+            "Runnable": 46.057728,
+            "Running": 0.011008,
+            "Syscall": 0.00448,
+            "Waiting:sync": 8.32224
+          }
+        },
+        {
+          "increment": 37759,
+          "gameIOEnd": 4775949969825216,
+          "agentReceived": 4775950053656640,
+          "delayMs": 83.831424,
+          "readerStatesMs": {
+            "Waiting:network": 29.427456,
+            "Runnable": 46.057728,
+            "Running": 0.01952,
+            "Syscall": 0.00448,
+            "Waiting:sync": 8.32224
+          }
+        },
+        {
+          "increment": 37742,
+          "gameIOEnd": 4775949552765824,
+          "agentReceived": 4775949625787200,
+          "delayMs": 73.021376,
+          "readerStatesMs": {
+            "Waiting:network": 72.956096,
+            "Waiting": 0.000384,
+            "Runnable": 0.020352,
+            "Running": 0.035968,
+            "Syscall": 0.008576
+          }
+        },
+        {
+          "increment": 37159,
+          "gameIOEnd": 4775949552765824,
+          "agentReceived": 4775949625776512,
+          "delayMs": 73.010688,
+          "readerStatesMs": {
+            "Waiting:network": 72.956096,
+            "Waiting": 0.000384,
+            "Runnable": 0.020352,
+            "Running": 0.02528,
+            "Syscall": 0.008576
+          }
+        }
+      ]
+    },
+    "server/127.0.0.1:19240,127.0.0.1:59799": {
+      "node": "game-b",
+      "matched": 173,
+      "gameUpdates": 173,
+      "agentUpdates": 173,
+      "negativeDelayExcluded": 0,
+      "afterGameWrite": {
+        "count": 173,
+        "meanMs": 34.17889368786127,
+        "p50Ms": 28.33184,
+        "p99Ms": 112.804864,
+        "maxMs": 112.813184
+      },
+      "readerStatesMs": {
+        "Waiting": 0.002624,
+        "Runnable": 206.506048,
+        "Running": 4.018557,
+        "Syscall": 6.092419,
+        "Waiting:network": 5584.910848
+      },
+      "longest": [
+        {
+          "increment": 24953,
+          "gameIOEnd": 4775949825417472,
+          "agentReceived": 4775949938230656,
+          "delayMs": 112.813184,
+          "readerStatesMs": {
+            "Waiting:network": 98.2704,
+            "Runnable": 14.516864,
+            "Running": 0.019648,
+            "Syscall": 0.006272
+          }
+        },
+        {
+          "increment": 25167,
+          "gameIOEnd": 4775949825417472,
+          "agentReceived": 4775949938229376,
+          "delayMs": 112.811904,
+          "readerStatesMs": {
+            "Waiting:network": 98.2704,
+            "Runnable": 14.516864,
+            "Running": 0.018368,
+            "Syscall": 0.006272
+          }
+        },
+        {
+          "increment": 24782,
+          "gameIOEnd": 4775949825417472,
+          "agentReceived": 4775949938222336,
+          "delayMs": 112.804864,
+          "readerStatesMs": {
+            "Waiting:network": 98.2704,
+            "Runnable": 14.516864,
+            "Running": 0.011328,
+            "Syscall": 0.006272
+          }
+        },
+        {
+          "increment": 25000,
+          "gameIOEnd": 4775949552751168,
+          "agentReceived": 4775949625960512,
+          "delayMs": 73.209344,
+          "readerStatesMs": {
+            "Waiting:network": 72.971392,
+            "Waiting": 0.000192,
+            "Runnable": 0.216832,
+            "Running": 0.010752,
+            "Syscall": 0.010176
+          }
+        },
+        {
+          "increment": 25142,
+          "gameIOEnd": 4775949552751168,
+          "agentReceived": 4775949625958144,
+          "delayMs": 73.206976,
+          "readerStatesMs": {
+            "Waiting:network": 72.971392,
+            "Waiting": 0.000192,
+            "Runnable": 0.216832,
+            "Running": 0.008384,
+            "Syscall": 0.010176
+          }
+        },
+        {
+          "increment": 24784,
+          "gameIOEnd": 4775949552751168,
+          "agentReceived": 4775949625954816,
+          "delayMs": 73.203648,
+          "readerStatesMs": {
+            "Waiting:network": 72.971392,
+            "Waiting": 0.000192,
+            "Runnable": 0.216832,
+            "Running": 0.005056,
+            "Syscall": 0.010176
+          }
+        },
+        {
+          "increment": 24968,
+          "gameIOEnd": 4775949992950784,
+          "agentReceived": 4775950048294272,
+          "delayMs": 55.343488,
+          "readerStatesMs": {
+            "Waiting:network": 54.13344,
+            "Runnable": 1.189376,
+            "Running": 0.012352,
+            "Syscall": 0.00832
+          }
+        },
+        {
+          "increment": 25156,
+          "gameIOEnd": 4775949992950784,
+          "agentReceived": 4775950048293440,
+          "delayMs": 55.342656,
+          "readerStatesMs": {
+            "Waiting:network": 54.13344,
+            "Runnable": 1.189376,
+            "Running": 0.01152,
+            "Syscall": 0.00832
+          }
+        }
+      ]
+    }
+  },
+  "tests": {
+    "rpc-test.log": "ok  \tgithub.com/ngnl47/tx/modules/rpc\t0.235s",
+    "rpc-race.log": "ok  \tgithub.com/ngnl47/tx/modules/rpc\t1.282s",
+    "rpc-v2-race.log": "ok  \tgithub.com/ngnl47/tx/modules/rpc\t1.294s",
+    "rpc-v3-race.log": "ok  \tgithub.com/ngnl47/tx/modules/rpc\t1.285s",
+    "rpc-v3-test.log": "ok  \tgithub.com/ngnl47/tx/modules/rpc\t0.234s"
+  },
+  "cleanup": "完成: cleanup",
+  "archive": "txgame/dist/acceptance/grpc-writequota-20261110"
+}

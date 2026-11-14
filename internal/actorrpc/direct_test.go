@@ -16,6 +16,39 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
+type fullTellConnection struct{ rpc.Connection }
+
+func (c fullTellConnection) Dial(context.Context, discovery.Instance) (rpc.Connection, error) {
+	return c, nil
+}
+func (fullTellConnection) Close() error { return nil }
+func (fullTellConnection) TellStream(context.Context, rpc.Delivery) error {
+	return rpc.ErrTellQueueFull
+}
+
+func TestDirectTellQueueFullPreservesRoute(t *testing.T) {
+	directory := discovery.NewServiceDirectory()
+	worldMembers(t, directory, "owner")
+	sender, err := rpc.NewSender(directory, fullTellConnection{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sender.Close() })
+	var invalidations []discovery.SlotAssignment
+	transport := DirectTransport{Sender: sender, InvalidateRoute: func(a discovery.SlotAssignment) { invalidations = append(invalidations, a) }}
+	target := actorhost.Target{Instance: "owner", Identity: actorhost.Identity{Type: "world", ID: "1"}, SlotID: "world-1", Generation: 1}
+	delivery := &actorpb.Delivery{MessageType: "ping"}
+	if err := transport.Tell(t.Context(), target, delivery); !errors.Is(err, rpc.ErrTellQueueFull) || len(invalidations) != 0 {
+		t.Fatalf("队满时投递错误=%v, 失效归属=%v", err, invalidations)
+	}
+	if err := directory.Replace(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := transport.Tell(t.Context(), target, delivery); !errors.Is(err, rpc.ErrRouteUnavailable) || len(invalidations) != 1 || invalidations[0] != target.Assignment() {
+		t.Fatalf("owner 下线后投递错误=%v, 失效归属=%v", err, invalidations)
+	}
+}
+
 // 一个进程的多个实体类型共用同一 DeliveryService 和宿主，不能按 Type 重复注册服务。
 func TestDirectSharedHostKinds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

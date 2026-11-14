@@ -10,7 +10,7 @@ type Caller interface {
 }
 
 // Teller 提交本地邮箱或远端传输，不等待业务执行；已知准入错误立即返回。
-// Agent 直连使用 gRPC 长流，写流成功不表示远端邮箱接纳。
+// Agent 直连在本地发送队列接纳后返回，由 gRPC 写协程按序投递。
 type Teller interface {
 	Tell(context.Context, Identity, Delivery) error
 }

@@ -39,13 +39,13 @@ type activeSession struct {
 	closed         atomic.Bool
 }
 
-func (session *activeSession) run(ctx context.Context, server *Server, handshake Frame) error {
+func (session *activeSession) run(ctx context.Context, server *Server, handshake Frame, selected RoleSelection) error {
 	// 邮箱失败必须能中断正在写 Socket 的协程，不能等下一次 Recv 才感知。
 	session.stopMailbox = context.AfterFunc(session.mailbox.Context(), session.disconnect)
 	if handshake.Restore {
 		session.writtenDownSeq.Store(handshake.Ack)
 	}
-	if err := session.writer.Write(session.ctx, Frame{Kind: FrameReady}); err != nil {
+	if err := session.writer.Write(session.ctx, Frame{Kind: FrameReady, Payload: selected.RecoveryCredential}); err != nil {
 		return err
 	}
 	session.writerDone = make(chan struct{})
@@ -54,12 +54,17 @@ func (session *activeSession) run(ctx context.Context, server *Server, handshake
 		session.cancel()
 		close(session.writerDone)
 	}()
+	if selected.Enter != nil {
+		if err := selected.Enter(session.ctx, session.identity); err != nil {
+			return err
+		}
+	}
 	return session.readFrames(ctx, server, handshake.Ack)
 }
 
 func (session *activeSession) readFrames(ctx context.Context, server *Server, confirmedDownSeq int64) error {
 	// 上行游标仅属于当前物理连接，重连只续接 MsgQ 的下行邮箱。
-	var acceptedUpSeq int64
+	var consumedUpSeq int64
 	for {
 		frame, err := session.transport.Read(session.ctx)
 		if err != nil {
@@ -88,7 +93,7 @@ func (session *activeSession) readFrames(ctx context.Context, server *Server, co
 		if session.closed.Load() {
 			return context.Canceled
 		}
-		if err := server.dispatchUpMsg(session.ctx, session.mailbox, session.identity, frame, &acceptedUpSeq, &confirmedDownSeq); err != nil {
+		if err := server.dispatchUpMsg(session.ctx, session.mailbox, session.identity, frame, &consumedUpSeq, &confirmedDownSeq); err != nil {
 			return err
 		}
 	}

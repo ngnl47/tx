@@ -2,7 +2,7 @@
 //
 // Server 持有内存邮箱；SessionClientRouter 定位 owner 并管理共享连接，
 // Agent 借用 SessionClient，通过 OpenMailboxStream 取得已确认的 MailboxStreamSession。
-// 接入、关闭和逻辑终止有各自的确认边界；下行及 Ack/Renew 复用共享流。
+// 接入、关闭和逻辑终止有各自的确认边界；Ack/Renew 复用控制流，下行由各接入的独立数据流承载。
 // 普通连接关闭保留邮箱供恢复；Redis 保存归属与准入记录，不保存下行编码载荷。
 package msgq
 
@@ -71,12 +71,18 @@ type SessionTarget struct {
 	Instance discovery.Instance
 }
 
+// mailboxRoute 只缓存同一逻辑会话内稳定的角色和宿主，重连更换 CID 不影响选流。
+type mailboxRoute struct {
+	roleID     int64
+	instanceID string
+}
+
 // SessionRouter 将精确会话解析为唯一的消息服务归属实例。
 type SessionRouter struct {
 	serviceName string
 	directory   discovery.Directory
 	store       SessionStore
-	mailboxes   *otter.Cache[int64, string]
+	mailboxes   *otter.Cache[int64, mailboxRoute]
 	loads       singleflight.Group
 }
 
@@ -94,7 +100,7 @@ func NewSessionRouter(serviceName string, directory discovery.Directory, store S
 	if maximumSize <= 0 {
 		return nil, ErrInvalidSessionOptions
 	}
-	cache, err := otter.New(&otter.Options[int64, string]{MaximumSize: maximumSize, InitialCapacity: min(maximumSize, 16)})
+	cache, err := otter.New(&otter.Options[int64, mailboxRoute]{MaximumSize: maximumSize, InitialCapacity: min(maximumSize, 16)})
 	if err != nil {
 		return nil, err
 	}
@@ -104,13 +110,18 @@ func NewSessionRouter(serviceName string, directory discovery.Directory, store S
 // ResolveMailbox 缓存逻辑 Session 的 MsgQ 实例，不缓存物理 ConnectionID。
 // 同一 Session 不跨 MsgQ 迁移；MsgQ 丢失邮箱后须建立新 Session。
 func (r *SessionRouter) ResolveMailbox(ctx context.Context, sessionID int64) (discovery.Instance, error) {
+	instance, _, err := r.resolveMailbox(ctx, sessionID)
+	return instance, err
+}
+
+func (r *SessionRouter) resolveMailbox(ctx context.Context, sessionID int64) (discovery.Instance, int64, error) {
 	if sessionID <= 0 {
-		return discovery.Instance{}, ErrInvalidSession
+		return discovery.Instance{}, 0, ErrInvalidSession
 	}
 	if err := ctx.Err(); err != nil {
-		return discovery.Instance{}, err
+		return discovery.Instance{}, 0, err
 	}
-	id, found := r.mailboxes.GetIfPresent(sessionID)
+	route, found := r.mailboxes.GetIfPresent(sessionID)
 	if !found {
 		loaded := r.loads.DoChan(strconv.FormatInt(sessionID, 10), func() (any, error) {
 			if current, found := r.mailboxes.GetIfPresent(sessionID); found {
@@ -120,30 +131,31 @@ func (r *SessionRouter) ResolveMailbox(ctx context.Context, sessionID int64) (di
 			if err != nil {
 				return nil, err
 			}
-			r.mailboxes.Set(sessionID, target.Instance.ID)
-			return target.Instance.ID, nil
+			entry := mailboxRoute{roleID: target.Binding.RoleID, instanceID: target.Instance.ID}
+			r.mailboxes.Set(sessionID, entry)
+			return entry, nil
 		})
 		select {
 		case <-ctx.Done():
-			return discovery.Instance{}, ctx.Err()
+			return discovery.Instance{}, 0, ctx.Err()
 		case result := <-loaded:
 			if result.Err != nil {
-				return discovery.Instance{}, result.Err
+				return discovery.Instance{}, 0, result.Err
 			}
-			id = result.Val.(string)
+			route = result.Val.(mailboxRoute)
 		}
 	}
-	instance, found := r.directory.LookupInstance(id)
+	instance, found := r.directory.LookupInstance(route.instanceID)
 	if !found || instance.Status != discovery.StatusRunning || !providesService(instance, r.serviceName) {
-		r.invalidateMailbox(sessionID, id)
-		return discovery.Instance{}, ErrRouteUnavailable
+		r.invalidateMailbox(sessionID, route.instanceID)
+		return discovery.Instance{}, 0, ErrRouteUnavailable
 	}
-	return instance, nil
+	return instance, route.roleID, nil
 }
 
 func (r *SessionRouter) invalidateMailbox(sessionID int64, instanceID string) {
-	r.mailboxes.Compute(sessionID, func(current string, found bool) (string, otter.ComputeOp) {
-		if found && current == instanceID {
+	r.mailboxes.Compute(sessionID, func(current mailboxRoute, found bool) (mailboxRoute, otter.ComputeOp) {
+		if found && current.instanceID == instanceID {
 			return current, otter.InvalidateOp
 		}
 		return current, otter.CancelOp

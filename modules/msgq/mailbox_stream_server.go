@@ -6,10 +6,8 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	txlog "github.com/ngnl47/tx/log"
-	txmetrics "github.com/ngnl47/tx/metrics"
 	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -17,8 +15,11 @@ import (
 )
 
 type streamAttachment struct {
-	header SessionHeader
-	cancel context.CancelFunc
+	header  SessionHeader
+	ctx     context.Context
+	cancel  context.CancelFunc
+	control *mailboxStreamServer
+	bound   atomic.Bool
 
 	// 接入协程写入结果，关闭协程等待 opened 后读取。
 	opened     chan struct{}
@@ -26,31 +27,26 @@ type streamAttachment struct {
 	openErr    error
 }
 
-type mailboxDownlink struct {
-	response *msgqpb.MailboxStreamResponse
-	queuedAt time.Time
-}
-
 // mailboxStreamServer 拥有一条共享流的收发与接入记录，不拥有逻辑邮箱。
 type mailboxStreamServer struct {
 	mailbox *Server
+	service *mailboxService
 	stream  grpc.BidiStreamingServer[msgqpb.MailboxStreamRequest, msgqpb.MailboxStreamResponse]
 	ctx     context.Context
 	cancel  context.CancelFunc
 
 	// 发送和接收各由一个协程执行；队列不随单个 Session 关闭。
-	downlinks     chan mailboxDownlink
+	responses     chan *msgqpb.MailboxStreamResponse
 	sendResult    chan error
 	requests      chan *msgqpb.MailboxStreamRequest
 	receiveResult chan error
-	samples       atomic.Uint64
 
 	// 主循环登记/查找接入，关闭协程确认成功后条件删除。
 	mu       sync.Mutex
 	sessions map[SessionHeader]*streamAttachment
 }
 
-// MailboxStream 管理一条 Agent↔MsgQ 双向流，复用多个 Session。
+// MailboxStream 管理一条 Agent↔MsgQ 共享控制流；下行正文由各 Session 的 Downlink 承载。
 //
 // 执行流程：
 //
@@ -58,7 +54,7 @@ type mailboxStreamServer struct {
 //	├─ 发送协程：统一写入 stream
 //	├─ 接收协程：读取请求，交给主循环分派
 //	├─ 请求分派
-//	│  ├─ OPEN：登记 → 异步接纳 → OPENED → 持续推送下行
+//	│  ├─ OPEN：登记 → 异步接纳 → OPENED，等待独立数据流绑定
 //	│  ├─ CLOSE：解除接入，保留邮箱供重连
 //	│  ├─ DETACHED：确认旧接入关闭，推进顶号协调
 //	│  ├─ TERMINATE：解除接入并终止逻辑会话
@@ -75,8 +71,8 @@ func (s *mailboxService) MailboxStream(stream grpc.BidiStreamingServer[msgqpb.Ma
 	}
 	ctx, cancel := context.WithCancel(stream.Context())
 	connection := &mailboxStreamServer{
-		mailbox: s.mailbox, stream: stream, ctx: ctx, cancel: cancel,
-		downlinks:     make(chan mailboxDownlink, 128),
+		mailbox: s.mailbox, service: s, stream: stream, ctx: ctx, cancel: cancel,
+		responses:     make(chan *msgqpb.MailboxStreamResponse, 128),
 		sendResult:    make(chan error, 1),
 		requests:      make(chan *msgqpb.MailboxStreamRequest),
 		receiveResult: make(chan error, 1),
@@ -134,12 +130,8 @@ func (connection *mailboxStreamServer) run() error {
 }
 
 func (connection *mailboxStreamServer) send(ctx context.Context, response *msgqpb.MailboxStreamResponse) error {
-	item := mailboxDownlink{response: response}
-	if response.Message != nil && connection.samples.Add(1)&63 == 0 {
-		item.queuedAt = time.Now()
-	}
 	select {
-	case connection.downlinks <- item:
+	case connection.responses <- response:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -151,12 +143,8 @@ func (connection *mailboxStreamServer) send(ctx context.Context, response *msgqp
 func (connection *mailboxStreamServer) writeLoop() {
 	for {
 		select {
-		case item := <-connection.downlinks:
-			started := time.Now()
-			err := connection.stream.Send(item.response)
-			if !item.queuedAt.IsZero() {
-				txmetrics.RecordMailboxSend(started.Sub(item.queuedAt), time.Since(started))
-			}
+		case item := <-connection.responses:
+			err := connection.stream.Send(item)
 			if err != nil {
 				connection.sendResult <- err
 				connection.cancel()
@@ -194,16 +182,30 @@ func (connection *mailboxStreamServer) respond(header SessionHeader, kind msgqpb
 }
 
 func (connection *mailboxStreamServer) openSession(header SessionHeader, request *msgqpb.MailboxStreamRequest) error {
-	if request.GetInit() == nil || headerFromProto(request.GetInit().GetHeader()) != header || request.GetMax() < 0 {
+	if request.GetInit() == nil || headerFromProto(request.GetInit().GetHeader()) != header {
 		return status.Error(codes.InvalidArgument, "invalid mailbox stream open")
 	}
 	ctx, cancel := context.WithCancel(connection.ctx)
-	active := &streamAttachment{header: header, cancel: cancel, opened: make(chan struct{})}
-	connection.mu.Lock()
-	_, exists := connection.sessions[header]
-	if !exists {
-		connection.sessions[header] = active
+	active := &streamAttachment{header: header, ctx: ctx, control: connection, opened: make(chan struct{})}
+	active.cancel = func() {
+		cancel()
+		connection.service.attachmentsMu.Lock()
+		if connection.service.attachments[header] == active {
+			delete(connection.service.attachments, header)
+		}
+		connection.service.attachmentsMu.Unlock()
 	}
+	connection.mu.Lock()
+	connection.service.attachmentsMu.Lock()
+	_, exists := connection.service.attachments[header]
+	if !exists {
+		if connection.service.attachments == nil {
+			connection.service.attachments = make(map[SessionHeader]*streamAttachment)
+		}
+		connection.sessions[header] = active
+		connection.service.attachments[header] = active
+	}
+	connection.service.attachmentsMu.Unlock()
 	connection.mu.Unlock()
 	if exists {
 		cancel()
@@ -239,26 +241,7 @@ func (connection *mailboxStreamServer) runSession(ctx context.Context, request *
 	close(active.opened)
 	connection.respond(header, msgqpb.MailboxStreamResponse_KIND_OPENED, err)
 	if err != nil {
-		return
-	}
-	defer active.cancel()
-	connection.forwardDown(ctx, header, int(request.GetMax()))
-}
-
-func (connection *mailboxStreamServer) forwardDown(ctx context.Context, header SessionHeader, max int) {
-	for {
-		batch, err := connection.mailbox.FetchSome(ctx, FetchSomeRequest{Header: header, Max: max})
-		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				connection.respond(header, msgqpb.MailboxStreamResponse_KIND_DATA, err)
-			}
-			return
-		}
-		for _, message := range batch.Messages {
-			if connection.send(ctx, &msgqpb.MailboxStreamResponse{Header: headerToProto(header), Message: fetchResultToProto(message)}) != nil {
-				return
-			}
-		}
+		active.cancel()
 	}
 }
 

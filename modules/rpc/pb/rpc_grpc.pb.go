@@ -31,7 +31,7 @@ type DeliveryServiceClient interface {
 	Deliver(ctx context.Context, in *Delivery, opts ...grpc.CallOption) (*DeliveryAck, error)
 	Call(ctx context.Context, in *Delivery, opts ...grpc.CallOption) (*Result, error)
 	// CallStream 在同一目标实例的长流上承载多项独立调用。
-	CallStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StreamCallRequest, StreamCallResponse], error)
+	CallStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StreamCallFrame, StreamCallResponse], error)
 }
 
 type deliveryServiceClient struct {
@@ -62,18 +62,18 @@ func (c *deliveryServiceClient) Call(ctx context.Context, in *Delivery, opts ...
 	return out, nil
 }
 
-func (c *deliveryServiceClient) CallStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StreamCallRequest, StreamCallResponse], error) {
+func (c *deliveryServiceClient) CallStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StreamCallFrame, StreamCallResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &DeliveryService_ServiceDesc.Streams[0], DeliveryService_CallStream_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	x := &grpc.GenericClientStream[StreamCallRequest, StreamCallResponse]{ClientStream: stream}
+	x := &grpc.GenericClientStream[StreamCallFrame, StreamCallResponse]{ClientStream: stream}
 	return x, nil
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type DeliveryService_CallStreamClient = grpc.BidiStreamingClient[StreamCallRequest, StreamCallResponse]
+type DeliveryService_CallStreamClient = grpc.BidiStreamingClient[StreamCallFrame, StreamCallResponse]
 
 // DeliveryServiceServer is the server API for DeliveryService service.
 // All implementations must embed UnimplementedDeliveryServiceServer
@@ -82,7 +82,7 @@ type DeliveryServiceServer interface {
 	Deliver(context.Context, *Delivery) (*DeliveryAck, error)
 	Call(context.Context, *Delivery) (*Result, error)
 	// CallStream 在同一目标实例的长流上承载多项独立调用。
-	CallStream(grpc.BidiStreamingServer[StreamCallRequest, StreamCallResponse]) error
+	CallStream(grpc.BidiStreamingServer[StreamCallFrame, StreamCallResponse]) error
 	mustEmbedUnimplementedDeliveryServiceServer()
 }
 
@@ -99,7 +99,7 @@ func (UnimplementedDeliveryServiceServer) Deliver(context.Context, *Delivery) (*
 func (UnimplementedDeliveryServiceServer) Call(context.Context, *Delivery) (*Result, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Call not implemented")
 }
-func (UnimplementedDeliveryServiceServer) CallStream(grpc.BidiStreamingServer[StreamCallRequest, StreamCallResponse]) error {
+func (UnimplementedDeliveryServiceServer) CallStream(grpc.BidiStreamingServer[StreamCallFrame, StreamCallResponse]) error {
 	return status.Errorf(codes.Unimplemented, "method CallStream not implemented")
 }
 func (UnimplementedDeliveryServiceServer) mustEmbedUnimplementedDeliveryServiceServer() {}
@@ -160,11 +160,11 @@ func _DeliveryService_Call_Handler(srv interface{}, ctx context.Context, dec fun
 }
 
 func _DeliveryService_CallStream_Handler(srv interface{}, stream grpc.ServerStream) error {
-	return srv.(DeliveryServiceServer).CallStream(&grpc.GenericServerStream[StreamCallRequest, StreamCallResponse]{ServerStream: stream})
+	return srv.(DeliveryServiceServer).CallStream(&grpc.GenericServerStream[StreamCallFrame, StreamCallResponse]{ServerStream: stream})
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type DeliveryService_CallStreamServer = grpc.BidiStreamingServer[StreamCallRequest, StreamCallResponse]
+type DeliveryService_CallStreamServer = grpc.BidiStreamingServer[StreamCallFrame, StreamCallResponse]
 
 // DeliveryService_ServiceDesc is the grpc.ServiceDesc for DeliveryService service.
 // It's only intended for direct use with grpc.RegisterService,

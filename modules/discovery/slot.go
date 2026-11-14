@@ -123,7 +123,16 @@ func (r *SlotResolver) ResolveServiceSlot(ctx context.Context, service, slotID s
 	if _, bounded := ctx.Deadline(); !bounded && errors.Is(err, ErrSlotRuntimeUnavailable) {
 		return target, err
 	}
-	return r.refresh.resolve(ctx, service, slotID)
+	target, err = r.refresh.resolve(ctx, service, slotID)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		// 共享查询到期时只复核本地 Watch 快照，保留仍不可用的 owner 与原超时原因。
+		if _, cached := r.store.(*CachedSlotStore); cached {
+			if current, cause := r.resolveSlot(ctx, service, slotID); errors.Is(cause, ErrSlotRuntimeUnavailable) {
+				return current, errors.Join(err, cause)
+			}
+		}
+	}
+	return target, err
 }
 
 func (r *SlotResolver) resolveSlot(ctx context.Context, service, slotID string) (SlotTarget, error) {

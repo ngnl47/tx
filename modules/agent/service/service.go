@@ -53,6 +53,7 @@ type Options struct {
 	// HTTPHandler 承载项目普通 HTTP 请求，根路径仍保留给 WebSocket。
 	HTTPHandler   http.Handler
 	MaxFrameBytes int
+	AccountAccess txagent.AccountAccess
 	Identity      txagent.IdentityResolver
 	Dispatcher    txagent.Dispatcher
 	Sessions      txagent.SessionClientRouter
@@ -118,6 +119,7 @@ func (service *Service) Init(ctx context.Context) (initErr error) {
 		return err
 	}
 	agentRuntime, err := txagent.NewServer(txagent.ServerOptions{
+		AccountAccess:    service.options.AccountAccess,
 		IdentityResolver: service.options.Identity,
 		Dispatcher:       service.options.Dispatcher,
 		Admission:        service.dependencies.Admission,

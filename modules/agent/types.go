@@ -48,6 +48,21 @@ type AuthResult struct {
 	Admission *msgq.SessionAdmission
 }
 
+// AccountAccess 验证首次握手的账号票据，返回只属于本连接的账号操作入口。
+type AccountAccess func(context.Context, []byte) (AccountCommands, error)
+
+// AccountCommands 串行处理选角前请求。普通结果只回当前连接，成功选角交给 MsgQ 接纳。
+// 项目通过普通结果表达可继续操作的业务拒绝；返回 error 结束本连接。
+type AccountCommands func(context.Context, []byte) (reply []byte, selected *RoleSelection, err error)
+
+// RoleSelection 绑定一次选角取得的会话身份。恢复凭据仅在 MsgQ 确认后随 Ready 发给客户端。
+type RoleSelection struct {
+	AuthResult
+	RecoveryCredential []byte
+	// Enter 在首次 Ready 写入后调用一次，恢复不触发。其业务下行沿用已接入的邮箱。
+	Enter func(context.Context, Identity) error
+}
+
 // IdentityResolver 将项目不透明握手数据解析为已认证的会话主体。
 // 它可以校验 token，也可以消费上游已认证的可信凭据。
 type IdentityResolver interface {
@@ -71,10 +86,13 @@ type DispatchRequest struct {
 	Payload     []byte
 }
 
-// Dispatcher 由项目实现业务命令路由；远端投递返回只代表本地写流完成。
+// ErrUplinkDropped 表示经校验的普通业务帧遇到队满或目标暂时不可用，连接可继续读取下一帧。
+var ErrUplinkDropped = errors.New("agent: uplink dropped")
+
+// Dispatcher 由项目实现业务命令路由；内置直连投递返回只代表本地发送队列接纳。
 type Dispatcher interface {
 	// Dispatch 在当前连接内顺序调用，不同连接可并发调用。
-	// 成功不确认远端邮箱接纳或业务完成；错误会结束当前接入，不自动重投业务。
+	// ErrUplinkDropped 会消耗当前 Seq，其他错误结束接入；均不自动重投业务。
 	Dispatch(context.Context, DispatchRequest) error
 }
 
@@ -108,6 +126,8 @@ type ConnectionIDGenerator func() (int64, error)
 
 // ServerOptions 配置传输无关的 Agent Session 运行时。
 type ServerOptions struct {
+	// AccountAccess 可选；启用后首次握手只能走账号阶段，恢复和离线退出使用 IdentityResolver。
+	AccountAccess AccountAccess
 	// IdentityResolver 由项目提供验票与身份解析，必填。
 	IdentityResolver IdentityResolver
 	// Dispatcher 由项目提供业务投递，必填；不随单条连接关闭。

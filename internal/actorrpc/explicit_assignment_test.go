@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/ngnl47/tx/internal/actorhost"
 	"github.com/ngnl47/tx/modules/discovery"
 )
@@ -12,6 +13,33 @@ import (
 type explicitSlots struct {
 	discovery.SlotStore
 	assignment *discovery.SlotAssignment
+}
+
+type absentControlTarget struct{ ActivationControl }
+
+func (absentControlTarget) CheckActivationCapacity(context.Context, actorhost.Target) error {
+	return nats.ErrNoResponders
+}
+
+func TestDirectTellWithoutActivationControlResponderReturnsTargetUnavailable(t *testing.T) {
+	directory := discovery.NewServiceDirectory()
+	worldMembers(t, directory, "offline")
+	store := &explicitSlots{}
+	resolver, err := discovery.NewSlotResolver(store, directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownership, err := discovery.NewSlotOwnership(store, directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := &EntityRouter{Resolver: resolver, Ownership: ownership, Control: absentControlTarget{},
+		Service: func(string) (string, error) { return "world", nil }, SlotID: actorhost.SlotMapping(worldSlot).Resolver()}
+	caller := RoutedCaller{Router: router}
+	err = caller.Tell(t.Context(), actorhost.Identity{Type: "world", ID: "1"}, nil)
+	if !errors.Is(err, nats.ErrNoResponders) || !errors.Is(err, discovery.ErrSlotRuntimeUnavailable) {
+		t.Fatalf("新槽位的候选实例无控制端：%v", err)
+	}
 }
 
 func TestProbeReleasedSlotIsUnloaded(t *testing.T) {

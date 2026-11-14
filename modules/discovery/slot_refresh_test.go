@@ -111,6 +111,29 @@ func TestSlotRefreshDoesNotPollOnOtherQueriesPublication(t *testing.T) {
 
 type slowRefreshStore struct{ *refreshStore }
 
+func TestSlotRefreshTimeoutDistinguishesUnavailableOwnerFromCallerDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := NewSlotDirectory()
+		_ = d.ReplaceSnapshot([]SlotAssignment{{"slot", "old", 1}}, 10)
+		cached, _ := NewCachedSlotStore(&unavailableSlots{}, d)
+		members := NewServiceDirectory()
+		_ = members.Replace([]Instance{{ID: "old", Services: []string{"game"}, Endpoint: "old:1", Status: StatusDraining}})
+		r, _ := NewSlotResolver(cached, members)
+		tasks := lifecycle.NewWaitGroupContext(t.Context())
+		defer func() { tasks.Cancel(); tasks.Wait() }()
+		r.BindRefresh(lifecycle.TaskView(tasks))
+		for _, timeout := range []time.Duration{time.Millisecond, 5 * time.Second} {
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			_, err := r.ResolveServiceSlot(ctx, "game", "slot")
+			expired := ctx.Err() != nil
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrSlotRuntimeUnavailable) == expired {
+				t.Fatalf("等待期限 %v, 调用方到期 %t, 归属结果 %v", timeout, expired, err)
+			}
+		}
+	})
+}
+
 func (s slowRefreshStore) ResolveSlotAtRevision(context.Context, string) (SlotAssignment, int64, error) {
 	if s.reads.Add(1) == 1 {
 		close(s.started)

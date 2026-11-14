@@ -1,0 +1,167 @@
+{
+  "project": "txgameslg",
+  "summary": "/Users/a47/workspace/tx-artifacts/ws-restore-20261109/fixed/20261109-175339.721219000/session-lifecycle-summary.json",
+  "status": "passed",
+  "binarySHA256": "0c42b615f364476046108a9b0d065a96b50a6c3f7a03b3c3c24d4b2a01e399e8",
+  "normalStops": 13,
+  "agentRestore": {
+    "stage": "agent-restarted",
+    "client": {
+      "stage": "agent-restarted",
+      "status": "passed",
+      "elapsedMs": 5867,
+      "sessions": [
+        {
+          "roleID": 480501,
+          "sessionID": 758016,
+          "accountID": 4,
+          "agentInstanceID": "txgameslg-0140ece2-c4a7-4561-8824-e20d904ba3db",
+          "transport": "tcp"
+        },
+        {
+          "roleID": 480502,
+          "sessionID": 758019,
+          "accountID": 5,
+          "agentInstanceID": "txgameslg-0140ece2-c4a7-4561-8824-e20d904ba3db",
+          "transport": "websocket"
+        }
+      ],
+      "allocations": [
+        {
+          "roleID": 480504,
+          "sessionID": 758055,
+          "accountID": 7,
+          "agentInstanceID": "txgameslg-0140ece2-c4a7-4561-8824-e20d904ba3db"
+        },
+        {
+          "roleID": 480503,
+          "sessionID": 758057,
+          "accountID": 6,
+          "agentInstanceID": "txgameslg-953999b7-527d-4ca4-b196-d5563def956c"
+        }
+      ],
+      "assertions": {
+        "restore_did_not_resend_upstream": true,
+        "offline_downstream_continued": true,
+        "new_upstream_seq_continued": true,
+        "role_account_stable": true,
+        "session_ids_unique": true,
+        "fresh_login_connected": true,
+        "msgq-close_tcp_ack_held": true,
+        "msgq-close_websocket_ack_held": true,
+        "msgq-close_healthy_publisher_continued": true
+      },
+      "evidence": {
+        "restoreStates": [
+          {
+            "transport": "tcp",
+            "before": {
+              "nextUpSeq": 6,
+              "lastDownSeq": 761
+            },
+            "restored": {
+              "nextUpSeq": 6,
+              "lastDownSeq": 889
+            },
+            "after": {
+              "nextUpSeq": 7,
+              "lastDownSeq": 890
+            },
+            "sentUpSeqs": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6
+            ]
+          },
+          {
+            "transport": "websocket",
+            "before": {
+              "nextUpSeq": 6,
+              "lastDownSeq": 761
+            },
+            "restored": {
+              "nextUpSeq": 6,
+              "lastDownSeq": 889
+            },
+            "after": {
+              "nextUpSeq": 7,
+              "lastDownSeq": 890
+            },
+            "sentUpSeqs": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6
+            ]
+          }
+        ],
+        "msgq-close_tcp": {
+          "count": 256,
+          "textBytes": 16384,
+          "before": {
+            "received": 890,
+            "payloadBytes": 6895054,
+            "maxSentAck": 890,
+            "lastDownSeq": 890
+          },
+          "held": {
+            "received": 1146,
+            "payloadBytes": 11115982,
+            "maxSentAck": 890,
+            "lastDownSeq": 890
+          }
+        },
+        "msgq-close_websocket": {
+          "count": 256,
+          "textBytes": 16384,
+          "before": {
+            "received": 890,
+            "payloadBytes": 6895054,
+            "maxSentAck": 890,
+            "lastDownSeq": 890
+          },
+          "held": {
+            "received": 1146,
+            "payloadBytes": 11115982,
+            "maxSentAck": 890,
+            "lastDownSeq": 890
+          }
+        }
+      }
+    },
+    "bindings": [
+      {
+        "phase": "agent-restarted",
+        "roleID": 480501,
+        "sessionID": 758016,
+        "connectionID": 5596906512762491714,
+        "msgqInstanceID": "txgameslg-94940a5b-82fc-46e3-9e19-93428b0fdbea"
+      },
+      {
+        "phase": "agent-restarted",
+        "roleID": 480502,
+        "sessionID": 758019,
+        "connectionID": 2939014373305813421,
+        "msgqInstanceID": "txgameslg-035b1ee0-ee44-4ac0-a49f-582babc5c24a"
+      }
+    ],
+    "assignments": [
+      {
+        "slotId": "actor-group-v1.c2xnZ2FtZQ.c2VydmVy.MTAwMQ",
+        "runtimeInstanceId": "txgameslg-9de7aea9-80d8-485d-bdac-ed4973352004",
+        "generation": 3
+      },
+      {
+        "slotId": "slgworld-1",
+        "runtimeInstanceId": "txgameslg-814cb633-39c1-4574-b1df-06858cf74aae",
+        "generation": 1
+      }
+    ]
+  },
+  "evidenceBoundary": "真实gRPC恢复第65条背压已稳定复现并修复；历史首次失败缺cause，不能直接追溯。"
+}

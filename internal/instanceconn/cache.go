@@ -35,6 +35,7 @@ type Cache[T interface{ Close() error }] struct {
 	connections map[string]entry[T]
 	closed      bool
 	closeDone   chan struct{}
+	closeErr    error // 在 closeDone 关闭前发布。
 }
 
 func New[T interface{ Close() error }](directory discovery.Directory) *Cache[T] {
@@ -126,7 +127,7 @@ func (c *Cache[T]) Close() error {
 	if c.closed {
 		c.mu.Unlock()
 		<-c.closeDone
-		return nil
+		return c.closeErr
 	}
 	c.closed = true
 	c.closeDone = make(chan struct{})
@@ -144,5 +145,6 @@ func (c *Cache[T]) Close() error {
 	if c.done != nil {
 		<-c.done
 	}
-	return errors.Join(errs...)
+	c.closeErr = errors.Join(errs...)
+	return c.closeErr
 }

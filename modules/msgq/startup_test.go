@@ -59,7 +59,7 @@ func TestMailboxStartupAdmission(t *testing.T) {
 	if _, err = mailboxStream.Recv(); status.Code(err) != codes.Unavailable {
 		t.Errorf("启动前邮箱流 = %v", err)
 	}
-	publishStream, err := remote.PublishStream(ctx)
+	publishStream, err := remote.PublishBatchStream(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -383,6 +383,51 @@ func (x *StreamCallRequest) GetOneWay() bool {
 	return false
 }
 
+// StreamCallFrame 是传输容器；相邻 Tell 可即时合批，逐项仍独立投递。
+type StreamCallFrame struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*StreamCallRequest   `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StreamCallFrame) Reset() {
+	*x = StreamCallFrame{}
+	mi := &file_modules_rpc_proto_rpc_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StreamCallFrame) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StreamCallFrame) ProtoMessage() {}
+
+func (x *StreamCallFrame) ProtoReflect() protoreflect.Message {
+	mi := &file_modules_rpc_proto_rpc_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StreamCallFrame.ProtoReflect.Descriptor instead.
+func (*StreamCallFrame) Descriptor() ([]byte, []int) {
+	return file_modules_rpc_proto_rpc_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *StreamCallFrame) GetItems() []*StreamCallRequest {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
 // StreamCallResponse 逐项返回调用结果；错误只作用于本项。
 type StreamCallResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -396,7 +441,7 @@ type StreamCallResponse struct {
 
 func (x *StreamCallResponse) Reset() {
 	*x = StreamCallResponse{}
-	mi := &file_modules_rpc_proto_rpc_proto_msgTypes[5]
+	mi := &file_modules_rpc_proto_rpc_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -408,7 +453,7 @@ func (x *StreamCallResponse) String() string {
 func (*StreamCallResponse) ProtoMessage() {}
 
 func (x *StreamCallResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_rpc_proto_rpc_proto_msgTypes[5]
+	mi := &file_modules_rpc_proto_rpc_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -421,7 +466,7 @@ func (x *StreamCallResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamCallResponse.ProtoReflect.Descriptor instead.
 func (*StreamCallResponse) Descriptor() ([]byte, []int) {
-	return file_modules_rpc_proto_rpc_proto_rawDescGZIP(), []int{5}
+	return file_modules_rpc_proto_rpc_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *StreamCallResponse) GetId() uint64 {
@@ -479,7 +524,9 @@ const file_modules_rpc_proto_rpc_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12/\n" +
 	"\bdelivery\x18\x02 \x01(\v2\x13.tx.rpc.v1.DeliveryR\bdelivery\x12\x16\n" +
 	"\x06cancel\x18\x03 \x01(\bR\x06cancel\x12\x17\n" +
-	"\aone_way\x18\x05 \x01(\bR\x06oneWayJ\x04\b\x04\x10\x05\"\x99\x01\n" +
+	"\aone_way\x18\x05 \x01(\bR\x06oneWayJ\x04\b\x04\x10\x05\"E\n" +
+	"\x0fStreamCallFrame\x122\n" +
+	"\x05items\x18\x01 \x03(\v2\x1c.tx.rpc.v1.StreamCallRequestR\x05items\"\x99\x01\n" +
 	"\x12StreamCallResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x06result\x18\x02 \x01(\v2\x11.tx.rpc.v1.ResultR\x06result\x12\x1d\n" +
@@ -489,12 +536,12 @@ const file_modules_rpc_proto_rpc_proto_rawDesc = "" +
 	"\tRouteKind\x12\x1a\n" +
 	"\x16ROUTE_KIND_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12ROUTE_KIND_SERVICE\x10\x01\x12\x17\n" +
-	"\x13ROUTE_KIND_INSTANCE\x10\x022\xc8\x01\n" +
+	"\x13ROUTE_KIND_INSTANCE\x10\x022\xc6\x01\n" +
 	"\x0fDeliveryService\x126\n" +
 	"\aDeliver\x12\x13.tx.rpc.v1.Delivery\x1a\x16.tx.rpc.v1.DeliveryAck\x12.\n" +
-	"\x04Call\x12\x13.tx.rpc.v1.Delivery\x1a\x11.tx.rpc.v1.Result\x12M\n" +
+	"\x04Call\x12\x13.tx.rpc.v1.Delivery\x1a\x11.tx.rpc.v1.Result\x12K\n" +
 	"\n" +
-	"CallStream\x12\x1c.tx.rpc.v1.StreamCallRequest\x1a\x1d.tx.rpc.v1.StreamCallResponse(\x010\x01B+Z)github.com/ngnl47/tx/modules/rpc/pb;rpcpbb\x06proto3"
+	"CallStream\x12\x1a.tx.rpc.v1.StreamCallFrame\x1a\x1d.tx.rpc.v1.StreamCallResponse(\x010\x01B+Z)github.com/ngnl47/tx/modules/rpc/pb;rpcpbb\x06proto3"
 
 var (
 	file_modules_rpc_proto_rpc_proto_rawDescOnce sync.Once
@@ -509,7 +556,7 @@ func file_modules_rpc_proto_rpc_proto_rawDescGZIP() []byte {
 }
 
 var file_modules_rpc_proto_rpc_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_modules_rpc_proto_rpc_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_modules_rpc_proto_rpc_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_modules_rpc_proto_rpc_proto_goTypes = []any{
 	(RouteKind)(0),             // 0: tx.rpc.v1.RouteKind
 	(*Route)(nil),              // 1: tx.rpc.v1.Route
@@ -517,24 +564,26 @@ var file_modules_rpc_proto_rpc_proto_goTypes = []any{
 	(*Result)(nil),             // 3: tx.rpc.v1.Result
 	(*DeliveryAck)(nil),        // 4: tx.rpc.v1.DeliveryAck
 	(*StreamCallRequest)(nil),  // 5: tx.rpc.v1.StreamCallRequest
-	(*StreamCallResponse)(nil), // 6: tx.rpc.v1.StreamCallResponse
+	(*StreamCallFrame)(nil),    // 6: tx.rpc.v1.StreamCallFrame
+	(*StreamCallResponse)(nil), // 7: tx.rpc.v1.StreamCallResponse
 }
 var file_modules_rpc_proto_rpc_proto_depIdxs = []int32{
 	0, // 0: tx.rpc.v1.Route.kind:type_name -> tx.rpc.v1.RouteKind
 	1, // 1: tx.rpc.v1.Delivery.route:type_name -> tx.rpc.v1.Route
 	2, // 2: tx.rpc.v1.StreamCallRequest.delivery:type_name -> tx.rpc.v1.Delivery
-	3, // 3: tx.rpc.v1.StreamCallResponse.result:type_name -> tx.rpc.v1.Result
-	2, // 4: tx.rpc.v1.DeliveryService.Deliver:input_type -> tx.rpc.v1.Delivery
-	2, // 5: tx.rpc.v1.DeliveryService.Call:input_type -> tx.rpc.v1.Delivery
-	5, // 6: tx.rpc.v1.DeliveryService.CallStream:input_type -> tx.rpc.v1.StreamCallRequest
-	4, // 7: tx.rpc.v1.DeliveryService.Deliver:output_type -> tx.rpc.v1.DeliveryAck
-	3, // 8: tx.rpc.v1.DeliveryService.Call:output_type -> tx.rpc.v1.Result
-	6, // 9: tx.rpc.v1.DeliveryService.CallStream:output_type -> tx.rpc.v1.StreamCallResponse
-	7, // [7:10] is the sub-list for method output_type
-	4, // [4:7] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	5, // 3: tx.rpc.v1.StreamCallFrame.items:type_name -> tx.rpc.v1.StreamCallRequest
+	3, // 4: tx.rpc.v1.StreamCallResponse.result:type_name -> tx.rpc.v1.Result
+	2, // 5: tx.rpc.v1.DeliveryService.Deliver:input_type -> tx.rpc.v1.Delivery
+	2, // 6: tx.rpc.v1.DeliveryService.Call:input_type -> tx.rpc.v1.Delivery
+	6, // 7: tx.rpc.v1.DeliveryService.CallStream:input_type -> tx.rpc.v1.StreamCallFrame
+	4, // 8: tx.rpc.v1.DeliveryService.Deliver:output_type -> tx.rpc.v1.DeliveryAck
+	3, // 9: tx.rpc.v1.DeliveryService.Call:output_type -> tx.rpc.v1.Result
+	7, // 10: tx.rpc.v1.DeliveryService.CallStream:output_type -> tx.rpc.v1.StreamCallResponse
+	8, // [8:11] is the sub-list for method output_type
+	5, // [5:8] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_modules_rpc_proto_rpc_proto_init() }
@@ -548,7 +597,7 @@ func file_modules_rpc_proto_rpc_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_modules_rpc_proto_rpc_proto_rawDesc), len(file_modules_rpc_proto_rpc_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   6,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

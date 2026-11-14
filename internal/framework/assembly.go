@@ -73,7 +73,7 @@ func (server *Server) startDiscovery() error {
 	server.runtime.slots = discoveryRuntime.Slots()
 	server.runtime.localAssignments = discoveryRuntime.LocalAssignments()
 	if server.runtime.rpc != nil {
-		dialer, err := rpc.NewGRPCDialer(insecure.NewCredentials())
+		dialer, err := rpc.NewGRPCDialerWithConnections(server.config.ConnectionsPerTarget, insecure.NewCredentials())
 		if err != nil {
 			return err
 		}

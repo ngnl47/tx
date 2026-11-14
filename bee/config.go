@@ -1,7 +1,7 @@
 package bee
 
 import (
- "github.com/ngnl47/tx/modules/entitycache"
+	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/tasks"
 	"io"
 	"time"
@@ -15,6 +15,8 @@ import (
 
 // Config 是项目配置源转换后的 Bee 强类型配置。
 type Config struct {
+	// ConnectionsPerTarget 配置每个远端目标的发送连接数，零值使用 5。
+	ConnectionsPerTarget int
 	// TaskQueue 绑定可靠任务资源；未选择该能力时不使用。
 	TaskQueue tasks.Config
 	// AppID 是当前应用在共享基础设施中的稳定隔离标识。
@@ -51,8 +53,8 @@ type StorageConfig struct {
 
 // RuntimeConfig 描述无状态进程的公共运行参数。
 type RuntimeConfig struct {
- // EntityCache 配置应用共享的实体回收预算；是否接入由生成代码决定。
- EntityCache entitycache.Config
+	// EntityCache 配置应用共享的实体回收预算；是否接入由生成代码决定。
+	EntityCache entitycache.Config
 	// Lifecycle 控制进程排水上限。
 	Lifecycle LifecycleConfig
 	// Fusion 描述 Redis 热数据与 MongoDB 冷数据的融合存储策略。
@@ -142,15 +144,16 @@ func (config Config) Validate() error {
 
 func (config Config) toFramework() framework.Config {
 	return framework.Config{
-		AppID: config.AppID,
+		AppID:                config.AppID,
+		ConnectionsPerTarget: config.ConnectionsPerTarget,
 		Storage: framework.StorageConfig{
 			Redis:   config.Storage.Redis,
 			MongoDB: config.Storage.MongoDB,
 		},
 		Runtime: framework.RuntimeConfig{
- EntityCache: config.Runtime.EntityCache,
-			Lifecycle: framework.LifecycleConfig{DrainTimeout: config.Runtime.Lifecycle.DrainTimeout},
-			Fusion:    config.Runtime.Fusion,
+			EntityCache: config.Runtime.EntityCache,
+			Lifecycle:   framework.LifecycleConfig{DrainTimeout: config.Runtime.Lifecycle.DrainTimeout},
+			Fusion:      config.Runtime.Fusion,
 			DelayTask: framework.DelayTaskConfig{
 				RouteType: config.Runtime.DelayTask.RouteType,
 				Prefix:    config.Runtime.DelayTask.Prefix,

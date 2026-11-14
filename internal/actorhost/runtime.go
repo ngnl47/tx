@@ -26,7 +26,8 @@ type Identity struct{ Type, ID string }
 
 // Behavior 每次激活独立创建；缺省事件不需要空实现。
 type Behavior struct {
-	// IdlePassivation 是完成上一次处理后的空闲卸载时间；零值禁用，不替代显式生命周期策略。
+	// IdlePassivation 是完成上一次处理后的空闲卸载时间；零值禁用。
+	// 清理期间按身份投递的消息可进入原邮箱，旧清理完成后才启动下一代。
 	IdlePassivation    time.Duration
 	Receive            func(Context, any) (any, error)
 	OnInitAfter        func(Context) error
@@ -135,13 +136,31 @@ type sampledMessage struct {
 	value    any
 	queuedAt time.Time
 }
+
+// mailbox 在正常空闲卸载的两代激活间复用；关闭与入队均由 Runtime.mu 保护。
+type mailbox struct {
+	queue  chan request
+	closed bool
+}
+
+func (m *mailbox) closeLocked() {
+	if !m.closed {
+		m.closed = true
+		close(m.queue)
+	}
+}
+
 type activation struct {
-	runtime      *Runtime
-	identity     Identity
-	queue        chan request
-	closed       bool // 由 Runtime.mu 保护；关闭通道与入队使用同一锁。
-	life         context.Context
-	cancel       context.CancelFunc
+	runtime  *Runtime
+	identity Identity
+	mailbox  *mailbox
+	life     context.Context
+	cancel   context.CancelFunc
+
+	// Runtime.mu 保护本代准入和下一代预留；旧句柄不会随邮箱复用重新开放。
+	closed       bool
+	idleClosing  bool
+	next         *activation
 	initializing bool
 }
 
@@ -189,7 +208,8 @@ func (r *Runtime) Submit(id Identity, message any) (*Future, error) {
 	return r.SubmitWithReply(id, message, nil)
 }
 
-// 响应回调在实体 worker 内完成，纳入已有排水屏障。
+// SubmitWithReply 按身份有界入队；idle 清理期间可预留下一代，但不等待清理。
+// 响应回调在实体 worker 内完成，纳入已有排水屏障；旧 Context 不使用本入口接续。
 func (r *Runtime) SubmitWithReply(id Identity, message any, done func(any, error)) (*Future, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -204,6 +224,15 @@ func (r *Runtime) SubmitWithReply(id Identity, message any, done func(any, error
 	}
 	if e == nil {
 		return nil, r.failures[id]
+	}
+	if e.idleClosing && !e.mailbox.closed {
+		if e.next == nil {
+			if err := r.checkInitializationCapacityLocked(); err != nil {
+				return nil, admissionError(err)
+			}
+			e.next = r.newActivationLocked(id, e.mailbox)
+		}
+		e = e.next
 	}
 	return r.enqueue(e, message, done)
 }
@@ -229,18 +258,24 @@ func (r *Runtime) ensureLocked(id Identity) (*activation, error) {
 	if err := r.checkCapacityLocked(); err != nil {
 		return nil, err
 	}
+	e := r.newActivationLocked(id, &mailbox{queue: make(chan request, r.capacity)})
+	r.entries[id] = e
+	r.workers.Add(1)
+	go e.run()
+	return e, nil
+}
+
+// newActivationLocked 预留初始化额度；下一代在旧代清理完成前不启动工厂。
+func (r *Runtime) newActivationLocked(id Identity, mailbox *mailbox) *activation {
 	parent := context.Background()
 	if r.contextFor != nil {
 		parent = r.contextFor(parent, id)
 	}
 	life, cancel := context.WithCancel(parent)
-	e := &activation{runtime: r, identity: id, queue: make(chan request, r.capacity), life: life, cancel: cancel,
+	e := &activation{runtime: r, identity: id, mailbox: mailbox, life: life, cancel: cancel,
 		initializing: true}
-	r.entries[id] = e
 	r.initializing++
-	r.workers.Add(1)
-	go e.run()
-	return e, nil
+	return e
 }
 func (r *Runtime) submit(e *activation, message any) (*Future, error) {
 	r.mu.Lock()
@@ -263,7 +298,7 @@ func (r *Runtime) enqueue(e *activation, message any, done func(any, error)) (*F
 		message = sampledMessage{value: message, queuedAt: time.Now()}
 	}
 	select {
-	case e.queue <- request{message, f}:
+	case e.mailbox.queue <- request{message, f}:
 		return f, nil
 	default:
 		return nil, ErrMailboxFull
@@ -277,8 +312,20 @@ func (r *Runtime) close(e *activation) {
 func (r *Runtime) closeLocked(e *activation) {
 	if !e.closed {
 		e.closed = true
-		close(e.queue)
+		e.mailbox.closeLocked()
 	}
+}
+
+// passivate 只结束空闲的本代激活，不关闭按身份接纳新消息的邮箱。
+func (r *Runtime) passivate(e *activation) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e.closed || len(e.mailbox.queue) != 0 {
+		return false
+	}
+	e.closed = true
+	e.idleClosing = true
+	return true
 }
 
 // BeginDrain 同步关闭所有实体准入，不等待已接受工作与卸载回调，也不关闭传输。
@@ -287,7 +334,11 @@ func (r *Runtime) BeginDrain() {
 	r.mu.Lock()
 	r.draining = true
 	for _, e := range r.entries {
-		r.closeLocked(e)
+		e.closed = true
+		e.mailbox.closeLocked()
+		if e.next != nil {
+			e.next.closed = true
+		}
 	}
 	r.mu.Unlock()
 }
@@ -325,21 +376,30 @@ func (e *activation) invoke(timeout time.Duration, fn func(Context) error) (err 
 	return fn(Context{ctx, e.identity, e})
 }
 
-// run 推进一次激活的完整生命周期，清理结束后才释放本地身份与容量名额。
+// run 用同一 worker 顺序运行各代激活，身份与邮箱只在最后一代结束后释放。
+// 正常 idle 清理期间接纳的消息沿用原邮箱；排水等待这些消息及下一代清理完成。
+func (e *activation) run() {
+	defer e.runtime.workers.Done()
+	for e != nil {
+		e = e.runActivation()
+	}
+}
+
+// runActivation 推进本代生命周期，旧清理与新初始化不重叠。
 //
 //	权威归属校验 → 工厂 → OnInitAfter → OnActivateBefore → OnActivateAfter
 //	  ├─ 失败 → 关闭准入、失败完成在队消息 → 清理
 //	  └─ 成功 → 标记 Ready → 串行 Receive、完成当前 Future
 //	                         ├─ 普通错误 → 继续处理邮箱
 //	                         ├─ panic → 关闭准入、失败完成剩余消息 → 异常清理
-//	                         └─ 正常关闸或空闲到期 → 排空已接纳消息 → 正常卸载
+//	                         ├─ 显式关闸/排水 → 排空已接纳消息 → 正常卸载
+//	                         └─ idle 且邮箱为空 → 关闭本代句柄，保留邮箱接纳下一代
 //	清理：正常卸载先 OnDeactivateBefore；有行为对象均执行 OnDeactivateAfter
-//	  → 取消激活上下文 → 移除身份、按需记录失败 → 结束 worker 登记
+//	  → 取消本代上下文 → 有下一代则交接邮箱，否则移除身份、按需记录失败
 //
 // 工厂与初始化回调没有统一 deadline；调用方等待或 Drain 超时只结束等待，
 // 不撤销已开始的初始化，也不提前释放仍在清理的激活名额。
-func (e *activation) run() {
-	defer e.runtime.workers.Done()
+func (e *activation) runActivation() (next *activation) {
 	var behavior *Behavior
 	activated := false
 	var failure error
@@ -353,12 +413,19 @@ func (e *activation) run() {
 		}
 		e.cancel()
 		e.runtime.mu.Lock()
-		delete(e.runtime.entries, e.identity)
 		if e.initializing {
 			e.runtime.initializing--
 		}
 		if failure != nil {
 			e.runtime.rememberFailureLocked(e.identity, failure)
+		}
+		next = e.next
+		e.next = nil
+		if next == nil {
+			e.mailbox.closeLocked()
+			delete(e.runtime.entries, e.identity)
+		} else {
+			e.runtime.entries[e.identity] = next
 		}
 		e.runtime.mu.Unlock()
 	}()
@@ -402,14 +469,15 @@ func (e *activation) run() {
 		var req request
 		var ok bool
 		if timer == nil {
-			req, ok = <-e.queue
+			req, ok = <-e.mailbox.queue
 		} else {
 			select {
-			case req, ok = <-e.queue:
+			case req, ok = <-e.mailbox.queue:
 			case <-timer.C:
-				// 到期只关闭准入，已接受消息继续沿同一邮箱排空。
-				e.runtime.close(e)
-				timer = nil
+				if e.runtime.passivate(e) {
+					return
+				}
+				timer.Reset(behavior.IdlePassivation)
 				continue
 			}
 		}
@@ -437,7 +505,7 @@ func (e *activation) run() {
 }
 func (e *activation) failPending(err error) {
 	e.runtime.close(e)
-	for req := range e.queue {
+	for req := range e.mailbox.queue {
 		req.future.Complete(nil, err)
 	}
 }

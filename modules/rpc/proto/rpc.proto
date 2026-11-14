@@ -47,6 +47,11 @@ message StreamCallRequest {
   bool one_way = 5;
 }
 
+// StreamCallFrame 是传输容器；相邻 Tell 可即时合批，逐项仍独立投递。
+message StreamCallFrame {
+  repeated StreamCallRequest items = 1;
+}
+
 // StreamCallResponse 逐项返回调用结果；错误只作用于本项。
 message StreamCallResponse {
   uint64 id = 1;
@@ -60,5 +65,5 @@ service DeliveryService {
   rpc Deliver(Delivery) returns (DeliveryAck);
   rpc Call(Delivery) returns (Result);
   // CallStream 在同一目标实例的长流上承载多项独立调用。
-  rpc CallStream(stream StreamCallRequest) returns (stream StreamCallResponse);
+  rpc CallStream(stream StreamCallFrame) returns (stream StreamCallResponse);
 }

@@ -17,7 +17,7 @@ var (
 
 // SessionClient 是 Agent 借用的会话操作，不转移共享连接的关闭权。
 type SessionClient interface {
-	// OpenMailboxStream 等待 MsgQ 接纳后返回；远端实现等待 OPENED，不只确认本地发送。
+	// OpenMailboxStream 等待 MsgQ 接纳后返回；远端等待 OPENED 及独立下行流绑定，不只确认本地发送。
 	// ctx 同时约束接入等待与返回句柄的使用期。接入失败包含有限的解除接入补偿，
 	// 超时不证明远端未执行；错误不能当作已接纳，也不自动重投业务。
 	// onRevoke 在撤销时先关闭调用方上行准入及传输，返回后才能确认旧接入已关闭；

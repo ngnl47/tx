@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/ngnl47/tx/lifecycle"
 	txlog "github.com/ngnl47/tx/log"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // RegisterMailboxService 将进程内邮箱注册为独立的 gRPC 服务。
@@ -27,6 +29,10 @@ func RegisterMailboxService(registrar grpc.ServiceRegistrar, mailbox *Server) er
 type mailboxService struct {
 	msgqpb.UnimplementedMailboxServiceServer
 	mailbox *Server
+
+	// 控制流登记接入；独立数据流按完整身份绑定，不重复拥有逻辑邮箱。
+	attachmentsMu sync.Mutex
+	attachments   map[SessionHeader]*streamAttachment
 }
 
 func (s *mailboxService) Init(ctx context.Context, request *msgqpb.InitRequest) (*msgqpb.InitResponse, error) {
@@ -52,50 +58,63 @@ func (s *mailboxService) PubRole(ctx context.Context, request *msgqpb.PubRoleReq
 	return broadcastResponse(result, err)
 }
 
-func (s *mailboxService) PublishStream(stream grpc.BidiStreamingServer[msgqpb.PublishRequest, msgqpb.PublishRoleRejection]) error {
+func (s *mailboxService) PublishBatchStream(stream grpc.BidiStreamingServer[msgqpb.PublishFrame, msgqpb.PublishRoleRejection]) error {
 	if err := s.mailbox.checkStartup(); err != nil {
 		return mailboxStatusError(err)
 	}
 	for {
-		request, err := stream.Recv()
+		frame, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		switch request.GetKind() {
-		case msgqpb.PublishRequest_KIND_SESSION:
-			if _, err := s.mailbox.PubSession(stream.Context(), request.GetSessionId(), request.GetPayload()); err != nil {
-				txlog.ErrorContext(stream.Context(), "async session publish failed", "sessionID", request.GetSessionId(), "err", err)
+		n := len(frame.Items)
+		if n == 0 || n > publishBatchItems || (n > 1 && proto.Size(frame) > publishBatchBytes) {
+			return status.Error(codes.InvalidArgument, "invalid publish batch size")
+		}
+		for _, request := range frame.Items {
+			if err := s.applyPublish(stream.Context(), request, stream.Send); err != nil {
+				return err
 			}
-		case msgqpb.PublishRequest_KIND_ROLE:
-			binding := RoleBinding{RoleID: request.GetRoleId(), InstanceID: request.GetInstanceId(), Generation: request.GetGeneration()}
-			if _, err := s.mailbox.PubRole(stream.Context(), binding, request.GetPayload()); err != nil {
-				s.mailbox.mu.RLock()
-				local, found := s.mailbox.roleLeases[binding.RoleID]
-				s.mailbox.mu.RUnlock()
-				txlog.ErrorContext(stream.Context(), "async role publish failed",
-					"roleID", binding.RoleID,
-					"routedInstanceID", binding.InstanceID,
-					"routedGeneration", binding.Generation,
-					"localInstanceID", s.mailbox.instanceID,
-					"localLeaseFound", found,
-					"localGeneration", local.binding.Generation,
-					"err", err,
-				)
-				if errors.Is(err, ErrRoleBindingChanged) {
-					if err := stream.Send(&msgqpb.PublishRoleRejection{
-						RoleId: binding.RoleID, InstanceId: binding.InstanceID, Generation: binding.Generation, Payload: request.GetPayload(),
-					}); err != nil {
-						return err
-					}
-				}
-			}
-		default:
-			txlog.ErrorContext(stream.Context(), "async publish has invalid kind", "kind", request.GetKind())
 		}
 	}
+}
+
+func (s *mailboxService) applyPublish(ctx context.Context, request *msgqpb.PublishRequest, reject func(*msgqpb.PublishRoleRejection) error) error {
+	switch request.GetKind() {
+	case msgqpb.PublishRequest_KIND_SESSION:
+		if _, err := s.mailbox.PubSession(ctx, request.GetSessionId(), request.GetPayload()); err != nil {
+			txlog.ErrorContext(ctx, "async session publish failed", "sessionID", request.GetSessionId(), "err", err)
+		}
+	case msgqpb.PublishRequest_KIND_ROLE:
+		binding := RoleBinding{RoleID: request.GetRoleId(), InstanceID: request.GetInstanceId(), Generation: request.GetGeneration()}
+		if _, err := s.mailbox.PubRole(ctx, binding, request.GetPayload()); err != nil {
+			s.mailbox.mu.RLock()
+			local, found := s.mailbox.roleLeases[binding.RoleID]
+			s.mailbox.mu.RUnlock()
+			txlog.ErrorContext(ctx, "async role publish failed",
+				"roleID", binding.RoleID,
+				"routedInstanceID", binding.InstanceID,
+				"routedGeneration", binding.Generation,
+				"localInstanceID", s.mailbox.instanceID,
+				"localLeaseFound", found,
+				"localGeneration", local.binding.Generation,
+				"err", err,
+			)
+			if errors.Is(err, ErrRoleBindingChanged) {
+				if err := reject(&msgqpb.PublishRoleRejection{
+					RoleId: binding.RoleID, InstanceId: binding.InstanceID, Generation: binding.Generation,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+	default:
+		txlog.ErrorContext(ctx, "async publish has invalid kind", "kind", request.GetKind())
+	}
+	return nil
 }
 
 func (s *mailboxService) JoinTopics(ctx context.Context, request *msgqpb.TopicRequest) (*msgqpb.Empty, error) {
@@ -164,6 +183,10 @@ func fetchResultToProto(result FetchResult) *msgqpb.FetchResponse {
 func mailboxStatusError(err error) error {
 	if err == nil {
 		return nil
+	}
+	// Send/Header 等 gRPC 边界已经编码的错误保持原状态，不能再次映射为 Internal。
+	if _, ok := status.FromError(err); ok {
+		return err
 	}
 	if errors.Is(err, context.Canceled) {
 		return status.Error(codes.Canceled, err.Error())

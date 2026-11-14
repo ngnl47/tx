@@ -1,19 +1,19 @@
 package msgq
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"sync"
 	"time"
 
-	txmetrics "github.com/ngnl47/tx/metrics"
 	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-// MailboxStreamSession 是共享 MailboxStream 上的一条已确认接入。
+// MailboxStreamSession 是一条已确认接入；远端复用控制流，每个接入独占下行流。
 // 普通下行与 Ack/Renew 保持单向传输，接入、解除接入和逻辑退出单独确认。
 type MailboxStreamSession interface {
 	// Context 表示本次接入的使用期，Cause 保留取消原因；普通关闭、撤销、断流或
@@ -21,8 +21,8 @@ type MailboxStreamSession interface {
 	Context() context.Context
 	// Recv 等待一条下行或接入结束；由单一消费方按顺序读取，不代表客户端已收到。
 	Recv() (FetchResult, error)
-	// Ack 上报客户端累计确认的下行序号。远端成功只表示提交本地流队列，
-	// 不等待 MsgQ 裁剪回执；同进程实现直接执行裁剪。
+	// Ack 登记已校验的客户端累计水位。远端同一接入只保留一个待发项，
+	// 由共享写协程上报；同值也表示活动。同进程实现直接执行裁剪。
 	Ack(context.Context, int64) error
 	// Renew 续期。远端成功不等待处理回执，同进程实现直接执行。
 	Renew(context.Context) error
@@ -44,12 +44,11 @@ type grpcMailboxStream struct {
 	// 按完整接入身份分派；同一 Session 重连时，旧连接仍可能等待关闭回执。
 	mu       sync.Mutex
 	sessions map[SessionHeader]*grpcMailboxSession
+	ackQueue list.List // 每个待发接入在 FIFO 中最多占一项。
+	ackReady chan struct{}
 
 	once sync.Once
 	done chan struct{}
-
-	// 仅由 readLoop 更新，不与会话目录共用锁。
-	receiveSamples uint64
 }
 
 type mailboxStreamOpening struct {
@@ -59,11 +58,6 @@ type mailboxStreamOpening struct {
 	err    error
 }
 
-type mailboxResponse struct {
-	response *msgqpb.MailboxStreamResponse
-	queuedAt time.Time
-}
-
 type grpcMailboxSession struct {
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
@@ -71,11 +65,18 @@ type grpcMailboxSession struct {
 	header   SessionHeader
 	onRevoke func()
 
-	// 接入与关闭确认独立于下行队列；错误结束后仍可重试精确控制。
+	// 接入与关闭由控制流确认；数据流由单一消费者直接读取。
 	opened     chan error
 	closed     chan error
 	terminated chan error
-	items      chan mailboxResponse
+	data       grpc.ServerStreamingClient[msgqpb.DownlinkResponse]
+	// 仅保留本次已解码传输包的剩余消息，无后台预读或独立接收队列。
+	pending []*msgqpb.FetchResponse
+
+	// 以下 Ack 状态由原控制流的 mu 保护，不迁移到重开的流。
+	latestAck  int64
+	ackEntry   *list.Element
+	ackStopped bool
 
 	controlMu     sync.Mutex
 	controlStream *grpcMailboxStream
@@ -84,7 +85,6 @@ type grpcMailboxSession struct {
 	// 回调和本地结束各执行一次，不持有目录锁调用外部逻辑。
 	revokeOnce sync.Once
 	once       sync.Once
-	done       chan struct{}
 
 	mu  sync.Mutex
 	err error
@@ -99,7 +99,7 @@ func newGRPCMailboxStream(streamCtx context.Context, cancel context.CancelFunc, 
 	stream := &grpcMailboxStream{
 		ctx: streamCtx, cancel: cancel, client: clientStream,
 		requests: make(chan *msgqpb.MailboxStreamRequest, 256), done: make(chan struct{}),
-		sessions: make(map[SessionHeader]*grpcMailboxSession),
+		sessions: make(map[SessionHeader]*grpcMailboxSession), ackReady: make(chan struct{}, 1),
 	}
 	go stream.writeLoop()
 	go stream.readLoop()
@@ -174,7 +174,7 @@ func (stream *grpcMailboxStream) open(ctx context.Context, request InitRequest, 
 	}
 	header := request.Header
 	sessionCtx, cancel := context.WithCancelCause(ctx)
-	session := &grpcMailboxSession{ctx: sessionCtx, cancel: cancel, stream: stream, header: header, onRevoke: onRevoke, items: make(chan mailboxResponse, 64), done: make(chan struct{}), opened: make(chan error, 1), closed: make(chan error, 1), terminated: make(chan error, 1)}
+	session := &grpcMailboxSession{ctx: sessionCtx, cancel: cancel, stream: stream, header: header, onRevoke: onRevoke, opened: make(chan error, 1), closed: make(chan error, 1), terminated: make(chan error, 1)}
 	stream.mu.Lock()
 	if err := stream.ctx.Err(); err != nil {
 		stream.mu.Unlock()
@@ -188,7 +188,7 @@ func (stream *grpcMailboxStream) open(ctx context.Context, request InitRequest, 
 	}
 	stream.sessions[header] = session
 	stream.mu.Unlock()
-	err := stream.send(ctx, &msgqpb.MailboxStreamRequest{Header: headerToProto(header), Kind: msgqpb.MailboxStreamRequest_KIND_OPEN, Max: 1, Init: initToProto(request)})
+	err := stream.send(ctx, &msgqpb.MailboxStreamRequest{Header: headerToProto(header), Kind: msgqpb.MailboxStreamRequest_KIND_OPEN, Init: initToProto(request)})
 	if err == nil {
 		select {
 		case err = <-session.opened:
@@ -223,17 +223,63 @@ func (stream *grpcMailboxStream) send(ctx context.Context, request *msgqpb.Mailb
 	}
 }
 
+// writeLoop 每轮最多发送一个累计 Ack 和一个普通控制；均无待发项时休眠。
 func (stream *grpcMailboxStream) writeLoop() {
-	for {
+	for stream.ctx.Err() == nil {
+		var control *msgqpb.MailboxStreamRequest
 		select {
-		case <-stream.ctx.Done():
-			return
-		case item := <-stream.requests:
-			if err := stream.client.Send(item); err != nil {
+		case control = <-stream.requests:
+		default:
+			select {
+			case <-stream.ctx.Done():
+				return
+			case control = <-stream.requests:
+			case <-stream.ackReady:
+			}
+		}
+		if ack := stream.takeAck(control); ack != nil {
+			if err := stream.client.Send(ack); err != nil {
 				stream.fail(mailboxClientError(err))
 				return
 			}
 		}
+		if control != nil {
+			if err := stream.client.Send(control); err != nil {
+				stream.fail(mailboxClientError(err))
+				return
+			}
+		}
+	}
+}
+
+// 正常 CLOSE 先写本 CID 的最后水位；其余情况按 FIFO，锁外发送期间可再次登记。
+func (stream *grpcMailboxStream) takeAck(control *msgqpb.MailboxStreamRequest) *msgqpb.MailboxStreamRequest {
+	stream.mu.Lock()
+	entry := stream.ackQueue.Front()
+	if entry == nil {
+		stream.mu.Unlock()
+		return nil
+	}
+	if control.GetKind() == msgqpb.MailboxStreamRequest_KIND_CLOSE {
+		session := stream.sessions[headerFromProto(control.Header)]
+		if session != nil && session.stream == stream && session.ackEntry != nil {
+			entry = session.ackEntry
+		}
+	}
+	session := stream.ackQueue.Remove(entry).(*grpcMailboxSession)
+	session.ackEntry = nil
+	if stream.ackQueue.Len() != 0 {
+		stream.wakeAckWriter()
+	}
+	header, ack := session.header, session.latestAck
+	stream.mu.Unlock()
+	return &msgqpb.MailboxStreamRequest{Header: headerToProto(header), Kind: msgqpb.MailboxStreamRequest_KIND_ACK, Ack: ack}
+}
+
+func (stream *grpcMailboxStream) wakeAckWriter() {
+	select {
+	case stream.ackReady <- struct{}{}:
+	default:
 	}
 }
 
@@ -275,6 +321,7 @@ func (stream *grpcMailboxStream) readLoop() {
 			}
 			continue
 		case msgqpb.MailboxStreamResponse_KIND_REVOKE:
+			session.discardAcks()
 			go func() {
 				session.closeIngress()
 				session.finish(ErrSessionChanged)
@@ -284,28 +331,10 @@ func (stream *grpcMailboxStream) readLoop() {
 			}()
 			continue
 		}
-		if responseErr != nil {
-			session.finish(responseErr)
-			continue
+		if responseErr == nil {
+			responseErr = ErrInvalidMailboxResponse
 		}
-		if response.GetMessage() == nil || response.GetMessage().GetSeq() <= 0 {
-			session.finish(ErrInvalidMailboxResponse)
-			continue
-		}
-		item := mailboxResponse{response: response}
-		stream.receiveSamples++
-		if stream.receiveSamples&63 == 0 {
-			item.queuedAt = time.Now()
-		}
-		select {
-		case session.items <- item:
-		case <-session.done:
-		case <-stream.done:
-			return
-		default:
-			// 单个慢会话退出后按 Ack 恢复，不阻塞其他会话，也不跳过缺失下行。
-			session.finish(ErrMailboxBackpressure)
-		}
+		session.finish(responseErr)
 	}
 }
 
@@ -315,6 +344,9 @@ func (stream *grpcMailboxStream) fail(err error) {
 		stream.cancel()
 		close(stream.done)
 		sessions := stream.sessions
+		for entry := stream.ackQueue.Front(); entry != nil; entry = stream.ackQueue.Front() {
+			stream.ackQueue.Remove(entry).(*grpcMailboxSession).ackEntry = nil
+		}
 		stream.sessions = make(map[SessionHeader]*grpcMailboxSession)
 		stream.mu.Unlock()
 		for _, session := range sessions {
@@ -322,9 +354,6 @@ func (stream *grpcMailboxStream) fail(err error) {
 		}
 	})
 }
-
-// ErrMailboxBackpressure 表示单个会话未及时消费本地有界下行队列。
-var ErrMailboxBackpressure = errors.New("msgq: mailbox stream session is too slow")
 
 func (session *grpcMailboxSession) Context() context.Context { return session.ctx }
 
@@ -337,57 +366,86 @@ func (session *grpcMailboxSession) receiveError() error {
 	return session.err
 }
 
+// Recv 只在当前传输包耗尽后读下一包；慢 Socket 自然停止本 Session 的读取。
 func (session *grpcMailboxSession) Recv() (FetchResult, error) {
-	if err := session.receiveError(); err != nil {
-		return FetchResult{}, err
+	if message, ready, err := session.TryRecv(); ready || err != nil {
+		return message, err
 	}
-	select {
-	case item := <-session.items:
-		if err := session.receiveError(); err != nil {
-			return FetchResult{}, err
+	batch, err := session.data.Recv()
+	if err == nil {
+		if len(batch.GetMessages()) == 0 || len(batch.GetMessages()) > downlinkBatchMessages {
+			err = ErrInvalidMailboxResponse
 		}
-		if !item.queuedAt.IsZero() {
-			txmetrics.RecordMailboxReceiveQueue(time.Since(item.queuedAt))
+		for _, message := range batch.GetMessages() {
+			if message == nil || message.GetSeq() <= 0 {
+				err = ErrInvalidMailboxResponse
+				break
+			}
 		}
-		message := item.response.GetMessage()
-		return FetchResult{Seq: message.GetSeq(), Payload: message.GetPayload()}, nil
-	case <-session.ctx.Done():
-		return FetchResult{}, context.Cause(session.ctx)
-	case <-session.done:
+	}
+	if err != nil {
+		session.finish(mailboxClientError(err))
 		return FetchResult{}, session.receiveError()
 	}
+	session.pending = batch.Messages
+	message, _, err := session.TryRecv()
+	return message, err
 }
 
+// TryRecv 只消费当前已解码包，不调用 gRPC Recv；与 Recv 同属单一消费方。
 func (session *grpcMailboxSession) TryRecv() (FetchResult, bool, error) {
 	if err := session.receiveError(); err != nil {
+		session.pending = nil
 		return FetchResult{}, false, err
 	}
-	select {
-	case item := <-session.items:
-		if err := session.receiveError(); err != nil {
-			return FetchResult{}, false, err
-		}
-		if !item.queuedAt.IsZero() {
-			txmetrics.RecordMailboxReceiveQueue(time.Since(item.queuedAt))
-		}
-		message := item.response.GetMessage()
-		return FetchResult{Seq: message.GetSeq(), Payload: message.GetPayload()}, true, nil
-	default:
+	if len(session.pending) == 0 {
 		return FetchResult{}, false, nil
 	}
+	message := session.pending[0]
+	session.pending[0] = nil
+	session.pending = session.pending[1:]
+	if len(session.pending) == 0 {
+		session.pending = nil
+	}
+	return FetchResult{Seq: message.GetSeq(), Payload: message.GetPayload()}, true, nil
 }
 
 func (session *grpcMailboxSession) Ack(ctx context.Context, ack int64) error {
-	session.mu.Lock()
-	err := session.err
-	session.mu.Unlock()
-	if err != nil {
+	stream := session.stream
+	stream.mu.Lock()
+	defer stream.mu.Unlock()
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return session.stream.send(ctx, &msgqpb.MailboxStreamRequest{
-		Header: headerToProto(session.header), Kind: msgqpb.MailboxStreamRequest_KIND_ACK,
-		Ack: ack,
-	})
+	if session.ctx.Err() != nil {
+		return context.Cause(session.ctx)
+	}
+	if err := stream.ctx.Err(); err != nil {
+		return err
+	}
+	if session.ackStopped {
+		return ErrSessionChanged
+	}
+	session.latestAck = max(session.latestAck, ack)
+	if session.ackEntry == nil {
+		session.ackEntry = stream.ackQueue.PushBack(session)
+		if stream.ackQueue.Len() == 1 {
+			stream.wakeAckWriter()
+		}
+	}
+	return nil
+}
+
+// 撤销和逻辑退出后，旧句柄不能再产生 Ack。已被写协程取走的项仍携带旧 Header。
+func (session *grpcMailboxSession) discardAcks() {
+	stream := session.stream
+	stream.mu.Lock()
+	defer stream.mu.Unlock()
+	session.ackStopped = true
+	if session.ackEntry != nil {
+		stream.ackQueue.Remove(session.ackEntry)
+		session.ackEntry = nil
+	}
 }
 
 func (session *grpcMailboxSession) Renew(ctx context.Context) error {
@@ -432,6 +490,7 @@ func (session *grpcMailboxSession) Close() error {
 func (session *grpcMailboxSession) Terminate(ctx context.Context) error {
 	session.controlMu.Lock()
 	defer session.controlMu.Unlock()
+	session.discardAcks()
 	if err := session.control(ctx, msgqpb.MailboxStreamRequest_KIND_TERMINATE, session.terminated); err != nil {
 		return err
 	}
@@ -456,6 +515,10 @@ func (session *grpcMailboxSession) control(ctx context.Context, kind msgqpb.Mail
 	default:
 	}
 	stream.mu.Lock()
+	if err := stream.ctx.Err(); err != nil {
+		stream.mu.Unlock()
+		return err
+	}
 	if current := stream.sessions[session.header]; current != nil && current != session {
 		stream.mu.Unlock()
 		return ErrSessionChanged
@@ -497,7 +560,6 @@ func (session *grpcMailboxSession) finish(err error) {
 		session.err = err
 		session.mu.Unlock()
 		session.cancel(err)
-		close(session.done)
 	})
 }
 

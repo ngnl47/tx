@@ -26,6 +26,7 @@ func WithSlotMapping(mapping SlotMapping) TypeOption { return actorhost.WithSlot
 
 // WithIdlePassivation 设置类型的空闲卸载策略，零值显式禁用并覆盖运行时及 Behavior 配置。
 // 未指定时沿用运行时及 Behavior 策略；业务仍可通过 Context 自定义定时或显式卸载。
+// idle 清理期间按身份投递可进入原有界邮箱，旧清理结束后由新激活处理；显式卸载仍拒绝新消息。
 func WithIdlePassivation(timeout time.Duration) TypeOption {
 	return actorhost.WithIdlePassivation(timeout)
 }

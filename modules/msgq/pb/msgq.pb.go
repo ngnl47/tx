@@ -79,13 +79,13 @@ func (x MailboxStreamRequest_Kind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use MailboxStreamRequest_Kind.Descriptor instead.
 func (MailboxStreamRequest_Kind) EnumDescriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{13, 0}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{14, 0}
 }
 
 type MailboxStreamResponse_Kind int32
 
 const (
-	MailboxStreamResponse_KIND_DATA       MailboxStreamResponse_Kind = 0
+	MailboxStreamResponse_KIND_ERROR      MailboxStreamResponse_Kind = 0
 	MailboxStreamResponse_KIND_OPENED     MailboxStreamResponse_Kind = 1
 	MailboxStreamResponse_KIND_CLOSED     MailboxStreamResponse_Kind = 2
 	MailboxStreamResponse_KIND_REVOKE     MailboxStreamResponse_Kind = 3
@@ -95,14 +95,14 @@ const (
 // Enum value maps for MailboxStreamResponse_Kind.
 var (
 	MailboxStreamResponse_Kind_name = map[int32]string{
-		0: "KIND_DATA",
+		0: "KIND_ERROR",
 		1: "KIND_OPENED",
 		2: "KIND_CLOSED",
 		3: "KIND_REVOKE",
 		4: "KIND_TERMINATED",
 	}
 	MailboxStreamResponse_Kind_value = map[string]int32{
-		"KIND_DATA":       0,
+		"KIND_ERROR":      0,
 		"KIND_OPENED":     1,
 		"KIND_CLOSED":     2,
 		"KIND_REVOKE":     3,
@@ -134,7 +134,7 @@ func (x MailboxStreamResponse_Kind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use MailboxStreamResponse_Kind.Descriptor instead.
 func (MailboxStreamResponse_Kind) EnumDescriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{14, 0}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{15, 0}
 }
 
 type PublishRequest_Kind int32
@@ -183,7 +183,7 @@ func (x PublishRequest_Kind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PublishRequest_Kind.Descriptor instead.
 func (PublishRequest_Kind) EnumDescriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{15, 0}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{16, 0}
 }
 
 // SessionHeader 标识一条具体的客户端连接。
@@ -628,6 +628,51 @@ func (x *FetchResponse) GetPayload() []byte {
 	return nil
 }
 
+// DownlinkResponse 仅合并邮箱中已经存在的消息，不等待凑批。
+type DownlinkResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Messages      []*FetchResponse       `protobuf:"bytes,1,rep,name=messages,proto3" json:"messages,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DownlinkResponse) Reset() {
+	*x = DownlinkResponse{}
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DownlinkResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DownlinkResponse) ProtoMessage() {}
+
+func (x *DownlinkResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DownlinkResponse.ProtoReflect.Descriptor instead.
+func (*DownlinkResponse) Descriptor() ([]byte, []int) {
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *DownlinkResponse) GetMessages() []*FetchResponse {
+	if x != nil {
+		return x.Messages
+	}
+	return nil
+}
+
 type TopicRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Header        *SessionHeader         `protobuf:"bytes,1,opt,name=header,proto3" json:"header,omitempty"`
@@ -638,7 +683,7 @@ type TopicRequest struct {
 
 func (x *TopicRequest) Reset() {
 	*x = TopicRequest{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[8]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -650,7 +695,7 @@ func (x *TopicRequest) String() string {
 func (*TopicRequest) ProtoMessage() {}
 
 func (x *TopicRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[8]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -663,7 +708,7 @@ func (x *TopicRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopicRequest.ProtoReflect.Descriptor instead.
 func (*TopicRequest) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{8}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *TopicRequest) GetHeader() *SessionHeader {
@@ -689,7 +734,7 @@ type TopicsResponse struct {
 
 func (x *TopicsResponse) Reset() {
 	*x = TopicsResponse{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[9]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -701,7 +746,7 @@ func (x *TopicsResponse) String() string {
 func (*TopicsResponse) ProtoMessage() {}
 
 func (x *TopicsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[9]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -714,7 +759,7 @@ func (x *TopicsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopicsResponse.ProtoReflect.Descriptor instead.
 func (*TopicsResponse) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{9}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *TopicsResponse) GetTopics() []string {
@@ -734,7 +779,7 @@ type BroadcastTopicRequest struct {
 
 func (x *BroadcastTopicRequest) Reset() {
 	*x = BroadcastTopicRequest{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[10]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -746,7 +791,7 @@ func (x *BroadcastTopicRequest) String() string {
 func (*BroadcastTopicRequest) ProtoMessage() {}
 
 func (x *BroadcastTopicRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[10]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -759,7 +804,7 @@ func (x *BroadcastTopicRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BroadcastTopicRequest.ProtoReflect.Descriptor instead.
 func (*BroadcastTopicRequest) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{10}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *BroadcastTopicRequest) GetTopic() string {
@@ -788,7 +833,7 @@ type BroadcastResponse struct {
 
 func (x *BroadcastResponse) Reset() {
 	*x = BroadcastResponse{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[11]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -800,7 +845,7 @@ func (x *BroadcastResponse) String() string {
 func (*BroadcastResponse) ProtoMessage() {}
 
 func (x *BroadcastResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[11]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -813,7 +858,7 @@ func (x *BroadcastResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BroadcastResponse.ProtoReflect.Descriptor instead.
 func (*BroadcastResponse) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{11}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *BroadcastResponse) GetAttempted() int32 {
@@ -853,7 +898,7 @@ type TerminateSessionRequest struct {
 
 func (x *TerminateSessionRequest) Reset() {
 	*x = TerminateSessionRequest{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[12]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -865,7 +910,7 @@ func (x *TerminateSessionRequest) String() string {
 func (*TerminateSessionRequest) ProtoMessage() {}
 
 func (x *TerminateSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[12]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -878,7 +923,7 @@ func (x *TerminateSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminateSessionRequest.ProtoReflect.Descriptor instead.
 func (*TerminateSessionRequest) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{12}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *TerminateSessionRequest) GetHeader() *SessionHeader {
@@ -893,7 +938,6 @@ type MailboxStreamRequest struct {
 	Header        *SessionHeader            `protobuf:"bytes,1,opt,name=header,proto3" json:"header,omitempty"`
 	Kind          MailboxStreamRequest_Kind `protobuf:"varint,2,opt,name=kind,proto3,enum=tx.msgq.v1.MailboxStreamRequest_Kind" json:"kind,omitempty"`
 	Ack           int64                     `protobuf:"varint,3,opt,name=ack,proto3" json:"ack,omitempty"`
-	Max           int32                     `protobuf:"varint,4,opt,name=max,proto3" json:"max,omitempty"`
 	Init          *InitRequest              `protobuf:"bytes,6,opt,name=init,proto3" json:"init,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -901,7 +945,7 @@ type MailboxStreamRequest struct {
 
 func (x *MailboxStreamRequest) Reset() {
 	*x = MailboxStreamRequest{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[13]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -913,7 +957,7 @@ func (x *MailboxStreamRequest) String() string {
 func (*MailboxStreamRequest) ProtoMessage() {}
 
 func (x *MailboxStreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[13]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -926,7 +970,7 @@ func (x *MailboxStreamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MailboxStreamRequest.ProtoReflect.Descriptor instead.
 func (*MailboxStreamRequest) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{13}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *MailboxStreamRequest) GetHeader() *SessionHeader {
@@ -950,13 +994,6 @@ func (x *MailboxStreamRequest) GetAck() int64 {
 	return 0
 }
 
-func (x *MailboxStreamRequest) GetMax() int32 {
-	if x != nil {
-		return x.Max
-	}
-	return 0
-}
-
 func (x *MailboxStreamRequest) GetInit() *InitRequest {
 	if x != nil {
 		return x.Init
@@ -967,7 +1004,6 @@ func (x *MailboxStreamRequest) GetInit() *InitRequest {
 type MailboxStreamResponse struct {
 	state         protoimpl.MessageState     `protogen:"open.v1"`
 	Header        *SessionHeader             `protobuf:"bytes,1,opt,name=header,proto3" json:"header,omitempty"`
-	Message       *FetchResponse             `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
 	ErrorMessage  string                     `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	Kind          MailboxStreamResponse_Kind `protobuf:"varint,4,opt,name=kind,proto3,enum=tx.msgq.v1.MailboxStreamResponse_Kind" json:"kind,omitempty"`
 	ErrorCode     int32                      `protobuf:"varint,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
@@ -977,7 +1013,7 @@ type MailboxStreamResponse struct {
 
 func (x *MailboxStreamResponse) Reset() {
 	*x = MailboxStreamResponse{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[14]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -989,7 +1025,7 @@ func (x *MailboxStreamResponse) String() string {
 func (*MailboxStreamResponse) ProtoMessage() {}
 
 func (x *MailboxStreamResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[14]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1002,19 +1038,12 @@ func (x *MailboxStreamResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MailboxStreamResponse.ProtoReflect.Descriptor instead.
 func (*MailboxStreamResponse) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{14}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *MailboxStreamResponse) GetHeader() *SessionHeader {
 	if x != nil {
 		return x.Header
-	}
-	return nil
-}
-
-func (x *MailboxStreamResponse) GetMessage() *FetchResponse {
-	if x != nil {
-		return x.Message
 	}
 	return nil
 }
@@ -1030,7 +1059,7 @@ func (x *MailboxStreamResponse) GetKind() MailboxStreamResponse_Kind {
 	if x != nil {
 		return x.Kind
 	}
-	return MailboxStreamResponse_KIND_DATA
+	return MailboxStreamResponse_KIND_ERROR
 }
 
 func (x *MailboxStreamResponse) GetErrorCode() int32 {
@@ -1054,7 +1083,7 @@ type PublishRequest struct {
 
 func (x *PublishRequest) Reset() {
 	*x = PublishRequest{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[15]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1066,7 +1095,7 @@ func (x *PublishRequest) String() string {
 func (*PublishRequest) ProtoMessage() {}
 
 func (x *PublishRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[15]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1079,7 +1108,7 @@ func (x *PublishRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishRequest.ProtoReflect.Descriptor instead.
 func (*PublishRequest) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{15}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *PublishRequest) GetKind() PublishRequest_Kind {
@@ -1124,20 +1153,64 @@ func (x *PublishRequest) GetPayload() []byte {
 	return nil
 }
 
-// PublishRoleRejection 回带明确未入邮箱的旧归属载荷，不确认成功发布。
+// PublishFrame 按入队顺序携带一次写出的普通下行。
+type PublishFrame struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*PublishRequest      `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PublishFrame) Reset() {
+	*x = PublishFrame{}
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublishFrame) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublishFrame) ProtoMessage() {}
+
+func (x *PublishFrame) ProtoReflect() protoreflect.Message {
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublishFrame.ProtoReflect.Descriptor instead.
+func (*PublishFrame) Descriptor() ([]byte, []int) {
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *PublishFrame) GetItems() []*PublishRequest {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+// PublishRoleRejection 仅通知发送端按代际失效旧归属，不回传或重发业务载荷。
 type PublishRoleRejection struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RoleId        int64                  `protobuf:"varint,1,opt,name=role_id,json=roleId,proto3" json:"role_id,omitempty"`
 	InstanceId    string                 `protobuf:"bytes,2,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	Generation    string                 `protobuf:"bytes,3,opt,name=generation,proto3" json:"generation,omitempty"`
-	Payload       []byte                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PublishRoleRejection) Reset() {
 	*x = PublishRoleRejection{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[16]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1149,7 +1222,7 @@ func (x *PublishRoleRejection) String() string {
 func (*PublishRoleRejection) ProtoMessage() {}
 
 func (x *PublishRoleRejection) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[16]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1162,7 +1235,7 @@ func (x *PublishRoleRejection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishRoleRejection.ProtoReflect.Descriptor instead.
 func (*PublishRoleRejection) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{16}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *PublishRoleRejection) GetRoleId() int64 {
@@ -1186,13 +1259,6 @@ func (x *PublishRoleRejection) GetGeneration() string {
 	return ""
 }
 
-func (x *PublishRoleRejection) GetPayload() []byte {
-	if x != nil {
-		return x.Payload
-	}
-	return nil
-}
-
 type LogicalSessionRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RoleId        int64                  `protobuf:"varint,1,opt,name=role_id,json=roleId,proto3" json:"role_id,omitempty"`
@@ -1203,7 +1269,7 @@ type LogicalSessionRequest struct {
 
 func (x *LogicalSessionRequest) Reset() {
 	*x = LogicalSessionRequest{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[17]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1215,7 +1281,7 @@ func (x *LogicalSessionRequest) String() string {
 func (*LogicalSessionRequest) ProtoMessage() {}
 
 func (x *LogicalSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[17]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1228,7 +1294,7 @@ func (x *LogicalSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogicalSessionRequest.ProtoReflect.Descriptor instead.
 func (*LogicalSessionRequest) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{17}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *LogicalSessionRequest) GetRoleId() int64 {
@@ -1254,7 +1320,7 @@ type InspectSessionRequest struct {
 
 func (x *InspectSessionRequest) Reset() {
 	*x = InspectSessionRequest{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[18]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1266,7 +1332,7 @@ func (x *InspectSessionRequest) String() string {
 func (*InspectSessionRequest) ProtoMessage() {}
 
 func (x *InspectSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[18]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1279,7 +1345,7 @@ func (x *InspectSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectSessionRequest.ProtoReflect.Descriptor instead.
 func (*InspectSessionRequest) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{18}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *InspectSessionRequest) GetRoleId() int64 {
@@ -1303,7 +1369,7 @@ type AdmissionRecord struct {
 
 func (x *AdmissionRecord) Reset() {
 	*x = AdmissionRecord{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[19]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1315,7 +1381,7 @@ func (x *AdmissionRecord) String() string {
 func (*AdmissionRecord) ProtoMessage() {}
 
 func (x *AdmissionRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[19]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1328,7 +1394,7 @@ func (x *AdmissionRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdmissionRecord.ProtoReflect.Descriptor instead.
 func (*AdmissionRecord) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{19}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *AdmissionRecord) GetSessionId() int64 {
@@ -1381,7 +1447,7 @@ type Empty struct {
 
 func (x *Empty) Reset() {
 	*x = Empty{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[20]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1393,7 +1459,7 @@ func (x *Empty) String() string {
 func (*Empty) ProtoMessage() {}
 
 func (x *Empty) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[20]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1406,7 +1472,7 @@ func (x *Empty) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Empty.ProtoReflect.Descriptor instead.
 func (*Empty) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{20}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{22}
 }
 
 var File_modules_msgq_proto_msgq_proto protoreflect.FileDescriptor
@@ -1446,7 +1512,9 @@ const file_modules_msgq_proto_msgq_proto_rawDesc = "" +
 	"\apayload\x18\x04 \x01(\fR\apayload\";\n" +
 	"\rFetchResponse\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x03R\x03seq\x12\x18\n" +
-	"\apayload\x18\x02 \x01(\fR\apayload\"Y\n" +
+	"\apayload\x18\x02 \x01(\fR\apayload\"I\n" +
+	"\x10DownlinkResponse\x125\n" +
+	"\bmessages\x18\x01 \x03(\v2\x19.tx.msgq.v1.FetchResponseR\bmessages\"Y\n" +
 	"\fTopicRequest\x121\n" +
 	"\x06header\x18\x01 \x01(\v2\x19.tx.msgq.v1.SessionHeaderR\x06header\x12\x16\n" +
 	"\x06topics\x18\x02 \x03(\tR\x06topics\"(\n" +
@@ -1463,13 +1531,12 @@ const file_modules_msgq_proto_msgq_proto_rawDesc = "" +
 	"overflowed\x18\x04 \x01(\x05R\n" +
 	"overflowed\"L\n" +
 	"\x17TerminateSessionRequest\x121\n" +
-	"\x06header\x18\x01 \x01(\v2\x19.tx.msgq.v1.SessionHeaderR\x06header\"\xec\x02\n" +
+	"\x06header\x18\x01 \x01(\v2\x19.tx.msgq.v1.SessionHeaderR\x06header\"\x86\x03\n" +
 	"\x14MailboxStreamRequest\x121\n" +
 	"\x06header\x18\x01 \x01(\v2\x19.tx.msgq.v1.SessionHeaderR\x06header\x129\n" +
 	"\x04kind\x18\x02 \x01(\x0e2%.tx.msgq.v1.MailboxStreamRequest.KindR\x04kind\x12\x10\n" +
-	"\x03ack\x18\x03 \x01(\x03R\x03ack\x12\x10\n" +
-	"\x03max\x18\x04 \x01(\x05R\x03max\x12+\n" +
-	"\x04init\x18\x06 \x01(\v2\x17.tx.msgq.v1.InitRequestR\x04init\"\x80\x01\n" +
+	"\x03ack\x18\x03 \x01(\x03R\x03ack\x12+\n" +
+	"\x04init\x18\x06 \x01(\v2\x17.tx.msgq.v1.InitRequestR\x04init\"\x93\x01\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tKIND_OPEN\x10\x01\x12\x0e\n" +
@@ -1479,20 +1546,20 @@ const file_modules_msgq_proto_msgq_proto_rawDesc = "" +
 	"\n" +
 	"KIND_RENEW\x10\x04\x12\x11\n" +
 	"\rKIND_DETACHED\x10\x05\x12\x12\n" +
-	"\x0eKIND_TERMINATE\x10\x06J\x04\b\x05\x10\x06R\freceived_seq\"\xde\x02\n" +
+	"\x0eKIND_TERMINATE\x10\x06\"\x04\b\a\x10\a*\vKIND_CREDITJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06J\x04\b\a\x10\bR\x03maxR\freceived_seqR\x06credit\"\xb9\x02\n" +
 	"\x15MailboxStreamResponse\x121\n" +
-	"\x06header\x18\x01 \x01(\v2\x19.tx.msgq.v1.SessionHeaderR\x06header\x123\n" +
-	"\amessage\x18\x02 \x01(\v2\x19.tx.msgq.v1.FetchResponseR\amessage\x12#\n" +
+	"\x06header\x18\x01 \x01(\v2\x19.tx.msgq.v1.SessionHeaderR\x06header\x12#\n" +
 	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x12:\n" +
 	"\x04kind\x18\x04 \x01(\x0e2&.tx.msgq.v1.MailboxStreamResponse.KindR\x04kind\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\x05 \x01(\x05R\terrorCode\"]\n" +
-	"\x04Kind\x12\r\n" +
-	"\tKIND_DATA\x10\x00\x12\x0f\n" +
+	"error_code\x18\x05 \x01(\x05R\terrorCode\"^\n" +
+	"\x04Kind\x12\x0e\n" +
+	"\n" +
+	"KIND_ERROR\x10\x00\x12\x0f\n" +
 	"\vKIND_OPENED\x10\x01\x12\x0f\n" +
 	"\vKIND_CLOSED\x10\x02\x12\x0f\n" +
 	"\vKIND_REVOKE\x10\x03\x12\x13\n" +
-	"\x0fKIND_TERMINATED\x10\x04\"\x97\x02\n" +
+	"\x0fKIND_TERMINATED\x10\x04J\x04\b\x02\x10\x03R\amessage\"\x97\x02\n" +
 	"\x0ePublishRequest\x123\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1f.tx.msgq.v1.PublishRequest.KindR\x04kind\x12\x1d\n" +
 	"\n" +
@@ -1507,15 +1574,16 @@ const file_modules_msgq_proto_msgq_proto_rawDesc = "" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fKIND_SESSION\x10\x01\x12\r\n" +
-	"\tKIND_ROLE\x10\x02\"\x8a\x01\n" +
+	"\tKIND_ROLE\x10\x02\"@\n" +
+	"\fPublishFrame\x120\n" +
+	"\x05items\x18\x01 \x03(\v2\x1a.tx.msgq.v1.PublishRequestR\x05items\"v\n" +
 	"\x14PublishRoleRejection\x12\x17\n" +
 	"\arole_id\x18\x01 \x01(\x03R\x06roleId\x12\x1f\n" +
 	"\vinstance_id\x18\x02 \x01(\tR\n" +
 	"instanceId\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x03 \x01(\tR\n" +
-	"generation\x12\x18\n" +
-	"\apayload\x18\x04 \x01(\fR\apayload\"O\n" +
+	"generationJ\x04\b\x04\x10\x05\"O\n" +
 	"\x15LogicalSessionRequest\x12\x17\n" +
 	"\arole_id\x18\x01 \x01(\x03R\x06roleId\x12\x1d\n" +
 	"\n" +
@@ -1530,7 +1598,7 @@ const file_modules_msgq_proto_msgq_proto_rawDesc = "" +
 	"\x06header\x18\x04 \x01(\v2\x19.tx.msgq.v1.SessionHeaderR\x06header\x12\x1a\n" +
 	"\battached\x18\x05 \x01(\bR\battached\x121\n" +
 	"\x15expires_at_unix_milli\x18\x06 \x01(\x03R\x12expiresAtUnixMilli\"\a\n" +
-	"\x05Empty2\x85\a\n" +
+	"\x05Empty2\xcf\a\n" +
 	"\x0eMailboxService\x12P\n" +
 	"\x0eInspectSession\x12!.tx.msgq.v1.InspectSessionRequest\x1a\x1b.tx.msgq.v1.AdmissionRecord\x12O\n" +
 	"\x17TerminateLogicalSession\x12!.tx.msgq.v1.LogicalSessionRequest\x1a\x11.tx.msgq.v1.Empty\x129\n" +
@@ -1538,8 +1606,9 @@ const file_modules_msgq_proto_msgq_proto_rawDesc = "" +
 	"\n" +
 	"PubSession\x12\x1d.tx.msgq.v1.PubSessionRequest\x1a\x1e.tx.msgq.v1.PubSessionResponse\x12D\n" +
 	"\aPubRole\x12\x1a.tx.msgq.v1.PubRoleRequest\x1a\x1d.tx.msgq.v1.BroadcastResponse\x12X\n" +
-	"\rMailboxStream\x12 .tx.msgq.v1.MailboxStreamRequest\x1a!.tx.msgq.v1.MailboxStreamResponse(\x010\x01\x12Q\n" +
-	"\rPublishStream\x12\x1a.tx.msgq.v1.PublishRequest\x1a .tx.msgq.v1.PublishRoleRejection(\x010\x01\x129\n" +
+	"\rMailboxStream\x12 .tx.msgq.v1.MailboxStreamRequest\x1a!.tx.msgq.v1.MailboxStreamResponse(\x010\x01\x12E\n" +
+	"\bDownlink\x12\x19.tx.msgq.v1.SessionHeader\x1a\x1c.tx.msgq.v1.DownlinkResponse0\x01\x12T\n" +
+	"\x12PublishBatchStream\x12\x18.tx.msgq.v1.PublishFrame\x1a .tx.msgq.v1.PublishRoleRejection(\x010\x01\x129\n" +
 	"\n" +
 	"JoinTopics\x12\x18.tx.msgq.v1.TopicRequest\x1a\x11.tx.msgq.v1.Empty\x12:\n" +
 	"\vLeaveTopics\x12\x18.tx.msgq.v1.TopicRequest\x1a\x11.tx.msgq.v1.Empty\x12>\n" +
@@ -1560,7 +1629,7 @@ func file_modules_msgq_proto_msgq_proto_rawDescGZIP() []byte {
 }
 
 var file_modules_msgq_proto_msgq_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_modules_msgq_proto_msgq_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_modules_msgq_proto_msgq_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_modules_msgq_proto_msgq_proto_goTypes = []any{
 	(MailboxStreamRequest_Kind)(0),  // 0: tx.msgq.v1.MailboxStreamRequest.Kind
 	(MailboxStreamResponse_Kind)(0), // 1: tx.msgq.v1.MailboxStreamResponse.Kind
@@ -1573,62 +1642,67 @@ var file_modules_msgq_proto_msgq_proto_goTypes = []any{
 	(*PubSessionResponse)(nil),      // 8: tx.msgq.v1.PubSessionResponse
 	(*PubRoleRequest)(nil),          // 9: tx.msgq.v1.PubRoleRequest
 	(*FetchResponse)(nil),           // 10: tx.msgq.v1.FetchResponse
-	(*TopicRequest)(nil),            // 11: tx.msgq.v1.TopicRequest
-	(*TopicsResponse)(nil),          // 12: tx.msgq.v1.TopicsResponse
-	(*BroadcastTopicRequest)(nil),   // 13: tx.msgq.v1.BroadcastTopicRequest
-	(*BroadcastResponse)(nil),       // 14: tx.msgq.v1.BroadcastResponse
-	(*TerminateSessionRequest)(nil), // 15: tx.msgq.v1.TerminateSessionRequest
-	(*MailboxStreamRequest)(nil),    // 16: tx.msgq.v1.MailboxStreamRequest
-	(*MailboxStreamResponse)(nil),   // 17: tx.msgq.v1.MailboxStreamResponse
-	(*PublishRequest)(nil),          // 18: tx.msgq.v1.PublishRequest
-	(*PublishRoleRejection)(nil),    // 19: tx.msgq.v1.PublishRoleRejection
-	(*LogicalSessionRequest)(nil),   // 20: tx.msgq.v1.LogicalSessionRequest
-	(*InspectSessionRequest)(nil),   // 21: tx.msgq.v1.InspectSessionRequest
-	(*AdmissionRecord)(nil),         // 22: tx.msgq.v1.AdmissionRecord
-	(*Empty)(nil),                   // 23: tx.msgq.v1.Empty
+	(*DownlinkResponse)(nil),        // 11: tx.msgq.v1.DownlinkResponse
+	(*TopicRequest)(nil),            // 12: tx.msgq.v1.TopicRequest
+	(*TopicsResponse)(nil),          // 13: tx.msgq.v1.TopicsResponse
+	(*BroadcastTopicRequest)(nil),   // 14: tx.msgq.v1.BroadcastTopicRequest
+	(*BroadcastResponse)(nil),       // 15: tx.msgq.v1.BroadcastResponse
+	(*TerminateSessionRequest)(nil), // 16: tx.msgq.v1.TerminateSessionRequest
+	(*MailboxStreamRequest)(nil),    // 17: tx.msgq.v1.MailboxStreamRequest
+	(*MailboxStreamResponse)(nil),   // 18: tx.msgq.v1.MailboxStreamResponse
+	(*PublishRequest)(nil),          // 19: tx.msgq.v1.PublishRequest
+	(*PublishFrame)(nil),            // 20: tx.msgq.v1.PublishFrame
+	(*PublishRoleRejection)(nil),    // 21: tx.msgq.v1.PublishRoleRejection
+	(*LogicalSessionRequest)(nil),   // 22: tx.msgq.v1.LogicalSessionRequest
+	(*InspectSessionRequest)(nil),   // 23: tx.msgq.v1.InspectSessionRequest
+	(*AdmissionRecord)(nil),         // 24: tx.msgq.v1.AdmissionRecord
+	(*Empty)(nil),                   // 25: tx.msgq.v1.Empty
 }
 var file_modules_msgq_proto_msgq_proto_depIdxs = []int32{
 	3,  // 0: tx.msgq.v1.InitRequest.header:type_name -> tx.msgq.v1.SessionHeader
 	5,  // 1: tx.msgq.v1.InitRequest.admission:type_name -> tx.msgq.v1.SessionAdmission
-	3,  // 2: tx.msgq.v1.TopicRequest.header:type_name -> tx.msgq.v1.SessionHeader
-	3,  // 3: tx.msgq.v1.TerminateSessionRequest.header:type_name -> tx.msgq.v1.SessionHeader
-	3,  // 4: tx.msgq.v1.MailboxStreamRequest.header:type_name -> tx.msgq.v1.SessionHeader
-	0,  // 5: tx.msgq.v1.MailboxStreamRequest.kind:type_name -> tx.msgq.v1.MailboxStreamRequest.Kind
-	4,  // 6: tx.msgq.v1.MailboxStreamRequest.init:type_name -> tx.msgq.v1.InitRequest
-	3,  // 7: tx.msgq.v1.MailboxStreamResponse.header:type_name -> tx.msgq.v1.SessionHeader
-	10, // 8: tx.msgq.v1.MailboxStreamResponse.message:type_name -> tx.msgq.v1.FetchResponse
+	10, // 2: tx.msgq.v1.DownlinkResponse.messages:type_name -> tx.msgq.v1.FetchResponse
+	3,  // 3: tx.msgq.v1.TopicRequest.header:type_name -> tx.msgq.v1.SessionHeader
+	3,  // 4: tx.msgq.v1.TerminateSessionRequest.header:type_name -> tx.msgq.v1.SessionHeader
+	3,  // 5: tx.msgq.v1.MailboxStreamRequest.header:type_name -> tx.msgq.v1.SessionHeader
+	0,  // 6: tx.msgq.v1.MailboxStreamRequest.kind:type_name -> tx.msgq.v1.MailboxStreamRequest.Kind
+	4,  // 7: tx.msgq.v1.MailboxStreamRequest.init:type_name -> tx.msgq.v1.InitRequest
+	3,  // 8: tx.msgq.v1.MailboxStreamResponse.header:type_name -> tx.msgq.v1.SessionHeader
 	1,  // 9: tx.msgq.v1.MailboxStreamResponse.kind:type_name -> tx.msgq.v1.MailboxStreamResponse.Kind
 	2,  // 10: tx.msgq.v1.PublishRequest.kind:type_name -> tx.msgq.v1.PublishRequest.Kind
-	3,  // 11: tx.msgq.v1.AdmissionRecord.header:type_name -> tx.msgq.v1.SessionHeader
-	21, // 12: tx.msgq.v1.MailboxService.InspectSession:input_type -> tx.msgq.v1.InspectSessionRequest
-	20, // 13: tx.msgq.v1.MailboxService.TerminateLogicalSession:input_type -> tx.msgq.v1.LogicalSessionRequest
-	4,  // 14: tx.msgq.v1.MailboxService.Init:input_type -> tx.msgq.v1.InitRequest
-	7,  // 15: tx.msgq.v1.MailboxService.PubSession:input_type -> tx.msgq.v1.PubSessionRequest
-	9,  // 16: tx.msgq.v1.MailboxService.PubRole:input_type -> tx.msgq.v1.PubRoleRequest
-	16, // 17: tx.msgq.v1.MailboxService.MailboxStream:input_type -> tx.msgq.v1.MailboxStreamRequest
-	18, // 18: tx.msgq.v1.MailboxService.PublishStream:input_type -> tx.msgq.v1.PublishRequest
-	11, // 19: tx.msgq.v1.MailboxService.JoinTopics:input_type -> tx.msgq.v1.TopicRequest
-	11, // 20: tx.msgq.v1.MailboxService.LeaveTopics:input_type -> tx.msgq.v1.TopicRequest
-	11, // 21: tx.msgq.v1.MailboxService.Topics:input_type -> tx.msgq.v1.TopicRequest
-	13, // 22: tx.msgq.v1.MailboxService.BroadcastTopic:input_type -> tx.msgq.v1.BroadcastTopicRequest
-	15, // 23: tx.msgq.v1.MailboxService.TerminateSession:input_type -> tx.msgq.v1.TerminateSessionRequest
-	22, // 24: tx.msgq.v1.MailboxService.InspectSession:output_type -> tx.msgq.v1.AdmissionRecord
-	23, // 25: tx.msgq.v1.MailboxService.TerminateLogicalSession:output_type -> tx.msgq.v1.Empty
-	6,  // 26: tx.msgq.v1.MailboxService.Init:output_type -> tx.msgq.v1.InitResponse
-	8,  // 27: tx.msgq.v1.MailboxService.PubSession:output_type -> tx.msgq.v1.PubSessionResponse
-	14, // 28: tx.msgq.v1.MailboxService.PubRole:output_type -> tx.msgq.v1.BroadcastResponse
-	17, // 29: tx.msgq.v1.MailboxService.MailboxStream:output_type -> tx.msgq.v1.MailboxStreamResponse
-	19, // 30: tx.msgq.v1.MailboxService.PublishStream:output_type -> tx.msgq.v1.PublishRoleRejection
-	23, // 31: tx.msgq.v1.MailboxService.JoinTopics:output_type -> tx.msgq.v1.Empty
-	23, // 32: tx.msgq.v1.MailboxService.LeaveTopics:output_type -> tx.msgq.v1.Empty
-	12, // 33: tx.msgq.v1.MailboxService.Topics:output_type -> tx.msgq.v1.TopicsResponse
-	14, // 34: tx.msgq.v1.MailboxService.BroadcastTopic:output_type -> tx.msgq.v1.BroadcastResponse
-	23, // 35: tx.msgq.v1.MailboxService.TerminateSession:output_type -> tx.msgq.v1.Empty
-	24, // [24:36] is the sub-list for method output_type
-	12, // [12:24] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	19, // 11: tx.msgq.v1.PublishFrame.items:type_name -> tx.msgq.v1.PublishRequest
+	3,  // 12: tx.msgq.v1.AdmissionRecord.header:type_name -> tx.msgq.v1.SessionHeader
+	23, // 13: tx.msgq.v1.MailboxService.InspectSession:input_type -> tx.msgq.v1.InspectSessionRequest
+	22, // 14: tx.msgq.v1.MailboxService.TerminateLogicalSession:input_type -> tx.msgq.v1.LogicalSessionRequest
+	4,  // 15: tx.msgq.v1.MailboxService.Init:input_type -> tx.msgq.v1.InitRequest
+	7,  // 16: tx.msgq.v1.MailboxService.PubSession:input_type -> tx.msgq.v1.PubSessionRequest
+	9,  // 17: tx.msgq.v1.MailboxService.PubRole:input_type -> tx.msgq.v1.PubRoleRequest
+	17, // 18: tx.msgq.v1.MailboxService.MailboxStream:input_type -> tx.msgq.v1.MailboxStreamRequest
+	3,  // 19: tx.msgq.v1.MailboxService.Downlink:input_type -> tx.msgq.v1.SessionHeader
+	20, // 20: tx.msgq.v1.MailboxService.PublishBatchStream:input_type -> tx.msgq.v1.PublishFrame
+	12, // 21: tx.msgq.v1.MailboxService.JoinTopics:input_type -> tx.msgq.v1.TopicRequest
+	12, // 22: tx.msgq.v1.MailboxService.LeaveTopics:input_type -> tx.msgq.v1.TopicRequest
+	12, // 23: tx.msgq.v1.MailboxService.Topics:input_type -> tx.msgq.v1.TopicRequest
+	14, // 24: tx.msgq.v1.MailboxService.BroadcastTopic:input_type -> tx.msgq.v1.BroadcastTopicRequest
+	16, // 25: tx.msgq.v1.MailboxService.TerminateSession:input_type -> tx.msgq.v1.TerminateSessionRequest
+	24, // 26: tx.msgq.v1.MailboxService.InspectSession:output_type -> tx.msgq.v1.AdmissionRecord
+	25, // 27: tx.msgq.v1.MailboxService.TerminateLogicalSession:output_type -> tx.msgq.v1.Empty
+	6,  // 28: tx.msgq.v1.MailboxService.Init:output_type -> tx.msgq.v1.InitResponse
+	8,  // 29: tx.msgq.v1.MailboxService.PubSession:output_type -> tx.msgq.v1.PubSessionResponse
+	15, // 30: tx.msgq.v1.MailboxService.PubRole:output_type -> tx.msgq.v1.BroadcastResponse
+	18, // 31: tx.msgq.v1.MailboxService.MailboxStream:output_type -> tx.msgq.v1.MailboxStreamResponse
+	11, // 32: tx.msgq.v1.MailboxService.Downlink:output_type -> tx.msgq.v1.DownlinkResponse
+	21, // 33: tx.msgq.v1.MailboxService.PublishBatchStream:output_type -> tx.msgq.v1.PublishRoleRejection
+	25, // 34: tx.msgq.v1.MailboxService.JoinTopics:output_type -> tx.msgq.v1.Empty
+	25, // 35: tx.msgq.v1.MailboxService.LeaveTopics:output_type -> tx.msgq.v1.Empty
+	13, // 36: tx.msgq.v1.MailboxService.Topics:output_type -> tx.msgq.v1.TopicsResponse
+	15, // 37: tx.msgq.v1.MailboxService.BroadcastTopic:output_type -> tx.msgq.v1.BroadcastResponse
+	25, // 38: tx.msgq.v1.MailboxService.TerminateSession:output_type -> tx.msgq.v1.Empty
+	26, // [26:39] is the sub-list for method output_type
+	13, // [13:26] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_modules_msgq_proto_msgq_proto_init() }
@@ -1642,7 +1716,7 @@ func file_modules_msgq_proto_msgq_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_modules_msgq_proto_msgq_proto_rawDesc), len(file_modules_msgq_proto_msgq_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   21,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -29,7 +29,7 @@ var (
 		Name: "tx_agent_uplink_total", Help: "Agent 上行投递尝试数。",
 	}, []string{"outcome"})
 	agentUplinkSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name: "tx_agent_uplink_dispatch_seconds", Help: "Agent 解析上行目标并写入目标入队流的耗时。", Buckets: buckets,
+		Name: "tx_agent_uplink_dispatch_seconds", Help: "Agent 解析上行目标并完成本地投递准入的耗时。", Buckets: buckets,
 	})
 	agentDownSent = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "tx_agent_downlink_sent_total", Help: "Agent 成功写入客户端连接的下行帧数。",
@@ -55,20 +55,23 @@ var (
 	rpcSubmitSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name: "tx_rpc_stream_submit_seconds", Help: "目标服务流式消息入邮箱耗时。", Buckets: buckets,
 	})
+	actorTellMailboxFull = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "tx_actor_tell_mailbox_full_total", Help: "目标 Actor 邮箱已满而拒绝的普通直连 Tell 条数。",
+	})
+	rpcTellQueueFull = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "tx_rpc_tell_queue_full_total", Help: "普通直连 Tell 因本地发送额度不足而拒绝的条数。",
+	})
+	publishQueueFull = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "tx_msgq_publish_queue_full_total", Help: "普通下行因本地发布队列已满而拒绝的条数。",
+	})
 	rpcStreamSendLockSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name: "tx_rpc_stream_send_lock_seconds", Help: "单向流消息等待发送锁耗时，每 64 条抽样一条。", Buckets: buckets,
+		Name: "tx_rpc_stream_send_lock_seconds", Help: "单向流消息发送前的容量与队列等待耗时，每 64 条抽样一条。", Buckets: buckets,
 	})
 	rpcStreamSendSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name: "tx_rpc_stream_send_seconds", Help: "单向流消息调用 gRPC Send 的耗时，每 64 条抽样一条。", Buckets: buckets,
 	})
-	mailboxSendQueueSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name: "tx_msgq_mailbox_send_queue_seconds", Help: "MsgQ 下行消息在共享流发送队列中的等待耗时，每 64 条抽样一条。", Buckets: buckets,
-	})
 	mailboxSendSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name: "tx_msgq_mailbox_send_seconds", Help: "MsgQ 下行消息调用 gRPC Send 的耗时，每 64 条抽样一条。", Buckets: buckets,
-	})
-	mailboxReceiveQueueSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name: "tx_agent_mailbox_receive_queue_seconds", Help: "Agent 收到下行消息后在 Session 队列中的等待耗时，每 64 条抽样一条。", Buckets: buckets,
 	})
 	actorMailboxWaitSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name: "tx_actor_mailbox_wait_seconds", Help: "Actor 消息入邮箱后到开始执行的等待耗时，每 64 条抽样一条。", Buckets: buckets,
@@ -106,8 +109,8 @@ func init() {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		agentUplink, agentUplinkSeconds, agentDownSent, agentDownErrors, agentDownSeconds,
 		msgqPublished, msgqPublishErrors, msgqPublishSeconds, rpcSubmit, rpcSubmitSeconds,
-		rpcStreamSendLockSeconds, rpcStreamSendSeconds,
-		mailboxSendQueueSeconds, mailboxSendSeconds, mailboxReceiveQueueSeconds,
+		actorTellMailboxFull, rpcTellQueueFull, publishQueueFull, rpcStreamSendLockSeconds, rpcStreamSendSeconds,
+		mailboxSendSeconds,
 		actorMailboxWaitSeconds, publishStreamQueueSeconds, publishStreamSendSeconds, publishStreamErrors,
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tx_msgq_sessions", Help: "本进程 MsgQ 会话数。"}, func() float64 {
 			if source := mailboxSnapshot.Load(); source != nil {
@@ -197,21 +200,24 @@ func RecordRPCSubmit(err error, duration time.Duration) {
 	rpcSubmitSeconds.Observe(duration.Seconds())
 }
 
-// RecordRPCStreamSend 记录单向流消息的抽样锁等待和写入耗时。
+// RecordActorTellMailboxFull 记录目标 Actor 邮箱拒绝的普通直连 Tell。
+func RecordActorTellMailboxFull() { actorTellMailboxFull.Inc() }
+
+// RecordTellQueueFull 记录一次普通直连 Tell 的容量拒绝。
+func RecordTellQueueFull() { rpcTellQueueFull.Inc() }
+
+// RecordPublishQueueFull 记录一次普通下行的本地发布队列拒绝。
+func RecordPublishQueueFull() { publishQueueFull.Inc() }
+
+// RecordRPCStreamSend 记录单向流消息的抽样发送前等待和实际写入耗时。
 func RecordRPCStreamSend(lockWait, send time.Duration) {
 	rpcStreamSendLockSeconds.Observe(lockWait.Seconds())
 	rpcStreamSendSeconds.Observe(send.Seconds())
 }
 
-// RecordMailboxSend 记录 MsgQ 下行共享流的抽样排队和发送耗时。
-func RecordMailboxSend(queue, send time.Duration) {
-	mailboxSendQueueSeconds.Observe(queue.Seconds())
+// RecordMailboxSend 记录 MsgQ 独立下行流的抽样发送耗时，包含传输背压等待。
+func RecordMailboxSend(send time.Duration) {
 	mailboxSendSeconds.Observe(send.Seconds())
-}
-
-// RecordMailboxReceiveQueue 记录 Agent 下行消息在 Session 队列中的抽样等待耗时。
-func RecordMailboxReceiveQueue(wait time.Duration) {
-	mailboxReceiveQueueSeconds.Observe(wait.Seconds())
 }
 
 // RecordActorMailboxWait 记录 Actor 邮箱的抽样等待耗时。

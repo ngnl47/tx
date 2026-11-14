@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/internal/instanceconn"
-	txmetrics "github.com/ngnl47/tx/metrics"
+	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/modules/discovery"
 	rpcpb "github.com/ngnl47/tx/modules/rpc/pb"
 	"google.golang.org/grpc"
@@ -21,6 +21,7 @@ import (
 var (
 	ErrDialerNil               = errors.New("rpc: dialer is nil")
 	ErrTransportCredentialsNil = errors.New("rpc: transport credentials are nil")
+	ErrTellQueueFull           = errors.New("rpc: tell queue full")
 	ErrSenderClosed            = errors.New("rpc: sender is closed")
 	ErrDeliveryRejected        = errors.New("rpc: delivery rejected")
 	ErrStreamCallUnsupported   = errors.New("rpc: stream call is unsupported by connection")
@@ -41,8 +42,8 @@ type StreamCallConnection interface {
 	CallStream(context.Context, Delivery) (Result, error)
 }
 
-// StreamTellConnection 将消息写入长流，不等待远端接纳回执或业务结果。
-// 内置 gRPC 实现的发送等待与取消边界见 Sender.TellStream。
+// StreamTellConnection 将普通消息交给本地有界队列，不等待写流或远端回执。
+// 内置 gRPC 实现的接纳、取消与容量边界见 Sender.TellStream。
 type StreamTellConnection interface {
 	TellStream(context.Context, Delivery) error
 }
@@ -54,22 +55,33 @@ type Dialer interface {
 
 // GRPCDialer 使用显式配置的凭据建立 gRPC 连接。
 type GRPCDialer struct {
+	connections int
 	credentials credentials.TransportCredentials
 	options     []grpc.DialOption
 }
 
 // NewGRPCDialer 创建 gRPC dialer。调用方必须显式选择 TLS 或不安全凭据。
 func NewGRPCDialer(transportCredentials credentials.TransportCredentials, options ...grpc.DialOption) (*GRPCDialer, error) {
+	return NewGRPCDialerWithConnections(0, transportCredentials, options...)
+}
+
+// NewGRPCDialerWithConnections 配置每目标物理连接数，零值使用默认 5。
+func NewGRPCDialerWithConnections(count int, transportCredentials credentials.TransportCredentials, options ...grpc.DialOption) (*GRPCDialer, error) {
 	if transportCredentials == nil {
 		return nil, ErrTransportCredentialsNil
 	}
+	count, err := instanceconn.Count(count)
+	if err != nil {
+		return nil, err
+	}
 	return &GRPCDialer{
+		connections: count,
 		credentials: transportCredentials,
 		options:     append([]grpc.DialOption(nil), options...),
 	}, nil
 }
 
-func (d *GRPCDialer) Dial(_ context.Context, instance discovery.Instance) (Connection, error) {
+func (d *GRPCDialer) dial(instance discovery.Instance) (*grpcConnection, error) {
 	if d == nil || d.credentials == nil {
 		return nil, ErrTransportCredentialsNil
 	}
@@ -87,13 +99,21 @@ func (d *GRPCDialer) Dial(_ context.Context, instance discovery.Instance) (Conne
 }
 
 type grpcConnection struct {
-	connection *grpc.ClientConn
-	client     rpcpb.DeliveryServiceClient
+	maxItems, maxBytes int
+	connection         *grpc.ClientConn
+	client             rpcpb.DeliveryServiceClient
 
 	streamMu sync.Mutex
 	stream   *callStream
 	opening  *streamOpening
 	closed   bool
+
+	// 写循环可能先从 stream 摘除；连接关闭仍等待所有旧流的实际 Send 退出。
+	writers sync.WaitGroup
+
+	// 重复关闭共享同一轮本地排水和连接关闭结果。
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // 开流在连接锁外进行；并发调用者只等待同一次开流，各自可以取消等待。
@@ -138,18 +158,27 @@ func (c *grpcConnection) Call(ctx context.Context, delivery Delivery) (Result, e
 }
 
 func (c *grpcConnection) Close() error {
-	c.streamMu.Lock()
-	c.closed = true
-	stream := c.stream
-	c.stream = nil
-	if c.opening != nil {
-		c.opening.cancel()
-	}
-	c.streamMu.Unlock()
-	if stream != nil {
-		stream.fail(ErrSenderClosed)
-	}
-	return c.connection.Close()
+	c.closeOnce.Do(func() {
+		c.streamMu.Lock()
+		c.closed = true
+		stream := c.stream
+		c.stream = nil
+		if opening := c.opening; opening != nil {
+			opening.cancel()
+			opening.err = ErrSenderClosed
+			close(opening.done)
+			c.opening = nil
+		}
+		c.streamMu.Unlock()
+		if stream != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			c.closeErr = stream.drain(ctx)
+			cancel()
+		}
+		c.closeErr = errors.Join(c.closeErr, c.connection.Close())
+		c.writers.Wait()
+	})
+	return c.closeErr
 }
 
 type streamCallReply struct {
@@ -158,22 +187,26 @@ type streamCallReply struct {
 }
 
 type callStream struct {
-	client      rpcpb.DeliveryService_CallStreamClient
-	ctx         context.Context
-	cancel      context.CancelFunc
-	cancelQueue chan uint64
-	onClose     func(*callStream)
+	maxItems, maxBytes int
+	client             rpcpb.DeliveryService_CallStreamClient
+	ctx                context.Context
+	cancel             context.CancelFunc
+	cancelQueue        chan uint64
+	onClose            func(*callStream)
 
-	// sendGate 串行化底层 Send；mu 保护发送状态和响应关联表。
-	sendGate chan struct{}
-
-	mu          sync.Mutex
-	sending     context.Context
-	sendVersion uint64
-	sendChanged chan struct{}
-	pending     map[uint64]chan streamCallReply
-	nextID      uint64
-	closed      bool
+	// mu 保护发送队列、额度、逐项完成状态和响应关联表；I/O 始终在锁外。
+	mu                            sync.Mutex
+	head, tail                    *streamSend
+	outstanding, outstandingBytes int
+	tells                         int
+	tellErr                       error // 本流已接纳 Tell 的首次本地写出失败。
+	draining                      bool
+	waitHead, waitTail            *streamSend
+	wake                          chan struct{}
+	writerDone                    chan struct{}
+	pending                       map[uint64]chan streamCallReply
+	nextID                        uint64
+	closed                        bool
 
 	sendSamples atomic.Uint64
 }
@@ -191,47 +224,7 @@ func (c *grpcConnection) TellStream(ctx context.Context, delivery Delivery) erro
 	if err != nil {
 		return err
 	}
-	sample := stream.sendSamples.Add(1)&63 == 0
-	var lockStarted time.Time
-	if sample {
-		lockStarted = time.Now()
-	}
-	if err := stream.lockSend(ctx); err != nil {
-		return err
-	}
-	var lockWait time.Duration
-	var sendDuration time.Duration
-	var recorded bool
-	defer func() {
-		<-stream.sendGate
-		if recorded {
-			txmetrics.RecordRPCStreamSend(lockWait, sendDuration)
-		}
-	}()
-	if sample {
-		lockWait = time.Since(lockStarted)
-	}
-	stream.mu.Lock()
-	if stream.closed {
-		stream.mu.Unlock()
-		return status.Error(codes.Unavailable, "rpc stream closed")
-	}
-	stream.nextID++
-	id := stream.nextID
-	stream.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	var sendStarted time.Time
-	if sample {
-		sendStarted = time.Now()
-	}
-	err = stream.send(ctx, &rpcpb.StreamCallRequest{Id: id, Delivery: request, OneWay: true})
-	if sample {
-		sendDuration = time.Since(sendStarted)
-		recorded = true
-	}
-	return err
+	return stream.tryTell(ctx, request)
 }
 
 func (c *grpcConnection) streamRequest(ctx context.Context, delivery Delivery) (Result, error) {
@@ -258,11 +251,7 @@ func (c *grpcConnection) streamRequest(ctx context.Context, delivery Delivery) (
 		delete(stream.pending, id)
 		stream.mu.Unlock()
 	}()
-	if err := stream.lockSend(ctx); err != nil {
-		return Result{}, err
-	}
 	err = stream.send(ctx, &rpcpb.StreamCallRequest{Id: id, Delivery: request})
-	<-stream.sendGate
 	if err != nil {
 		return Result{}, err
 	}
@@ -299,147 +288,73 @@ func (c *grpcConnection) getCallStream(ctx context.Context) (*callStream, error)
 	}
 	// 取消已生效时不等待接收循环回调摘除；旧 onClose 按指针比较，不影响新流。
 	c.stream = nil
-	if opening := c.opening; opening != nil {
-		c.streamMu.Unlock()
-		select {
-		case <-opening.done:
-			return opening.stream, opening.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	opening := c.opening
+	if opening == nil {
+		streamCtx, cancel := context.WithCancel(context.Background())
+		opening = &streamOpening{done: make(chan struct{}), cancel: cancel}
+		c.opening = opening
+		go c.openCallStream(streamCtx, opening)
 	}
-	streamCtx, cancel := context.WithCancel(context.Background())
-	opening := &streamOpening{done: make(chan struct{}), cancel: cancel}
-	c.opening = opening
 	c.streamMu.Unlock()
 
-	stop := context.AfterFunc(ctx, cancel)
-	client, err := c.client.CallStream(streamCtx)
-	if !stop() {
-		err = ctx.Err()
-	}
-	c.streamMu.Lock()
-	c.opening = nil
-	if c.closed {
-		err = ErrSenderClosed
-	}
-	if err != nil {
-		cancel()
-		opening.err = err
-	} else {
-		stream := &callStream{
-			client:      client,
-			ctx:         streamCtx,
-			cancel:      cancel,
-			cancelQueue: make(chan uint64, 1024),
-			sendGate:    make(chan struct{}, 1),
-			sendChanged: make(chan struct{}, 1),
-			pending:     make(map[uint64]chan streamCallReply),
-		}
-		stream.onClose = func(current *callStream) {
-			c.streamMu.Lock()
-			if c.stream == current {
-				c.stream = nil
-			}
-			c.streamMu.Unlock()
-		}
-		c.stream = stream
-		opening.stream = stream
-		go stream.receive()
-		go stream.sendCancels()
-		go stream.watchSend()
-	}
-	close(opening.done)
-	c.streamMu.Unlock()
-	return opening.stream, opening.err
-}
-
-// 等待发送权的取消只退出当前等待，不中断正在发送的其他请求。
-func (stream *callStream) lockSend(ctx context.Context) error {
 	select {
-	case stream.sendGate <- struct{}{}:
-		if err := ctx.Err(); err != nil {
-			<-stream.sendGate
-			return err
-		}
-		if stream.ctx.Err() == nil {
-			return nil
-		}
-		<-stream.sendGate
 	case <-ctx.Done():
-		return ctx.Err()
-	case <-stream.ctx.Done():
+		return nil, ctx.Err()
+	case <-opening.done:
+		return opening.stream, opening.err
 	}
-	return status.Error(codes.Unavailable, "rpc stream closed")
 }
 
-// 调用者持有发送权。gRPC 的 Send 没有逐项 Context；阻塞时只能取消整条流，
-// 并等待 Send 实际返回。取消与完成交错时先使旧流失效，不让取消误伤后续新请求。
-func (stream *callStream) send(ctx context.Context, request *rpcpb.StreamCallRequest) error {
-	if err := ctx.Err(); err != nil {
-		return err
+// openCallStream 由连接发起。Close 可先唤醒等待者，迟到的建流结果不能重新绑定到连接。
+func (c *grpcConnection) openCallStream(streamCtx context.Context, opening *streamOpening) {
+	client, err := c.client.CallStream(streamCtx)
+	c.streamMu.Lock()
+	defer c.streamMu.Unlock()
+	if c.closed {
+		return
 	}
-	stream.mu.Lock()
-	stream.sending = ctx
-	stream.sendVersion++
-	stream.mu.Unlock()
-	select {
-	case stream.sendChanged <- struct{}{}:
-	default:
-	}
-	err := stream.client.Send(request)
-	stream.mu.Lock()
-	stream.sending = nil
-	canceled := ctx.Err() != nil && stream.ctx.Err() != nil
-	stream.mu.Unlock()
-	if canceled {
-		stream.fail(ctx.Err())
-		return ctx.Err()
-	}
+	c.opening = nil
+	defer close(opening.done)
 	if err != nil {
-		stream.fail(err)
+		opening.cancel()
+		opening.err = err
+		return
 	}
-	return err
-}
 
-// 每条共享流复用一个取消监视，避免在高频发送中逐项分配 AfterFunc 或 goroutine。
-// 版本和当前发送者在同一锁内复核，已结束发送的迟到取消不能关闭后续请求的流。
-func (stream *callStream) watchSend() {
-	for {
-		stream.mu.Lock()
-		ctx, version := stream.sending, stream.sendVersion
-		stream.mu.Unlock()
-		var done <-chan struct{}
-		if ctx != nil {
-			done = ctx.Done()
-		}
-		select {
-		case <-stream.ctx.Done():
-			return
-		case <-stream.sendChanged:
-		case <-done:
-			stream.mu.Lock()
-			current := stream.sending != nil && stream.sendVersion == version
-			if current {
-				stream.cancel()
-			}
-			stream.mu.Unlock()
-			if current {
-				return
-			}
-		}
+	maxItems, maxBytes := c.maxItems, c.maxBytes
+	if maxItems == 0 {
+		maxItems, maxBytes = streamQueueItems, streamQueueBytes
 	}
+	stream := &callStream{
+		maxItems: maxItems, maxBytes: maxBytes,
+		client:      client,
+		ctx:         streamCtx,
+		cancel:      opening.cancel,
+		cancelQueue: make(chan uint64, 1024),
+		wake:        make(chan struct{}, 1),
+		writerDone:  make(chan struct{}),
+		pending:     make(map[uint64]chan streamCallReply),
+	}
+	stream.onClose = func(current *callStream) {
+		c.streamMu.Lock()
+		if c.stream == current {
+			c.stream = nil
+		}
+		c.streamMu.Unlock()
+	}
+	c.stream = stream
+	opening.stream = stream
+	go stream.receive()
+	go stream.sendCancels()
+	c.writers.Add(1)
+	go func() { defer c.writers.Done(); stream.writeLoop() }()
 }
 
 func (stream *callStream) sendCancels() {
 	for {
 		select {
 		case id := <-stream.cancelQueue:
-			if err := stream.lockSend(stream.ctx); err != nil {
-				return
-			}
-			err := stream.client.Send(&rpcpb.StreamCallRequest{Id: id, Cancel: true})
-			<-stream.sendGate
+			err := stream.send(stream.ctx, &rpcpb.StreamCallRequest{Id: id, Cancel: true})
 			if err != nil {
 				stream.fail(err)
 				return
@@ -480,9 +395,26 @@ func (stream *callStream) fail(err error) {
 		return
 	}
 	stream.closed = true
+	for stream.waitHead != nil {
+		item := stream.waitHead
+		stream.unlink(item)
+		stream.finish(item, err)
+	}
 	pending := stream.pending
 	stream.pending = nil
+	discarded := 0
+	for stream.head != nil {
+		item := stream.head
+		if item.request.OneWay {
+			discarded++
+		}
+		stream.unlink(item)
+		stream.finish(item, err)
+	}
 	stream.mu.Unlock()
+	if discarded > 0 {
+		txlog.Warn("closed rpc tell stream", "unsent", discarded, "err", err)
+	}
 	stream.cancel()
 	stream.onClose(stream)
 	for _, reply := range pending {
@@ -551,8 +483,8 @@ func (s *Sender) Call(ctx context.Context, delivery Delivery) (Result, error) {
 }
 
 // CallStream 在目标实例的长流上发送单项调用，等待该项业务结果，不自动重投。
-// 内置 gRPC 实现中：等待开流或发送权时取消只结束本次等待；发送已进入阻塞的
-// gRPC Send 时，取消可关闭共享流并等待 Send 返回，同流其他未完成调用可能失败。
+// 内置 gRPC 实现中：等待开流、额度或队列时取消只结束本次等待；请求已进入发送批次的
+// gRPC Send 时，取消可关闭共享流并等待 Send 返回，同批及同流其他未完成调用可能失败。
 // 已发送、仅等待结果时通过请求编号提交取消控制；控制队列满或传输失败仍可使流失效。
 // 取消或超时不证明远端业务已停止或未执行。
 func (s *Sender) CallStream(ctx context.Context, delivery Delivery) (Result, error) {
@@ -577,10 +509,9 @@ func (s *Sender) CallStream(ctx context.Context, delivery Delivery) (Result, err
 	return stream.CallStream(ctx, delivery)
 }
 
-// TellStream 将消息写入目标实例的 CallStream，不等待远端接纳回执或业务结果。
-// 内置 gRPC 实现仍可能等待开流、发送权或流控；等待发送权时取消只结束本次等待，
-// 已进入阻塞 Send 时取消可关闭整条共享流并等待 Send 返回，影响同流其他未完成调用。
-// 发送失败不证明远端未收到，不自动重投。
+// TellStream 向目标实例的有界队列提交普通消息。nil 表示本地接纳，
+// 队满按 FIFO 等待本地额度，最多 5 秒，期限到达返回 ErrTellQueueFull 和期限错误；接纳后输入缓冲区可立即复用，取消不再撤回消息。
+// 写入失败由发送器处理，不自动重投。首次寻址和等待建流受调用方期限约束，取消等待只影响本次请求。
 func (s *Sender) TellStream(ctx context.Context, delivery Delivery) error {
 	if s == nil {
 		return ErrSenderClosed
@@ -603,7 +534,7 @@ func (s *Sender) TellStream(ctx context.Context, delivery Delivery) error {
 	return stream.TellStream(ctx, delivery)
 }
 
-// Close 关闭全部缓存的实例连接。
+// Close 排空当前流已接纳的 Tell，关闭实例连接并返回本地排水和连接关闭错误。
 func (s *Sender) Close() error {
 	if s == nil {
 		return nil

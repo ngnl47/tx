@@ -25,7 +25,8 @@ const (
 	MailboxService_PubSession_FullMethodName              = "/tx.msgq.v1.MailboxService/PubSession"
 	MailboxService_PubRole_FullMethodName                 = "/tx.msgq.v1.MailboxService/PubRole"
 	MailboxService_MailboxStream_FullMethodName           = "/tx.msgq.v1.MailboxService/MailboxStream"
-	MailboxService_PublishStream_FullMethodName           = "/tx.msgq.v1.MailboxService/PublishStream"
+	MailboxService_Downlink_FullMethodName                = "/tx.msgq.v1.MailboxService/Downlink"
+	MailboxService_PublishBatchStream_FullMethodName      = "/tx.msgq.v1.MailboxService/PublishBatchStream"
 	MailboxService_JoinTopics_FullMethodName              = "/tx.msgq.v1.MailboxService/JoinTopics"
 	MailboxService_LeaveTopics_FullMethodName             = "/tx.msgq.v1.MailboxService/LeaveTopics"
 	MailboxService_Topics_FullMethodName                  = "/tx.msgq.v1.MailboxService/Topics"
@@ -45,7 +46,8 @@ type MailboxServiceClient interface {
 	PubSession(ctx context.Context, in *PubSessionRequest, opts ...grpc.CallOption) (*PubSessionResponse, error)
 	PubRole(ctx context.Context, in *PubRoleRequest, opts ...grpc.CallOption) (*BroadcastResponse, error)
 	MailboxStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[MailboxStreamRequest, MailboxStreamResponse], error)
-	PublishStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[PublishRequest, PublishRoleRejection], error)
+	Downlink(ctx context.Context, in *SessionHeader, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DownlinkResponse], error)
+	PublishBatchStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[PublishFrame, PublishRoleRejection], error)
 	JoinTopics(ctx context.Context, in *TopicRequest, opts ...grpc.CallOption) (*Empty, error)
 	LeaveTopics(ctx context.Context, in *TopicRequest, opts ...grpc.CallOption) (*Empty, error)
 	Topics(ctx context.Context, in *TopicRequest, opts ...grpc.CallOption) (*TopicsResponse, error)
@@ -124,18 +126,37 @@ func (c *mailboxServiceClient) MailboxStream(ctx context.Context, opts ...grpc.C
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MailboxService_MailboxStreamClient = grpc.BidiStreamingClient[MailboxStreamRequest, MailboxStreamResponse]
 
-func (c *mailboxServiceClient) PublishStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[PublishRequest, PublishRoleRejection], error) {
+func (c *mailboxServiceClient) Downlink(ctx context.Context, in *SessionHeader, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DownlinkResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &MailboxService_ServiceDesc.Streams[1], MailboxService_PublishStream_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &MailboxService_ServiceDesc.Streams[1], MailboxService_Downlink_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	x := &grpc.GenericClientStream[PublishRequest, PublishRoleRejection]{ClientStream: stream}
+	x := &grpc.GenericClientStream[SessionHeader, DownlinkResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
 	return x, nil
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type MailboxService_PublishStreamClient = grpc.BidiStreamingClient[PublishRequest, PublishRoleRejection]
+type MailboxService_DownlinkClient = grpc.ServerStreamingClient[DownlinkResponse]
+
+func (c *mailboxServiceClient) PublishBatchStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[PublishFrame, PublishRoleRejection], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &MailboxService_ServiceDesc.Streams[2], MailboxService_PublishBatchStream_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[PublishFrame, PublishRoleRejection]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type MailboxService_PublishBatchStreamClient = grpc.BidiStreamingClient[PublishFrame, PublishRoleRejection]
 
 func (c *mailboxServiceClient) JoinTopics(ctx context.Context, in *TopicRequest, opts ...grpc.CallOption) (*Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -199,7 +220,8 @@ type MailboxServiceServer interface {
 	PubSession(context.Context, *PubSessionRequest) (*PubSessionResponse, error)
 	PubRole(context.Context, *PubRoleRequest) (*BroadcastResponse, error)
 	MailboxStream(grpc.BidiStreamingServer[MailboxStreamRequest, MailboxStreamResponse]) error
-	PublishStream(grpc.BidiStreamingServer[PublishRequest, PublishRoleRejection]) error
+	Downlink(*SessionHeader, grpc.ServerStreamingServer[DownlinkResponse]) error
+	PublishBatchStream(grpc.BidiStreamingServer[PublishFrame, PublishRoleRejection]) error
 	JoinTopics(context.Context, *TopicRequest) (*Empty, error)
 	LeaveTopics(context.Context, *TopicRequest) (*Empty, error)
 	Topics(context.Context, *TopicRequest) (*TopicsResponse, error)
@@ -233,8 +255,11 @@ func (UnimplementedMailboxServiceServer) PubRole(context.Context, *PubRoleReques
 func (UnimplementedMailboxServiceServer) MailboxStream(grpc.BidiStreamingServer[MailboxStreamRequest, MailboxStreamResponse]) error {
 	return status.Errorf(codes.Unimplemented, "method MailboxStream not implemented")
 }
-func (UnimplementedMailboxServiceServer) PublishStream(grpc.BidiStreamingServer[PublishRequest, PublishRoleRejection]) error {
-	return status.Errorf(codes.Unimplemented, "method PublishStream not implemented")
+func (UnimplementedMailboxServiceServer) Downlink(*SessionHeader, grpc.ServerStreamingServer[DownlinkResponse]) error {
+	return status.Errorf(codes.Unimplemented, "method Downlink not implemented")
+}
+func (UnimplementedMailboxServiceServer) PublishBatchStream(grpc.BidiStreamingServer[PublishFrame, PublishRoleRejection]) error {
+	return status.Errorf(codes.Unimplemented, "method PublishBatchStream not implemented")
 }
 func (UnimplementedMailboxServiceServer) JoinTopics(context.Context, *TopicRequest) (*Empty, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method JoinTopics not implemented")
@@ -369,12 +394,23 @@ func _MailboxService_MailboxStream_Handler(srv interface{}, stream grpc.ServerSt
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MailboxService_MailboxStreamServer = grpc.BidiStreamingServer[MailboxStreamRequest, MailboxStreamResponse]
 
-func _MailboxService_PublishStream_Handler(srv interface{}, stream grpc.ServerStream) error {
-	return srv.(MailboxServiceServer).PublishStream(&grpc.GenericServerStream[PublishRequest, PublishRoleRejection]{ServerStream: stream})
+func _MailboxService_Downlink_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(SessionHeader)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(MailboxServiceServer).Downlink(m, &grpc.GenericServerStream[SessionHeader, DownlinkResponse]{ServerStream: stream})
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type MailboxService_PublishStreamServer = grpc.BidiStreamingServer[PublishRequest, PublishRoleRejection]
+type MailboxService_DownlinkServer = grpc.ServerStreamingServer[DownlinkResponse]
+
+func _MailboxService_PublishBatchStream_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(MailboxServiceServer).PublishBatchStream(&grpc.GenericServerStream[PublishFrame, PublishRoleRejection]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type MailboxService_PublishBatchStreamServer = grpc.BidiStreamingServer[PublishFrame, PublishRoleRejection]
 
 func _MailboxService_JoinTopics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(TopicRequest)
@@ -522,8 +558,13 @@ var MailboxService_ServiceDesc = grpc.ServiceDesc{
 			ClientStreams: true,
 		},
 		{
-			StreamName:    "PublishStream",
-			Handler:       _MailboxService_PublishStream_Handler,
+			StreamName:    "Downlink",
+			Handler:       _MailboxService_Downlink_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "PublishBatchStream",
+			Handler:       _MailboxService_PublishBatchStream_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
 		},

@@ -1,8 +1,9 @@
 package framework
 
 import (
- "github.com/ngnl47/tx/modules/entitycache"
 	"fmt"
+	"github.com/ngnl47/tx/internal/instanceconn"
+	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/tasks"
 	"io"
 	"maps"
@@ -20,6 +21,8 @@ import (
 // Config 是项目解析本地配置源后得到的框架配置。
 // 私有装配内核不读取 YAML、环境变量或命令行参数。
 type Config struct {
+	// ConnectionsPerTarget 配置每个远端目标的发送连接数，零值使用 5。
+	ConnectionsPerTarget int
 	// TaskQueue 绑定可靠任务资源；未选择该能力时不使用。
 	TaskQueue tasks.Config
 	// AppID 是当前应用的稳定身份，用于隔离同一基础设施上的不同项目。
@@ -56,8 +59,8 @@ type StorageConfig struct {
 
 // RuntimeConfig 描述进程运行期的通用组件参数。
 type RuntimeConfig struct {
- // EntityCache 配置应用共享的实体回收预算；是否接入由生成代码决定。
- EntityCache entitycache.Config
+	// EntityCache 配置应用共享的实体回收预算；是否接入由生成代码决定。
+	EntityCache entitycache.Config
 	// Lifecycle 控制进程入口等待和关闭排空时间。
 	Lifecycle LifecycleConfig
 	// Fusion 控制 Redis 热数据和 MongoDB 冷数据的融合存储行为。
@@ -149,6 +152,9 @@ type RunOptions struct {
 }
 
 func (config Config) Validate() error {
+	if _, err := instanceconn.Count(config.ConnectionsPerTarget); err != nil {
+		return err
+	}
 	if strings.TrimSpace(config.AppID) == "" {
 		return fmt.Errorf("framework: app ID is required")
 	}

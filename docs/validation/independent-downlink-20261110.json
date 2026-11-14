@@ -1,0 +1,194 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-10",
+  "scope": "正式远端下行接线、双流生命周期及真实本地 TCP/WebSocket；无正式包持续负载或云验收",
+  "environment": {
+    "go": "go1.27.0 darwin/amd64",
+    "grpc_go": "v1.82.1",
+    "gomaxprocs": "本轮未显式设置",
+    "mailbox_messages": 1024,
+    "mailbox_bytes": 8388608,
+    "stream_window_bytes": 65536,
+    "connection_window_bytes": 1048576
+  },
+  "source": {
+    "head": "70adf320b252952653747b05219514530a226a40",
+    "working_tree": "保留此前账号接入等未提交变更；指纹记录最终 MsgQ/Agent 清理后的文件，不代表所有工作区差异属于本轮",
+    "sha256": {
+      "go.mod": "a8d6d53bf178a0c62d70b82b15153cc51030748e036ba440fa40e4f860c8ade0",
+      "metrics/metrics.go": "eaffe4ba41f0fa7b08ed836bfe9b4b941ae3f2f8723c512888d3080d10e4238a",
+      "modules/msgq/grpc.go": "de09f8a6b4ce5ef3ce7f7c6d8593a569dd5535551a0b69b836efbfb0019ff32d",
+      "modules/msgq/mailbox_stream.go": "1175a40cc2f6c1f3ec05d9c265dddfe73973ed38b60b944920e6b7ce56edd52e",
+      "modules/msgq/mailbox_stream_server.go": "6a5e2d4cbf22cf2a153ba57ce11329fde8506080ca000bd9af2a32f7d7f709f8",
+      "modules/msgq/mailbox_downlink.go": "c48783bbc4de4f57320224a872af5a05bbd52d999bae03d2135f60ee01832ddd",
+      "modules/msgq/sender.go": "c22a8bfd91087f00ffa8735847b305cd0840dbb3e945ac74624b8e41017f167b",
+      "modules/msgq/client.go": "764494e93325a03cc2d8a452255d2125f36322f18bdfae21e05af9111d2748cb",
+      "modules/msgq/session.go": "6acf206b093b546707387936180d6903bfeb2d4c953292b0a451f05bcc7979d3",
+      "modules/msgq/proto/msgq.proto": "556676d374481c06ae09893d16021b0e211990f31220e294f8d25fced166ed40",
+      "modules/msgq/pb/msgq.pb.go": "b4a4ebbce964da4069de93324ade5ea5d2a916903a613289c65ba631154e3a55",
+      "modules/msgq/pb/msgq_grpc.pb.go": "9f1242765ae6f6f96b3de83a5fc0c103d99d582f9effc5773192ca318ff830be",
+      "modules/msgq/downlink_lifecycle_test.go": "9c3686b4e33bdb295e8facbd2b8bb1bac8e4f74e0698edf74e5b1f8ac278b55e",
+      "modules/msgq/mailbox_downlink_server_test.go": "2e1bd3e2ece4b107fb65fdaae086ebb8cfe3ce83b2aaaa0eb0100e76a48233b3",
+      "modules/msgq/mailbox_stream_test.go": "b21c0c4ef77a6193fc9ab57a9cffcb6151f44764abbafb431a430f99bd20034e",
+      "modules/msgq/mailbox_stream_window_test.go": "63b4e362c445ea4a24c4c1104ba5c208eb246b9a6528b4d78fd345c3ab5244f4",
+      "modules/msgq/stream_grpc_test.go": "8cf3e6d9cbe77dbe59d2dc6990699f03c0314c3088013873e4035f5383ce14e3",
+      "modules/agent/independent_downlink_test.go": "2a517b7ce3cf16a96db6d0755eff4d53dbd24c644620645fe72082c891c43106",
+      "modules/agent/session_connection.go": "b5979faf05e4ff66048854771c3bc1db0be1dc864951f0b89ba057153b68765e"
+    }
+  },
+  "notes": [
+    "所有 exit_code 已由执行工具确认；输出保存在本记录内，/tmp 日志不是唯一证据。",
+    "全包默认入口通过不代表启用了所有外部依赖专项。",
+    "重连接入表归零、物理连接建立一次为硬断言；heap/stack/goroutine 仅为趋势记录。",
+    "慢端 33 次 Recv 是本机观察值，不是协议额度。",
+    "全包测试在最后无用 done channel 删除前完成；删除后已重跑 MsgQ/Agent 全子包 race。",
+    "未做此次正式链路万连 20/50 测量；此前 A/B CPU 波动仍未归因。"
+  ],
+  "reconnect_resources": [
+    {
+      "round": 0,
+      "attachments_opened": 200,
+      "heap_alloc_bytes": 1800968,
+      "stack_inuse_bytes": 983040,
+      "goroutines": 17,
+      "server_attachments": 0,
+      "client_attachments": 0
+    },
+    {
+      "round": 1,
+      "attachments_opened": 400,
+      "heap_alloc_bytes": 1879848,
+      "stack_inuse_bytes": 1048576,
+      "goroutines": 17,
+      "server_attachments": 0,
+      "client_attachments": 0
+    },
+    {
+      "round": 2,
+      "attachments_opened": 600,
+      "heap_alloc_bytes": 1850760,
+      "stack_inuse_bytes": 1114112,
+      "goroutines": 17,
+      "server_attachments": 0,
+      "client_attachments": 0
+    },
+    {
+      "round": 3,
+      "attachments_opened": 800,
+      "heap_alloc_bytes": 1834408,
+      "stack_inuse_bytes": 1114112,
+      "goroutines": 17,
+      "server_attachments": 0,
+      "client_attachments": 0
+    },
+    {
+      "round": 4,
+      "attachments_opened": 1000,
+      "heap_alloc_bytes": 1886080,
+      "stack_inuse_bytes": 1179648,
+      "goroutines": 17,
+      "server_attachments": 0,
+      "client_attachments": 0
+    },
+    {
+      "round": 5,
+      "attachments_opened": 1200,
+      "heap_alloc_bytes": 1918520,
+      "stack_inuse_bytes": 1212416,
+      "goroutines": 17,
+      "server_attachments": 0,
+      "client_attachments": 0
+    }
+  ],
+  "slow_client": {
+    "transports": [
+      "tcp",
+      "websocket"
+    ],
+    "race_repeats": 3,
+    "mailbox_messages": [
+      128,
+      256
+    ],
+    "business_payload_bytes": 16384,
+    "observed_paused_recvs": [
+      33,
+      33,
+      33,
+      33,
+      33,
+      33
+    ],
+    "replay_ack": 64,
+    "replay_sequences": [
+      65,
+      256
+    ],
+    "healthy_and_new_admission_passed": true
+  },
+  "cases": [
+    {
+      "name": "框架定向回归",
+      "cwd": "/Users/a47/workspace/tx",
+      "command": "GOCACHE=/tmp/tx-downlink-ab-gocache go test ./modules/msgq ./modules/agent ./metrics -count=1 -timeout=90s",
+      "exit_code": 0,
+      "source_log": "tx-independent-regression.log",
+      "sha256": "561dbe48c2e8af5567a400a6a725cc14654b9560e780ff0316f86038876525be",
+      "output": "ok  \tgithub.com/ngnl47/tx/modules/msgq\t5.975s\nok  \tgithub.com/ngnl47/tx/modules/agent\t3.129s\nok  \tgithub.com/ngnl47/tx/metrics\t0.023s\n"
+    },
+    {
+      "name": "同连接反复重连",
+      "cwd": "/Users/a47/workspace/tx",
+      "command": "GOCACHE=/tmp/tx-downlink-ab-gocache go test ./modules/msgq -run '^TestDownlinkRepeatedRestoreReleasesAttachments$' -v -count=1 -timeout=45s",
+      "exit_code": 0,
+      "source_log": "tx-independent-reconnect.log",
+      "sha256": "99fd8c9b28997153c411b4227ad5b5cd0a16935b80a56648da31af3d89e1bdda",
+      "output": "=== RUN   TestDownlinkRepeatedRestoreReleasesAttachments\n    downlink_lifecycle_test.go:241: round=0 reconnects=200 heap=1800968 stack=983040 goroutines=17 server/client attachments=0\n    downlink_lifecycle_test.go:241: round=1 reconnects=400 heap=1879848 stack=1048576 goroutines=17 server/client attachments=0\n    downlink_lifecycle_test.go:241: round=2 reconnects=600 heap=1850760 stack=1114112 goroutines=17 server/client attachments=0\n    downlink_lifecycle_test.go:241: round=3 reconnects=800 heap=1834408 stack=1114112 goroutines=17 server/client attachments=0\n    downlink_lifecycle_test.go:241: round=4 reconnects=1000 heap=1886080 stack=1179648 goroutines=17 server/client attachments=0\n    downlink_lifecycle_test.go:241: round=5 reconnects=1200 heap=1918520 stack=1212416 goroutines=17 server/client attachments=0\n--- PASS: TestDownlinkRepeatedRestoreReleasesAttachments (0.58s)\nPASS\nok  \tgithub.com/ngnl47/tx/modules/msgq\t0.599s\n"
+    },
+    {
+      "name": "真实 Agent 三轮 race",
+      "cwd": "/Users/a47/workspace/tx",
+      "command": "GOCACHE=/tmp/tx-downlink-ab-gocache go test -race ./modules/agent -run '^TestAgent(IndependentDownlinkSlowClient|ReadyWaitsForIndependentDataStream)$' -count=3 -v -timeout=90s",
+      "exit_code": 0,
+      "source_log": "tx-independent-agent-race.log",
+      "sha256": "7a594643ee3f3f652ccff11ff3734eabbf6b3d5d80cf8789625ed699fb69bd31",
+      "output": "=== RUN   TestAgentIndependentDownlinkSlowClient\n=== RUN   TestAgentIndependentDownlinkSlowClient/tcp\n2026/11/10 00:47:46 INFO agent connection opened transport=tcp remote=127.0.0.1:50964 connectionID=1\n2026/11/10 00:47:46 INFO agent session established roleID=1 sessionID=1 connectionID=1 restore=false downAck=0\n2026/11/10 00:47:46 INFO agent connection opened transport=tcp remote=127.0.0.1:50966 connectionID=2\n2026/11/10 00:47:46 INFO agent session established roleID=2 sessionID=2 connectionID=2 restore=false downAck=0\n2026/11/10 00:47:47 INFO agent connection opened transport=tcp remote=127.0.0.1:50967 connectionID=3\n2026/11/10 00:47:47 INFO agent session established roleID=3 sessionID=3 connectionID=3 restore=false downAck=0\n    independent_downlink_test.go:97: 真实 tcp 停读: MsgQ 积压 128→256 条，Agent Recv 稳定为 33，健康下行/新接入继续\n2026/11/10 00:47:48 INFO agent connection closed transport=tcp remote=127.0.0.1:50964 connectionID=1 durationMs=2156 roleID=1 sessionID=1\n2026/11/10 00:47:48 INFO agent connection opened transport=tcp remote=127.0.0.1:50969 connectionID=4\n2026/11/10 00:47:48 INFO agent session established roleID=1 sessionID=1 connectionID=4 restore=true downAck=64\n2026/11/10 00:47:48 INFO agent connection closed transport=tcp remote=127.0.0.1:50969 connectionID=4 durationMs=57 roleID=1 sessionID=1\n2026/11/10 00:47:48 INFO agent connection closed transport=tcp remote=127.0.0.1:50966 connectionID=2 durationMs=2211 roleID=2 sessionID=2\n2026/11/10 00:47:48 INFO agent connection closed transport=tcp remote=127.0.0.1:50967 connectionID=3 durationMs=986 roleID=3 sessionID=3\n=== RUN   TestAgentIndependentDownlinkSlowClient/websocket\n2026/11/10 00:47:48 INFO agent connection opened transport=websocket remote=127.0.0.1:50972 connectionID=1\n2026/11/10 00:47:48 INFO agent session established roleID=1 sessionID=1 connectionID=1 restore=false downAck=0\n2026/11/10 00:47:48 INFO agent connection opened transport=websocket remote=127.0.0.1:50974 connectionID=2\n2026/11/10 00:47:48 INFO agent session established roleID=2 sessionID=2 connectionID=2 restore=false downAck=0\n2026/11/10 00:47:49 INFO agent connection opened transport=websocket remote=127.0.0.1:50975 connectionID=3\n2026/11/10 00:47:49 INFO agent session established roleID=3 sessionID=3 connectionID=3 restore=false downAck=0\n    independent_downlink_test.go:97: 真实 websocket 停读: MsgQ 积压 128→256 条，Agent Recv 稳定为 33，健康下行/新接入继续\n2026/11/10 00:47:50 INFO agent connection closed transport=websocket remote=127.0.0.1:50972 connectionID=1 durationMs=1550 roleID=1 sessionID=1\n2026/11/10 00:47:50 INFO agent connection opened transport=websocket remote=127.0.0.1:50976 connectionID=4\n2026/11/10 00:47:50 INFO agent session established roleID=1 sessionID=1 connectionID=4 restore=true downAck=64\n2026/11/10 00:47:50 INFO agent connection closed transport=websocket remote=127.0.0.1:50976 connectionID=4 durationMs=87 roleID=1 sessionID=1\n2026/11/10 00:47:50 INFO agent connection closed transport=websocket remote=127.0.0.1:50975 connectionID=3 durationMs=313 roleID=3 sessionID=3\n2026/11/10 00:47:50 INFO agent connection closed transport=websocket remote=127.0.0.1:50974 connectionID=2 durationMs=1637 roleID=2 sessionID=2\n--- PASS: TestAgentIndependentDownlinkSlowClient (3.86s)\n    --- PASS: TestAgentIndependentDownlinkSlowClient/tcp (2.22s)\n    --- PASS: TestAgentIndependentDownlinkSlowClient/websocket (1.64s)\n=== RUN   TestAgentReadyWaitsForIndependentDataStream\n=== RUN   TestAgentReadyWaitsForIndependentDataStream/rejected-false\n2026/11/10 00:47:50 INFO agent connection opened transport=websocket remote=127.0.0.1:50979 connectionID=1\n2026/11/10 00:47:50 INFO agent session established roleID=1 sessionID=1 connectionID=1 restore=false downAck=0\n2026/11/10 00:47:50 INFO agent connection closed transport=websocket remote=127.0.0.1:50979 connectionID=1 durationMs=2 roleID=1 sessionID=1\n=== RUN   TestAgentReadyWaitsForIndependentDataStream/rejected-true\n2026/11/10 00:47:50 INFO agent connection opened transport=websocket remote=127.0.0.1:50983 connectionID=1\n2026/11/10 00:47:50 WARN agent connection closed unexpectedly transport=websocket remote=127.0.0.1:50983 connectionID=1 durationMs=2 roleID=1 sessionID=1 err=\"msgq: session instance is unavailable: rpc error: code = Unavailable desc = 测试拒绝数据流\"\n--- PASS: TestAgentReadyWaitsForIndependentDataStream (0.01s)\n    --- PASS: TestAgentReadyWaitsForIndependentDataStream/rejected-false (0.00s)\n    --- PASS: TestAgentReadyWaitsForIndependentDataStream/rejected-true (0.00s)\n=== RUN   TestAgentIndependentDownlinkSlowClient\n=== RUN   TestAgentIndependentDownlinkSlowClient/tcp\n2026/11/10 00:47:50 INFO agent connection opened transport=tcp remote=127.0.0.1:50987 connectionID=1\n2026/11/10 00:47:50 INFO agent session established roleID=1 sessionID=1 connectionID=1 restore=false downAck=0\n2026/11/10 00:47:50 INFO agent connection opened transport=tcp remote=127.0.0.1:50989 connectionID=2\n2026/11/10 00:47:50 INFO agent session established roleID=2 sessionID=2 connectionID=2 restore=false downAck=0\n2026/11/10 00:47:51 INFO agent connection opened transport=tcp remote=127.0.0.1:50990 connectionID=3\n2026/11/10 00:47:51 INFO agent session established roleID=3 sessionID=3 connectionID=3 restore=false downAck=0\n    independent_downlink_test.go:97: 真实 tcp 停读: MsgQ 积压 128→256 条，Agent Recv 稳定为 33，健康下行/新接入继续\n2026/11/10 00:47:52 INFO agent connection closed transport=tcp remote=127.0.0.1:50987 connectionID=1 durationMs=2137 roleID=1 sessionID=1\n2026/11/10 00:47:52 INFO agent connection opened transport=tcp remote=127.0.0.1:50993 connectionID=4\n2026/11/10 00:47:52 INFO agent session established roleID=1 sessionID=1 connectionID=4 restore=true downAck=64\n2026/11/10 00:47:52 INFO agent connection closed transport=tcp remote=127.0.0.1:50993 connectionID=4 durationMs=70 roleID=1 sessionID=1\n2026/11/10 00:47:52 INFO agent connection closed transport=tcp remote=127.0.0.1:50990 connectionID=3 durationMs=987 roleID=3 sessionID=3\n2026/11/10 00:47:52 INFO agent connection closed transport=tcp remote=127.0.0.1:50989 connectionID=2 durationMs=2206 roleID=2 sessionID=2\n=== RUN   TestAgentIndependentDownlinkSlowClient/websocket\n2026/11/10 00:47:52 INFO agent connection opened transport=websocket remote=127.0.0.1:50996 connectionID=1\n2026/11/10 00:47:52 INFO agent session established roleID=1 sessionID=1 connectionID=1 restore=false downAck=0\n2026/11/10 00:47:52 INFO agent connection opened transport=websocket remote=127.0.0.1:50998 connectionID=2\n2026/11/10 00:47:52 INFO agent session established roleID=2 sessionID=2 connectionID=2 restore=false downAck=0\n2026/11/10 00:47:53 INFO agent connection opened transport=websocket remote=127.0.0.1:51000 connectionID=3\n2026/11/10 00:47:53 INFO agent session established roleID=3 sessionID=3 connectionID=3 restore=false downAck=0\n    independent_downlink_test.go:97: 真实 websocket 停读: MsgQ 积压 128→256 条，Agent Recv 稳定为 33，健康下行/新接入继续\n2026/11/10 00:47:54 INFO agent connection closed transport=websocket remote=127.0.0.1:50996 connectionID=1 durationMs=1557 roleID=1 sessionID=1\n2026/11/10 00:47:54 INFO agent connection opened transport=websocket remote=127.0.0.1:51001 connectionID=4\n2026/11/10 00:47:54 INFO agent session established roleID=1 sessionID=1 connectionID=4 restore=true downAck=64\n2026/11/10 00:47:54 INFO agent connection closed transport=websocket remote=127.0.0.1:51001 connectionID=4 durationMs=96 roleID=1 sessionID=1\n2026/11/10 00:47:54 INFO agent connection closed transport=websocket remote=127.0.0.1:50998 connectionID=2 durationMs=1652 roleID=2 sessionID=2\n2026/11/10 00:47:54 INFO agent connection closed transport=websocket remote=127.0.0.1:51000 connectionID=3 durationMs=325 roleID=3 sessionID=3\n--- PASS: TestAgentIndependentDownlinkSlowClient (3.87s)\n    --- PASS: TestAgentIndependentDownlinkSlowClient/tcp (2.21s)\n    --- PASS: TestAgentIndependentDownlinkSlowClient/websocket (1.66s)\n=== RUN   TestAgentReadyWaitsForIndependentDataStream\n=== RUN   TestAgentReadyWaitsForIndependentDataStream/rejected-false\n2026/11/10 00:47:54 INFO agent connection opened transport=websocket remote=127.0.0.1:51004 connectionID=1\n2026/11/10 00:47:54 INFO agent session established roleID=1 sessionID=1 connectionID=1 restore=false downAck=0\n2026/11/10 00:47:54 INFO agent connection closed transport=websocket remote=127.0.0.1:51004 connectionID=1 durationMs=3 roleID=1 sessionID=1\n=== RUN   TestAgentReadyWaitsForIndependentDataStream/rejected-true\n2026/11/10 00:47:54 INFO agent connection opened transport=websocket remote=127.0.0.1:51008 connectionID=1\n2026/11/10 00:47:54 WARN agent connection closed unexpectedly transport=websocket remote=127.0.0.1:51008 connectionID=1 durationMs=2 roleID=1 sessionID=1 err=\"msgq: session instance is unavailable: rpc error: code = Unavailable desc = 测试拒绝数据流\"\n--- PASS: TestAgentReadyWaitsForIndependentDataStream (0.01s)\n    --- PASS: TestAgentReadyWaitsForIndependentDataStream/rejected-false (0.00s)\n    --- PASS: TestAgentReadyWaitsForIndependentDataStream/rejected-true (0.00s)\n=== RUN   TestAgentIndependentDownlinkSlowClient\n=== RUN   TestAgentIndependentDownlinkSlowClient/tcp\n2026/11/10 00:47:54 INFO agent connection opened transport=tcp remote=127.0.0.1:51012 connectionID=1\n2026/11/10 00:47:54 INFO agent session established roleID=1 sessionID=1 connectionID=1 restore=false downAck=0\n2026/11/10 00:47:54 INFO agent connection opened transport=tcp remote=127.0.0.1:51014 connectionID=2\n2026/11/10 00:47:54 INFO agent session established roleID=2 sessionID=2 connectionID=2 restore=false downAck=0\n2026/11/10 00:47:55 INFO agent connection opened transport=tcp remote=127.0.0.1:51015 connectionID=3\n2026/11/10 00:47:55 INFO agent session established roleID=3 sessionID=3 connectionID=3 restore=false downAck=0\n    independent_downlink_test.go:97: 真实 tcp 停读: MsgQ 积压 128→256 条，Agent Recv 稳定为 33，健康下行/新接入继续\n2026/11/10 00:47:56 INFO agent connection closed transport=tcp remote=127.0.0.1:51012 connectionID=1 durationMs=2644 roleID=1 sessionID=1\n2026/11/10 00:47:56 INFO agent connection opened transport=tcp remote=127.0.0.1:51035 connectionID=4\n2026/11/10 00:47:56 INFO agent session established roleID=1 sessionID=1 connectionID=4 restore=true downAck=64\n2026/11/10 00:47:56 INFO agent connection closed transport=tcp remote=127.0.0.1:51035 connectionID=4 durationMs=57 roleID=1 sessionID=1\n2026/11/10 00:47:56 INFO agent connection closed transport=tcp remote=127.0.0.1:51014 connectionID=2 durationMs=2701 roleID=2 sessionID=2\n2026/11/10 00:47:56 INFO agent connection closed transport=tcp remote=127.0.0.1:51015 connectionID=3 durationMs=1481 roleID=3 sessionID=3\n=== RUN   TestAgentIndependentDownlinkSlowClient/websocket\n2026/11/10 00:47:56 INFO agent connection opened transport=websocket remote=127.0.0.1:51038 connectionID=1\n2026/11/10 00:47:56 INFO agent session established roleID=1 sessionID=1 connectionID=1 restore=false downAck=0\n2026/11/10 00:47:56 INFO agent connection opened transport=websocket remote=127.0.0.1:51040 connectionID=2\n2026/11/10 00:47:56 INFO agent session established roleID=2 sessionID=2 connectionID=2 restore=false downAck=0\n2026/11/10 00:47:58 INFO agent connection opened transport=websocket remote=127.0.0.1:51057 connectionID=3\n2026/11/10 00:47:58 INFO agent session established roleID=3 sessionID=3 connectionID=3 restore=false downAck=0\n    independent_downlink_test.go:97: 真实 websocket 停读: MsgQ 积压 128→256 条，Agent Recv 稳定为 33，健康下行/新接入继续\n2026/11/10 00:47:58 INFO agent connection closed transport=websocket remote=127.0.0.1:51038 connectionID=1 durationMs=1556 roleID=1 sessionID=1\n2026/11/10 00:47:58 INFO agent connection opened transport=websocket remote=127.0.0.1:51058 connectionID=4\n2026/11/10 00:47:58 INFO agent session established roleID=1 sessionID=1 connectionID=4 restore=true downAck=64\n2026/11/10 00:47:58 INFO agent connection closed transport=websocket remote=127.0.0.1:51058 connectionID=4 durationMs=88 roleID=1 sessionID=1\n2026/11/10 00:47:58 INFO agent connection closed transport=websocket remote=127.0.0.1:51040 connectionID=2 durationMs=1644 roleID=2 sessionID=2\n2026/11/10 00:47:58 INFO agent connection closed transport=websocket remote=127.0.0.1:51057 connectionID=3 durationMs=317 roleID=3 sessionID=3\n--- PASS: TestAgentIndependentDownlinkSlowClient (4.35s)\n    --- PASS: TestAgentIndependentDownlinkSlowClient/tcp (2.70s)\n    --- PASS: TestAgentIndependentDownlinkSlowClient/websocket (1.65s)\n=== RUN   TestAgentReadyWaitsForIndependentDataStream\n=== RUN   TestAgentReadyWaitsForIndependentDataStream/rejected-false\n2026/11/10 00:47:58 INFO agent connection opened transport=websocket remote=127.0.0.1:51061 connectionID=1\n2026/11/10 00:47:58 INFO agent session established roleID=1 sessionID=1 connectionID=1 restore=false downAck=0\n2026/11/10 00:47:58 INFO agent connection closed transport=websocket remote=127.0.0.1:51061 connectionID=1 durationMs=2 roleID=1 sessionID=1\n=== RUN   TestAgentReadyWaitsForIndependentDataStream/rejected-true\n2026/11/10 00:47:58 INFO agent connection opened transport=websocket remote=127.0.0.1:51065 connectionID=1\n2026/11/10 00:47:58 WARN agent connection closed unexpectedly transport=websocket remote=127.0.0.1:51065 connectionID=1 durationMs=2 roleID=1 sessionID=1 err=\"msgq: session instance is unavailable: rpc error: code = Unavailable desc = 测试拒绝数据流\"\n--- PASS: TestAgentReadyWaitsForIndependentDataStream (0.01s)\n    --- PASS: TestAgentReadyWaitsForIndependentDataStream/rejected-false (0.00s)\n    --- PASS: TestAgentReadyWaitsForIndependentDataStream/rejected-true (0.00s)\nPASS\nok  \tgithub.com/ngnl47/tx/modules/agent\t13.159s\n"
+    },
+    {
+      "name": "tx 全包回归",
+      "cwd": "/Users/a47/workspace/tx",
+      "command": "GOCACHE=/tmp/tx-downlink-ab-gocache go test ./...",
+      "exit_code": 0,
+      "source_log": "tx-independent-full-tx.log",
+      "sha256": "45cc4ba4b5c781c5027ef3943d38dee56448305f088de1ef59f60a1d05879f98",
+      "output": "?   \tgithub.com/ngnl47/tx\t[no test files]\n?   \tgithub.com/ngnl47/tx/anno\t[no test files]\nok  \tgithub.com/ngnl47/tx/ant\t0.113s\nok  \tgithub.com/ngnl47/tx/ant/services/agent\t0.164s\nok  \tgithub.com/ngnl47/tx/ant/services/msgq\t0.098s\n?   \tgithub.com/ngnl47/tx/astscan\t[no test files]\nok  \tgithub.com/ngnl47/tx/bee\t0.114s\nok  \tgithub.com/ngnl47/tx/bee/services/agent\t0.161s\nok  \tgithub.com/ngnl47/tx/bee/services/msgq\t0.134s\n?   \tgithub.com/ngnl47/tx/change\t[no test files]\n?   \tgithub.com/ngnl47/tx/cmd/task-resources\t[no test files]\nok  \tgithub.com/ngnl47/tx/cmd/txctl\t0.269s\nok  \tgithub.com/ngnl47/tx/component\t0.111s\nok  \tgithub.com/ngnl47/tx/etcd\t0.215s\nok  \tgithub.com/ngnl47/tx/internal/actorhost\t0.236s\nok  \tgithub.com/ngnl47/tx/internal/actorplacement\t3.393s\nok  \tgithub.com/ngnl47/tx/internal/actorresult\t0.220s\nok  \tgithub.com/ngnl47/tx/internal/actorrpc\t0.501s\nok  \tgithub.com/ngnl47/tx/internal/framework\t6.140s\nok  \tgithub.com/ngnl47/tx/internal/instanceconn\t0.291s\nok  \tgithub.com/ngnl47/tx/internal/taskqueue\t0.512s\nok  \tgithub.com/ngnl47/tx/lifecycle\t0.249s\n?   \tgithub.com/ngnl47/tx/log\t[no test files]\nok  \tgithub.com/ngnl47/tx/meta\t0.248s\nok  \tgithub.com/ngnl47/tx/metrics\t0.416s\nok  \tgithub.com/ngnl47/tx/modules/actor\t0.393s\n?   \tgithub.com/ngnl47/tx/modules/actor/pb\t[no test files]\nok  \tgithub.com/ngnl47/tx/modules/agent\t4.879s\n?   \tgithub.com/ngnl47/tx/modules/agent/pb\t[no test files]\nok  \tgithub.com/ngnl47/tx/modules/agent/service\t0.924s\nok  \tgithub.com/ngnl47/tx/modules/control\t0.426s\n?   \tgithub.com/ngnl47/tx/modules/control/pb\t[no test files]\nok  \tgithub.com/ngnl47/tx/modules/discovery\t0.459s\nok  \tgithub.com/ngnl47/tx/modules/entitycache\t0.405s\nok  \tgithub.com/ngnl47/tx/modules/msgq\t10.314s\nok  \tgithub.com/ngnl47/tx/modules/msgq/msgqredis\t0.515s\n?   \tgithub.com/ngnl47/tx/modules/msgq/pb\t[no test files]\nok  \tgithub.com/ngnl47/tx/modules/msgq/service\t0.607s\nok  \tgithub.com/ngnl47/tx/modules/rpc\t0.525s\n?   \tgithub.com/ngnl47/tx/modules/rpc/pb\t[no test files]\n?   \tgithub.com/ngnl47/tx/modules/tasks\t[no test files]\nok  \tgithub.com/ngnl47/tx/modules/txn\t0.164s\n?   \tgithub.com/ngnl47/tx/modules/writeback\t[no test files]\nok  \tgithub.com/ngnl47/tx/protocol\t0.064s\n?   \tgithub.com/ngnl47/tx/protocol/bon\t[no test files]\n?   \tgithub.com/ngnl47/tx/runtime\t[no test files]\nok  \tgithub.com/ngnl47/tx/sessionid\t0.252s\nok  \tgithub.com/ngnl47/tx/storage\t0.103s\nok  \tgithub.com/ngnl47/tx/storage/config\t0.092s\nok  \tgithub.com/ngnl47/tx/storage/fusion\t0.091s\nok  \tgithub.com/ngnl47/tx/storage/mongo\t0.210s\nok  \tgithub.com/ngnl47/tx/storage/mongo/mongodriver\t0.229s\n?   \tgithub.com/ngnl47/tx/storage/mongoindex\t[no test files]\nok  \tgithub.com/ngnl47/tx/storage/redis\t0.092s\nok  \tgithub.com/ngnl47/tx/storage/redis/goredis\t0.119s\nok  \tgithub.com/ngnl47/tx/storage/runtime\t0.163s\n?   \tgithub.com/ngnl47/tx/storage/task\t[no test files]\n?   \tgithub.com/ngnl47/tx/storage/task/memory\t[no test files]\nok  \tgithub.com/ngnl47/tx/storage/task/redis\t0.057s\nok  \tgithub.com/ngnl47/tx/tests\t9.181s\nok  \tgithub.com/ngnl47/tx/util\t0.080s\n"
+    },
+    {
+      "name": "txgame server 全包回归",
+      "cwd": "/Users/a47/workspace/txgame/server",
+      "command": "GOCACHE=/tmp/tx-downlink-ab-gocache go test ./...",
+      "exit_code": 0,
+      "source_log": "tx-independent-txgame.log",
+      "sha256": "c4f89b69b21e0d4ec8f3ae74eaaf32dce001be7e0ca295a78aca74bb8b166f3e",
+      "output": "ok  \ttxgame-server/cmd/cluster-e2e\t0.049s\n?   \ttxgame-server/cmd/cluster-fixture\t[no test files]\nok  \ttxgame-server/cmd/cluster-perf\t0.056s\nok  \ttxgame-server/cmd/internal/clustere2e\t0.244s\nok  \ttxgame-server/cmd/internal/clusterkit\t9.835s\nok  \ttxgame-server/cmd/internal/clusterperf\t0.193s\nok  \ttxgame-server/cmd/internal/deploytest\t0.897s\nok  \ttxgame-server/cmd/internal/ops\t0.279s\nok  \ttxgame-server/cmd/server\t0.179s\n?   \ttxgame-server/cmd/server-merge\t[no test files]\n?   \ttxgame-server/cmd/task-demo\t[no test files]\n?   \ttxgame-server/gen/cmd\t[no test files]\n?   \ttxgame-server/gen/config\t[no test files]\n?   \ttxgame-server/gen/data\t[no test files]\nok  \ttxgame-server/internal/actors\t0.312s\nok  \ttxgame-server/internal/app\t0.449s\nok  \ttxgame-server/internal/config\t0.608s\nok  \ttxgame-server/internal/db\t0.653s\nok  \ttxgame-server/internal/process\t0.539s\n?   \ttxgame-server/internal/push\t[no test files]\nok  \ttxgame-server/internal/rpc\t0.477s\n?   \ttxgame-server/internal/testsupport/runtime\t[no test files]\n?   \ttxgame-server/internal/testsupport/taskqueue\t[no test files]\n?   \ttxgame-server/services\t[no test files]\nok  \ttxgame-server/services/agent\t0.532s\nok  \ttxgame-server/services/agent/handler\t0.562s\nok  \ttxgame-server/services/fightroom\t3.315s\nok  \ttxgame-server/services/fightroom/handler\t0.665s\n?   \ttxgame-server/services/fightroom/modules\t[no test files]\nok  \ttxgame-server/services/fightroom/modules/internal/room\t0.279s\nok  \ttxgame-server/services/game\t0.153s\nok  \ttxgame-server/services/game/handler\t0.153s\nok  \ttxgame-server/services/game/modules\t0.209s\n?   \ttxgame-server/services/game/modules/events\t[no test files]\nok  \ttxgame-server/services/game/modules/internal/bag\t0.474s\n?   \ttxgame-server/services/game/modules/internal/legion\t[no test files]\nok  \ttxgame-server/services/game/modules/internal/rank\t0.567s\nok  \ttxgame-server/services/game/modules/internal/role\t0.093s\nok  \ttxgame-server/services/internal/actorcmd\t0.309s\n?   \ttxgame-server/services/internal/businessid\t[no test files]\nok  \ttxgame-server/services/internal/commandroute\t0.490s\n?   \ttxgame-server/services/internal/redis\t[no test files]\nok  \ttxgame-server/services/internal/rolecreation\t0.580s\n?   \ttxgame-server/services/internal/roomidentity\t[no test files]\nok  \ttxgame-server/services/internal/serverdirectory\t0.419s\nok  \ttxgame-server/services/internal/session\t0.470s\nok  \ttxgame-server/services/login\t0.326s\n?   \ttxgame-server/services/login/account\t[no test files]\nok  \ttxgame-server/services/login/auth\t0.075s\n?   \ttxgame-server/services/msgq\t[no test files]\nok  \ttxgame-server/services/sched\t0.262s\nok  \ttxgame-server/services/sched/handler\t0.424s\n?   \ttxgame-server/services/sched/modules\t[no test files]\nok  \ttxgame-server/services/sched/modules/internal/scheduler\t0.185s\n?   \ttxgame-server/services/testkit\t[no test files]\nok  \ttxgame-server/tests\t2.598s\nok  \ttxgame-server/tests/integration\t8.551s\n"
+    },
+    {
+      "name": "txgameslg server 全包回归",
+      "cwd": "/Users/a47/workspace/txgameslg/server",
+      "command": "GOCACHE=/tmp/tx-downlink-ab-gocache go test ./...",
+      "exit_code": 0,
+      "source_log": "tx-independent-txgameslg.log",
+      "sha256": "772ff5ada5cc6922cf0fbae39be032463ab8e963837c029e727c39fa98e43709",
+      "output": "ok  \ttxgameslg-server/cmd/cluster-e2e\t0.073s\nok  \ttxgameslg-server/cmd/cluster-perf\t0.068s\nok  \ttxgameslg-server/cmd/internal/clustere2e\t2.320s\nok  \ttxgameslg-server/cmd/internal/clusterkit\t3.967s\nok  \ttxgameslg-server/cmd/internal/clusterperf\t1.164s\nok  \ttxgameslg-server/cmd/internal/ops\t0.433s\nok  \ttxgameslg-server/cmd/server\t0.169s\n?   \ttxgameslg-server/cmd/server-merge\t[no test files]\n?   \ttxgameslg-server/gen/cmd\t[no test files]\n?   \ttxgameslg-server/gen/config\t[no test files]\n?   \ttxgameslg-server/gen/data\t[no test files]\n?   \ttxgameslg-server/internal/actors\t[no test files]\nok  \ttxgameslg-server/internal/app\t0.639s\nok  \ttxgameslg-server/internal/config\t1.106s\nok  \ttxgameslg-server/internal/db\t0.236s\nok  \ttxgameslg-server/internal/placement\t0.185s\nok  \ttxgameslg-server/internal/process\t0.235s\n?   \ttxgameslg-server/internal/push\t[no test files]\n?   \ttxgameslg-server/internal/rpc\t[no test files]\n?   \ttxgameslg-server/internal/testsupport/runtime\t[no test files]\nok  \ttxgameslg-server/internal/writeback\t0.410s\nok  \ttxgameslg-server/services\t0.364s\nok  \ttxgameslg-server/services/agent\t0.294s\nok  \ttxgameslg-server/services/agent/handler\t0.411s\nok  \ttxgameslg-server/services/integration\t8.641s\nok  \ttxgameslg-server/services/internal/actorcmd\t0.227s\n?   \ttxgameslg-server/services/internal/businessid\t[no test files]\nok  \ttxgameslg-server/services/internal/commandroute\t0.172s\n?   \ttxgameslg-server/services/internal/redis\t[no test files]\nok  \ttxgameslg-server/services/internal/rolecreation\t0.208s\nok  \ttxgameslg-server/services/internal/serverdirectory\t0.163s\nok  \ttxgameslg-server/services/internal/session\t0.377s\nok  \ttxgameslg-server/services/login\t0.222s\n?   \ttxgameslg-server/services/login/account\t[no test files]\nok  \ttxgameslg-server/services/login/auth\t0.105s\nok  \ttxgameslg-server/services/msgq\t0.139s\nok  \ttxgameslg-server/services/slggame\t0.103s\nok  \ttxgameslg-server/services/slggame/handler\t0.140s\nok  \ttxgameslg-server/services/slggame/internal/placement\t0.116s\nok  \ttxgameslg-server/services/slggame/internal/procedure\t0.154s\nok  \ttxgameslg-server/services/slggame/modules\t0.172s\n?   \ttxgameslg-server/services/slggame/modules/events\t[no test files]\n?   \ttxgameslg-server/services/slggame/modules/internal/bag\t[no test files]\n?   \ttxgameslg-server/services/slggame/modules/internal/legion\t[no test files]\n?   \ttxgameslg-server/services/slggame/modules/internal/rank\t[no test files]\nok  \ttxgameslg-server/services/slggame/modules/internal/role\t0.142s\n?   \ttxgameslg-server/services/slggame/modules/internal/server\t[no test files]\nok  \ttxgameslg-server/services/slggame/modules/internal/world\t0.096s\nok  \ttxgameslg-server/services/slgworld\t0.132s\nok  \ttxgameslg-server/services/slgworld/handler\t0.110s\nok  \ttxgameslg-server/services/slgworld/modules\t0.162s\nok  \ttxgameslg-server/services/slgworld/modules/internal/grid\t0.155s\nok  \ttxgameslg-server/services/slgworld/modules/internal/world\t1.137s\n?   \ttxgameslg-server/services/testkit\t[no test files]\nok  \ttxgameslg-server/tests\t3.146s\n"
+    },
+    {
+      "name": "最终清理后 MsgQ Agent race",
+      "cwd": "/Users/a47/workspace/tx",
+      "command": "GOCACHE=/tmp/tx-downlink-ab-gocache go test -race ./modules/msgq/... ./modules/agent/... -count=1 -timeout=120s",
+      "exit_code": 0,
+      "source_log": "tx-independent-final-race.log",
+      "sha256": "8286ec734d679584bc818d492fe1485d79a091b731f0886ca83e994d7d8d9395",
+      "output": "ok  \tgithub.com/ngnl47/tx/modules/msgq\t8.519s\nok  \tgithub.com/ngnl47/tx/modules/msgq/msgqredis\t1.062s\n?   \tgithub.com/ngnl47/tx/modules/msgq/pb\t[no test files]\nok  \tgithub.com/ngnl47/tx/modules/msgq/service\t1.092s\nok  \tgithub.com/ngnl47/tx/modules/agent\t5.031s\n?   \tgithub.com/ngnl47/tx/modules/agent/pb\t[no test files]\nok  \tgithub.com/ngnl47/tx/modules/agent/service\t1.392s\n"
+    }
+  ]
+}

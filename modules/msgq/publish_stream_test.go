@@ -3,10 +3,14 @@ package msgq
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func TestPublishStreamSendReturnsAfterLocalAdmission(t *testing.T) {
@@ -58,85 +62,166 @@ func BenchmarkPublishStreamLocalAdmission(b *testing.B) {
 	}
 }
 
-func TestPublishStreamSendWaitsForFullLocalQueue(t *testing.T) {
-	publisher := &grpcPublishStream{items: make(chan grpcPublishItem, 1), done: make(chan struct{})}
-	defer close(publisher.done)
-	publisher.items <- grpcPublishItem{request: &msgqpb.PublishRequest{Payload: []byte("first")}}
-	started := make(chan struct{})
-	result := make(chan error, 1)
-	go func() {
-		close(started)
-		result <- publisher.send(context.Background(), &msgqpb.PublishRequest{Payload: []byte("second")})
-	}()
-	<-started
+// 写入由测试控制，接收端永远不给关闭回执。
+type heldPublishWriter struct {
+	grpc.BidiStreamingClient[msgqpb.PublishFrame, msgqpb.PublishRoleRejection]
+	ctx     context.Context
+	frames  chan string
+	release chan struct{}
+}
+
+func (w *heldPublishWriter) Send(frame *msgqpb.PublishFrame) error {
 	select {
-	case err := <-result:
-		t.Fatalf("队列尚未腾出空间，发送提前返回 %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	if got := string((<-publisher.items).request.GetPayload()); got != "first" {
-		t.Fatalf("第一条消息 = %q", got)
+	case w.frames <- string(frame.Items[0].Payload):
+	case <-w.ctx.Done():
+		return w.ctx.Err()
 	}
 	select {
-	case err := <-result:
-		if err != nil {
+	case <-w.release:
+		return nil
+	case <-w.ctx.Done():
+		return w.ctx.Err()
+	}
+}
+func (w *heldPublishWriter) CloseSend() error { return nil }
+
+func TestPublishWriterDrainsLocallyOrStopsAtDeadline(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		name := "local-close"
+		if timeout {
+			name = "deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			w := &heldPublishWriter{ctx: ctx, frames: make(chan string, 2), release: make(chan struct{})}
+			pub := &grpcPublishStream{ctx: ctx, cancel: cancel, batch: w, items: make(chan grpcPublishItem, 2), done: make(chan struct{}), writerDone: make(chan struct{})}
+			go pub.writeLoop()
+			req := &msgqpb.PublishRequest{Payload: []byte("first")}
+			if err := pub.send(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			if first := <-w.frames; first != "first" {
+				t.Fatal(first)
+			}
+			req.Payload = []byte("second")
+			if err := pub.send(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			if timeout {
+				deadline, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+				defer stop()
+				if err := pub.closeContext(deadline); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatal(err)
+				}
+			} else {
+				close(w.release)
+				if err := pub.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if next := <-w.frames; next != "second" {
+					t.Fatal(next)
+				}
+			}
+			select {
+			case <-pub.writerDone:
+			case <-time.After(time.Second):
+				t.Fatal("本地写协程未退出")
+			}
+			if err := pub.send(t.Context(), req); !errors.Is(err, ErrSenderClosed) {
+				t.Fatalf("关闭后仍可发布：%v", err)
+			}
+		})
+	}
+}
+
+// 两个关闭调用都要跨过同一条本地排水边界。
+func TestConcurrentConnectionCloseWaitsForPublishDrain(t *testing.T) {
+	cc, err := grpc.NewClient("passthrough:///unused", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &grpcConnection{connection: cc}
+	var w *heldPublishWriter
+	{
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		w = &heldPublishWriter{ctx: ctx, frames: make(chan string, 1), release: make(chan struct{})}
+		pub := &grpcPublishStream{ctx: ctx, cancel: cancel, batch: w, items: make(chan grpcPublishItem, 1), done: make(chan struct{}), writerDone: make(chan struct{})}
+		c.publisher.stream = pub
+		go pub.writeLoop()
+		if err := pub.send(ctx, &msgqpb.PublishRequest{}); err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("队列腾出空间后发送没有完成")
+		<-w.frames
 	}
-	if got := string((<-publisher.items).request.GetPayload()); got != "second" {
-		t.Fatalf("第二条消息 = %q", got)
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- c.Close() }()
+	}
+
+	select {
+	case err := <-results:
+		t.Fatalf("本地写出尚未结束，关闭提前返回: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(w.release)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
-func TestPublishStreamCloseUnblocksWhenReaderEndsBeforeCloseItem(t *testing.T) {
-	publisher := &grpcPublishStream{
-		items: make(chan grpcPublishItem, 1),
-		done:  make(chan struct{}),
-	}
-	finished := make(chan error, 1)
-	go func() { finished <- publisher.Close() }()
-	deadline := time.After(time.Second)
-	for len(publisher.items) == 0 {
-		select {
-		case <-deadline:
-			t.Fatal("关闭请求没有进入写入队列")
-		default:
-			time.Sleep(time.Millisecond)
-		}
-	}
-	want := errors.New("remote stream ended")
-	publisher.closeErr = want
-	close(publisher.done)
-	select {
-	case err := <-finished:
-		if !errors.Is(err, want) {
-			t.Fatalf("Close error = %v, want %v", err, want)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("远端流结束后 Close 仍在等待已退出的写入者")
-	}
-	if err := publisher.Close(); !errors.Is(err, want) {
-		t.Fatalf("重复关闭不能把本次排水失败降为历史日志: %v", err)
-	}
-}
-
-func TestPublishStreamCloseDeadlineUnblocksFullQueue(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	publisher := &grpcPublishStream{ctx: ctx, cancel: cancel, items: make(chan grpcPublishItem, 1), done: make(chan struct{})}
-	publisher.items <- grpcPublishItem{}
-	sendDone := make(chan error, 1)
-	go func() { sendDone <- publisher.send(context.Background(), &msgqpb.PublishRequest{}) }()
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer closeCancel()
-	if err := publisher.closeContext(closeCtx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("关闭应受截止时间约束: %v", err)
-	}
-	select {
-	case <-sendDone:
-	case <-time.After(time.Second):
-		t.Fatal("关闭后发送者未退出")
+func TestSenderClosePublishDrainResult(t *testing.T) {
+	writeErr := errors.New("下行写出失败")
+	for _, tc := range []struct {
+		name string
+		want error
+	}{{"写出失败", writeErr}, {"排水超时", context.DeadlineExceeded}, {"写出期间对端结束接收", context.Canceled}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cc, err := grpc.NewClient("passthrough:///unused", grpc.WithTransportCredentials(insecure.NewCredentials()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				wire := &heldPublishBatch{ctx: ctx, frames: make(chan *msgqpb.PublishFrame, 1), allow: make(chan error, 1)}
+				pub := &grpcPublishStream{ctx: ctx, cancel: cancel, batch: wire, items: make(chan grpcPublishItem, 1), done: make(chan struct{}), writerDone: make(chan struct{})}
+				c := &grpcConnection{connection: cc, publisher: publishLane{stream: pub}}
+				go pub.writeLoop()
+				sender, _, _ := newSenderForTest(t, &targetConnection{c, []*grpcConnection{c}}, SessionBinding{SessionID: 11, RoleID: 47, ConnectionID: 13, InstanceID: "msgq-a"})
+				if err := sender.SendSession(t.Context(), 11, []byte("active")); err != nil {
+					t.Fatal(err)
+				}
+				<-wire.frames
+				closed := make(chan error, 2)
+				for range 2 {
+					go func() { closed <- sender.Close() }()
+				}
+				synctest.Wait()
+				switch tc.want {
+				case writeErr:
+					wire.allow <- writeErr
+				case context.Canceled:
+					// 接收侧先收到 EOF，不能盖过正在写出的批次被取消的结果。
+					pub.readLoop(func() (*msgqpb.PublishRoleRejection, error) { return nil, io.EOF })
+				}
+				for range 2 {
+					if err := <-closed; !errors.Is(err, tc.want) {
+						t.Errorf("Close = %v，希望匹配 %v", err, tc.want)
+					}
+				}
+				if err := sender.Close(); !errors.Is(err, tc.want) {
+					t.Errorf("重复 Close = %v，希望匹配 %v", err, tc.want)
+				}
+				select {
+				case <-pub.writerDone:
+				default:
+					t.Fatal("关闭返回时写协程尚未退出")
+				}
+			})
+		})
 	}
 }

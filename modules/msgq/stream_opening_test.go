@@ -51,11 +51,11 @@ func (c *openingMailboxClient) MailboxStream(ctx context.Context, _ ...grpc.Call
 	return &openingClientStream[msgqpb.MailboxStreamRequest, msgqpb.MailboxStreamResponse]{ctx: ctx, closed: make(chan struct{}), recvDone: c.recvDone}, nil
 }
 
-func (c *openingMailboxClient) PublishStream(ctx context.Context, _ ...grpc.CallOption) (grpc.BidiStreamingClient[msgqpb.PublishRequest, msgqpb.PublishRoleRejection], error) {
+func (c *openingMailboxClient) PublishBatchStream(ctx context.Context, _ ...grpc.CallOption) (grpc.BidiStreamingClient[msgqpb.PublishFrame, msgqpb.PublishRoleRejection], error) {
 	if err := c.wait(ctx); err != nil {
 		return nil, err
 	}
-	return &openingClientStream[msgqpb.PublishRequest, msgqpb.PublishRoleRejection]{ctx: ctx, closed: make(chan struct{}), recvDone: c.recvDone}, nil
+	return &openingClientStream[msgqpb.PublishFrame, msgqpb.PublishRoleRejection]{ctx: ctx, closed: make(chan struct{}), recvDone: c.recvDone}, nil
 }
 
 type openingClientStream[Request, Response any] struct {
@@ -104,7 +104,7 @@ func openTestStream(ctx context.Context, c *grpcConnection, mode string, id int6
 		_, err := c.getMailboxStream(ctx)
 		return err
 	}
-	return c.SendSession(ctx, id, []byte("down"))
+	return c.SendSession(ctx, id, 47, []byte("down"))
 }
 
 func awaitOpeningResult(t *testing.T, result <-chan error, want error) {

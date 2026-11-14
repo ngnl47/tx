@@ -72,7 +72,7 @@ func TestSenderStreamPublishesToExactSessionAndRoleOwnerWithoutResult(t *testing
 	}
 }
 
-func TestSenderDoesNotReplayRoleRejectionWithoutPayload(t *testing.T) {
+func TestSenderInvalidatesRejectedGenerationWithoutReplay(t *testing.T) {
 	connection := &senderConnectionFake{}
 	sender, store, _ := newSenderForTest(t, connection, SessionBinding{RoleID: 47, SessionID: 11, ConnectionID: 13, InstanceID: "msgq-a"})
 	role := RoleBinding{RoleID: 47, InstanceID: "msgq-a", Generation: "generation-1"}
@@ -82,9 +82,9 @@ func TestSenderDoesNotReplayRoleRejectionWithoutPayload(t *testing.T) {
 	if err := sender.SendRole(context.Background(), 47, []byte("first")); err != nil {
 		t.Fatal(err)
 	}
-	connection.rejectRole(context.Background(), role, nil)
+	connection.rejectRole(role)
 	if len(connection.roleBindings) != 0 {
-		t.Fatal("缺少原载荷的拒绝被重投")
+		t.Fatal("已拒绝的普通下行不应重投")
 	}
 }
 
@@ -291,14 +291,14 @@ type senderConnectionFake struct {
 	streamSession    int64
 	streamRole       RoleBinding
 	streamPayloads   []string
-	rejectRole       func(context.Context, RoleBinding, []byte)
+	rejectRole       func(RoleBinding)
 }
 
-func (connection *senderConnectionFake) OnRoleRejection(reject func(context.Context, RoleBinding, []byte)) {
+func (connection *senderConnectionFake) OnRoleRejection(reject func(RoleBinding)) {
 	connection.rejectRole = reject
 }
 
-func (connection *senderConnectionFake) SendSession(_ context.Context, sessionID int64, payload []byte) error {
+func (connection *senderConnectionFake) SendSession(_ context.Context, sessionID, roleID int64, payload []byte) error {
 	connection.streamSession = sessionID
 	connection.streamPayloads = append(connection.streamPayloads, string(payload))
 	return nil

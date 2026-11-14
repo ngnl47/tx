@@ -53,7 +53,7 @@
 ## 集群归属基座
 
 - 运行身份与发号独立：InstanceID 每次启动生成 `AppID-UUID`，业务不得解析；同进程组合子服务共用身份。成员仍注册在租约下，正常关闭和启动回滚注销成员并 Revoke，不保留 work slot 分配或延迟释放。
-- 只有 Login 声明 `CModSessionID`；每个新 Session 独立 Put，以成功响应 revision 发号，保持 `0 < id <= 2^53-1`。取消、错误或身份失效返回错误并允许空号，不增加号段、预取、重试或本地降级；单次发号失败不等于成员租约丢失。
+- Login 签票取 TicketOrder，Agent 选角后取 SessionID；两者分别声明 `CModSessionID`。每次取号独立 Put，以成功响应 revision 发号，保持 `0 < id <= 2^53-1`。取消、错误或身份失效返回错误并允许空号，不增加号段、预取、重试或本地降级；单次发号失败不等于成员租约丢失。
 - 框架拥有共享 etcd 客户端，Discovery 与发号器借用。规范化 Discovery 根 `R = TrimSuffix(Prefix, "/instances")` 的发号键为 `R + "-session-ids/issuer"`，不挂成员租约，位于成员/槽位 Watch 与容量 CAS 域之外；Actor `/slots`、Generation、排水及条件释放规则不变。
 - 由旧算法首次切换须统一停止旧 Login 发号并使旧会话/票据失效；保留有效会话的 etcd 恢复须保证 revision 高于此前发号上界，不能直接恢复旧快照继续发号。运维要求以 [现行 API](docs/api-reference.md#服务发现) 为准。
 

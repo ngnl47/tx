@@ -1,0 +1,143 @@
+{
+  "scope": "本地普通正式包有限会话验收，不是持续流量或生产GM授权验收",
+  "runs": [
+    {
+      "project": "txgame",
+      "summary": "/Users/a47/workspace/tx-artifacts/account-access-20261109/txgame-r3/20261109-170543.988104000/session-lifecycle-summary.json",
+      "status": "passed",
+      "binarySHA256": "617cca52152714b9d0b3b84eb9acba84460ae09e533aa6e9ae742b59405e8338",
+      "normalStops": 12,
+      "accountAccess": {
+        "creation": {
+          "accountID": 1,
+          "roleID": 1,
+          "sessionID": 757084,
+          "createRequests": 1,
+          "roleLoginRequests": 1
+        },
+        "accountSlot": {
+          "slotId": "actor-v1.YWNjb3VudA.p359",
+          "runtimeInstanceId": "txgame-9fbcfe36-0c24-42a9-b620-e403cfe6bfd4",
+          "generation": 1
+        },
+        "roleSlot": {
+          "slotId": "actor-v1.cm9sZQ.p359",
+          "runtimeInstanceId": "txgame-3fcc4879-35d3-4f99-b4a1-ea031bea494f",
+          "generation": 1
+        },
+        "borrow": {
+          "nonForceRejected": true,
+          "forcedTakeover": true,
+          "playerReturned": true,
+          "oldRecoveryRejected": true,
+          "oldAccountRejected": true,
+          "gmRestored": true,
+          "logoutRejected": true,
+          "sessionIDs": [
+            757088,
+            757090,
+            757093
+          ],
+          "agentInstanceIDs": [
+            "txgame-4c406dcf-13bf-405b-a385-bed428d9b9e4",
+            "txgame-d0809393-390d-40c8-a4b9-e4a0cc793451"
+          ]
+        },
+        "attempts": 1
+      }
+    },
+    {
+      "project": "txgameslg",
+      "summary": "/Users/a47/workspace/tx-artifacts/account-access-20261109/txgameslg-r2/20261109-171135.750592000/session-lifecycle-summary.json",
+      "status": "passed",
+      "binarySHA256": "38441e56229008a7d940954abf18696a533d5006851f745c559483332d44b5ff",
+      "normalStops": 13,
+      "accountAccess": {
+        "creation": {
+          "accountID": 2,
+          "roleID": 101,
+          "sessionID": 757363,
+          "createRequests": 1,
+          "roleLoginRequests": 1
+        },
+        "accountSlot": {
+          "slotId": "actor-v1.YWNjb3VudA.p984",
+          "runtimeInstanceId": "txgameslg-15d05110-c5df-4dbb-9b0e-ee31a4f67e20",
+          "generation": 1
+        },
+        "roleSlot": {
+          "slotId": "actor-group-v1.c2xnZ2FtZQ.c2VydmVy.MTAwMQ",
+          "runtimeInstanceId": "txgameslg-bba72290-4c3f-4ee5-8fb1-8ebdd12ef8f8",
+          "generation": 1
+        },
+        "borrow": {
+          "nonForceRejected": true,
+          "forcedTakeover": true,
+          "playerReturned": true,
+          "oldRecoveryRejected": true,
+          "oldAccountRejected": true,
+          "gmRestored": true,
+          "logoutRejected": true,
+          "sessionIDs": [
+            757367,
+            757369,
+            757372
+          ],
+          "agentInstanceIDs": [
+            "txgameslg-11d7c56f-088c-4613-b1bf-8dc7771220e1",
+            "txgameslg-59c25cf4-b045-4d0a-9694-e65a96cddb49"
+          ]
+        },
+        "attempts": 2
+      }
+    },
+    {
+      "project": "txgameslg",
+      "summary": "/Users/a47/workspace/tx-artifacts/account-access-20261109/txgameslg-r3/20261109-171359.747275000/session-lifecycle-summary.json",
+      "status": "passed",
+      "binarySHA256": "38441e56229008a7d940954abf18696a533d5006851f745c559483332d44b5ff",
+      "normalStops": 13,
+      "accountAccess": {
+        "creation": {
+          "accountID": 2,
+          "roleID": 101,
+          "sessionID": 757520,
+          "createRequests": 1,
+          "roleLoginRequests": 1
+        },
+        "accountSlot": {
+          "slotId": "actor-v1.YWNjb3VudA.p984",
+          "runtimeInstanceId": "txgameslg-01dcfe50-80bf-482b-b630-465c44fc3dff",
+          "generation": 1
+        },
+        "roleSlot": {
+          "slotId": "actor-group-v1.c2xnZ2FtZQ.c2VydmVy.MTAwMQ",
+          "runtimeInstanceId": "txgameslg-f41aac2b-277f-4e1e-9c29-d9efce57a775",
+          "generation": 1
+        },
+        "borrow": {
+          "nonForceRejected": true,
+          "forcedTakeover": true,
+          "playerReturned": true,
+          "oldRecoveryRejected": true,
+          "oldAccountRejected": true,
+          "gmRestored": true,
+          "logoutRejected": true,
+          "sessionIDs": [
+            757524,
+            757526,
+            757529
+          ],
+          "agentInstanceIDs": [
+            "txgameslg-047aec28-db71-4254-89ea-3e5c8f777959",
+            "txgameslg-38508192-eba1-4fce-b3e0-1ab942dc6c2c"
+          ]
+        },
+        "attempts": 2
+      }
+    }
+  ],
+  "unresolved": [
+    "SLG首次WebSocket恢复后离线通知未追平；加入错误取证后连续两轮通过，未复现，根因尚未确认。"
+  ]
+}

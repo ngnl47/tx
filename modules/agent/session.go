@@ -19,6 +19,7 @@ import (
 
 // Server 复用接入依赖，为每条玩家连接分别运行会话流程。
 type Server struct {
+	accountAccess    AccountAccess
 	identityResolver IdentityResolver
 	dispatcher       Dispatcher
 	admission        lifecycle.Admission
@@ -43,6 +44,7 @@ func NewServer(options ServerOptions) (*Server, error) {
 		options.ConnectionID = randomConnectionID
 	}
 	return &Server{
+		accountAccess:    options.AccountAccess,
 		identityResolver: options.IdentityResolver,
 		dispatcher:       options.Dispatcher,
 		admission:        options.Admission,
@@ -79,7 +81,8 @@ type sessionTrace struct {
 
 // serve 编排一条物理连接的验票、接入、收发和收尾。
 //
-//	读取首帧 → 验票并建立连接身份
+//	读取首帧 → 首次账号接入：验票 → AccountReady → 当前连接处理账号请求，直到选角成功
+//	          恢复或退出：直接验证既有角色身份
 //	├─ 携票 Logout：终止逻辑会话 → LoggedOut，不新建邮箱
 //	└─ 登录/重连：定位 MsgQ → 登记初始化中的连接 → 等待接入确认
 //	             └─ Ready → 并行下行发送与串行上行读取
@@ -108,12 +111,12 @@ func (s *Server) serve(ctx context.Context, transport Transport, connectionID in
 		}
 	}()
 
-	handshake, auth, err := s.authenticate(ctx, transport)
+	handshake, selected, err := s.authenticate(ctx, transport)
 	pendingHandshake = handshake.validHandshake()
 	if err != nil {
 		return err
 	}
-	identity := Identity{SessionPrincipal: auth.SessionPrincipal, ConnectionID: connectionID}
+	identity := Identity{SessionPrincipal: selected.SessionPrincipal, ConnectionID: connectionID}
 	if err := identity.Validate(); err != nil {
 		return ErrInvalidIdentity
 	}
@@ -127,7 +130,7 @@ func (s *Server) serve(ctx context.Context, transport Transport, connectionID in
 		}
 		return transport.Write(ctx, Frame{Kind: FrameLoggedOut})
 	}
-	active, err := s.openSession(ctx, transport, identity, handshake, auth)
+	active, err := s.openSession(ctx, transport, identity, handshake, selected.AuthResult)
 	if active != nil {
 		defer func() { serveErr = active.close(s.activeSessions, serveErr) }()
 	}
@@ -135,22 +138,26 @@ func (s *Server) serve(ctx context.Context, transport Transport, connectionID in
 		return err
 	}
 	pendingHandshake = false
-	return active.run(ctx, s, handshake)
+	return active.run(ctx, s, handshake, selected)
 }
 
-func (s *Server) authenticate(ctx context.Context, transport Transport) (Frame, AuthResult, error) {
+func (s *Server) authenticate(ctx context.Context, transport Transport) (Frame, RoleSelection, error) {
 	handshake, err := transport.Read(ctx)
 	if err != nil {
-		return Frame{}, AuthResult{}, err
+		return Frame{}, RoleSelection{}, err
 	}
 	if !handshake.validHandshake() && !(handshake.validLogout() && len(handshake.Payload) > 0) {
-		return Frame{}, AuthResult{}, ErrHandshakeRequired
+		return Frame{}, RoleSelection{}, ErrHandshakeRequired
+	}
+	if s.accountAccess != nil && handshake.Kind == FrameHandshake && !handshake.Restore {
+		selected, err := s.selectRole(ctx, transport, handshake.Payload)
+		return handshake, selected, err
 	}
 	auth, err := s.identityResolver.ResolveIdentity(ctx, AuthRequest{
 		Token: cloneBytes(handshake.Payload), Restore: handshake.Restore,
 		Ack: handshake.Ack, Logout: handshake.Kind == FrameLogout,
 	})
-	return handshake, auth, err
+	return handshake, RoleSelection{AuthResult: auth}, err
 }
 
 // openSession 先登记初始化中的连接，再等待 MsgQ 接入确认。
@@ -230,7 +237,7 @@ func (s *Server) nextConnectionID() (int64, error) {
 	return connectionID, nil
 }
 
-func (s *Server) dispatchUpMsg(ctx context.Context, mailboxStream msgq.MailboxStreamSession, identity Identity, frame Frame, acceptedUpSeq *int64, confirmedDownSeq *int64) error {
+func (s *Server) dispatchUpMsg(ctx context.Context, mailboxStream msgq.MailboxStreamSession, identity Identity, frame Frame, consumedUpSeq *int64, confirmedDownSeq *int64) error {
 	var done func()
 	if s.admission != nil {
 		var err error
@@ -240,9 +247,13 @@ func (s *Server) dispatchUpMsg(ctx context.Context, mailboxStream msgq.MailboxSt
 		}
 		defer done()
 	}
+	// 捎带的 Ack 确认先前已消费的下行，与本条上行业务的结果独立。
+	if err := mailboxStream.Ack(ctx, frame.Ack); err != nil {
+		return err
+	}
 	*confirmedDownSeq = frame.Ack
-	if frame.Seq <= *acceptedUpSeq {
-		return mailboxStream.Ack(ctx, frame.Ack)
+	if frame.Seq <= *consumedUpSeq {
+		return nil
 	}
 	started := time.Now()
 	err := s.dispatcher.Dispatch(ctx, DispatchRequest{
@@ -252,11 +263,11 @@ func (s *Server) dispatchUpMsg(ctx context.Context, mailboxStream msgq.MailboxSt
 		Payload:     cloneBytes(frame.Payload),
 	})
 	txmetrics.RecordAgentUplink(err == nil, time.Since(started))
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrUplinkDropped) {
 		return err
 	}
-	*acceptedUpSeq = frame.Seq
-	return mailboxStream.Ack(ctx, frame.Ack)
+	*consumedUpSeq = frame.Seq
+	return nil
 }
 
 const immediateDownBatchLimit = 5

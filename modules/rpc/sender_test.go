@@ -160,7 +160,7 @@ func senderTestDirectory(t *testing.T) discovery.Directory {
 
 type senderDialerFake struct {
 	calls      int
-	connection *senderConnectionFake
+	connection Connection
 }
 
 func (dialer *senderDialerFake) Dial(context.Context, discovery.Instance) (Connection, error) {

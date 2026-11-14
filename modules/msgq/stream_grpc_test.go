@@ -49,7 +49,7 @@ func TestMailboxStreamMultiplexesSessionsAndKeepsAckIsolated(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, header := range []SessionHeader{first, second} {
-		if err := stream.Send(&msgqpb.MailboxStreamRequest{Header: headerToProto(header), Kind: msgqpb.MailboxStreamRequest_KIND_OPEN, Max: 1, Init: initToProto(InitRequest{Header: header, Restore: true})}); err != nil {
+		if err := stream.Send(&msgqpb.MailboxStreamRequest{Header: headerToProto(header), Kind: msgqpb.MailboxStreamRequest_KIND_OPEN, Init: initToProto(InitRequest{Header: header, Restore: true})}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -69,13 +69,24 @@ func TestMailboxStreamMultiplexesSessionsAndKeepsAckIsolated(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := make(map[int64][]string)
-	for range 3 {
-		response, err := stream.Recv()
+	for _, header := range []SessionHeader{first, second} {
+		data, err := client.Downlink(ctx, headerToProto(header))
 		if err != nil {
-			t.Fatalf("receive mailbox item: %v", err)
+			t.Fatal(err)
 		}
-		sessionID := response.GetHeader().GetSessionId()
-		seen[sessionID] = append(seen[sessionID], string(response.GetMessage().GetPayload()))
+		count := 1
+		if header == first {
+			count = 2
+		}
+		for len(seen[header.SessionID]) < count {
+			batch, err := data.Recv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, message := range batch.Messages {
+				seen[header.SessionID] = append(seen[header.SessionID], string(message.GetPayload()))
+			}
+		}
 	}
 	if len(seen[first.SessionID]) != 2 || seen[first.SessionID][0] != "one" || seen[first.SessionID][1] != "one-more" || len(seen[second.SessionID]) != 1 || seen[second.SessionID][0] != "two" {
 		t.Fatalf("shared stream mixed Sessions: %v", seen)
@@ -145,11 +156,11 @@ func TestPublishStreamProcessesSessionAndRoleMessagesInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	header := SessionHeader{RoleID: 47, SessionID: 11, ConnectionID: 1}
+	header := SessionHeader{RoleID: 47, SessionID: 10, ConnectionID: 1}
 	if err := mailbox.Init(ctx, InitRequest{Header: header}); err != nil {
 		t.Fatal(err)
 	}
-	peer := SessionHeader{RoleID: 47, SessionID: 12, ConnectionID: 2}
+	peer := SessionHeader{RoleID: 47, SessionID: 13, ConnectionID: 2}
 	if err := mailbox.Init(ctx, InitRequest{Header: peer}); err != nil {
 		t.Fatal(err)
 	}
@@ -172,44 +183,52 @@ func TestPublishStreamProcessesSessionAndRoleMessagesInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = transport.Close() })
-	streamCtx, streamCancel := context.WithCancel(context.Background())
-	defer streamCancel()
-	publisher, err := newGRPCPublishStream(streamCtx, streamCancel, msgqpb.NewMailboxServiceClient(transport), nil)
-	if err != nil {
+	// 奇数角色搭配偶数 SID；按 SID 选流会破坏混发契约。
+	c := &grpcConnection{connection: transport, client: msgqpb.NewMailboxServiceClient(transport)}
+	sender, routes, _ := newSenderForTest(t, c, SessionBinding{RoleID: header.RoleID, SessionID: header.SessionID, ConnectionID: 1, InstanceID: binding.InstanceID})
+	if _, err := routes.ClaimRole(ctx, binding); err != nil {
 		t.Fatal(err)
 	}
-	requests := []*msgqpb.PublishRequest{
-		{Kind: msgqpb.PublishRequest_KIND_SESSION, SessionId: header.SessionID, Payload: []byte("first")},
-		{Kind: msgqpb.PublishRequest_KIND_ROLE, RoleId: binding.RoleID, InstanceId: binding.InstanceID, Generation: binding.Generation, Payload: []byte("role")},
-		{Kind: msgqpb.PublishRequest_KIND_SESSION, SessionId: header.SessionID, Payload: []byte("last")},
+	if err := sender.SendSession(ctx, header.SessionID, []byte("Notify")); err != nil {
+		t.Fatal(err)
 	}
-	for _, request := range requests {
-		if err := publisher.send(ctx, request); err != nil {
-			t.Fatalf("send publish request: %v", err)
+	if err := sender.SendRole(ctx, header.RoleID, []byte("Pong")); err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.SendSession(ctx, header.SessionID, []byte("Notify2")); err != nil {
+		t.Fatal(err)
+	}
+	if len(routes.findSessionIDs) != 1 {
+		t.Fatal("同角色混发应复用一路且只冷查一次 SID")
+	}
+	other := SessionHeader{RoleID: 48, SessionID: 15, ConnectionID: 3}
+	if err := mailbox.Init(ctx, InitRequest{Header: other}); err != nil {
+		t.Fatal(err)
+	}
+	routes.binding = SessionBinding{RoleID: other.RoleID, SessionID: other.SessionID, ConnectionID: other.ConnectionID, InstanceID: binding.InstanceID}
+	if err := sender.SendSession(ctx, other.SessionID, []byte("独立角色")); err != nil {
+		t.Fatal(err)
+	}
+	var pending FetchSomeResult
+	for len(pending.Messages) < 3 {
+		msg, err := mailbox.Fetch(ctx, FetchRequest{Header: header})
+		if err != nil {
+			t.Fatal(err)
 		}
+		pending.Messages = append(pending.Messages, msg)
 	}
-	if err := publisher.Close(); err != nil {
-		t.Fatalf("排空发布队列: %v", err)
-	}
-	pending, err := mailbox.FetchSome(ctx, FetchSomeRequest{Header: header, Max: 3})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pending.Messages) != 3 {
-		t.Fatalf("published message count = %d, want 3", len(pending.Messages))
-	}
-	for index, want := range []string{"first", "role", "last"} {
+	for index, want := range []string{"Notify", "Pong", "Notify2"} {
 		if got := string(pending.Messages[index].Payload); got != want {
 			t.Fatalf("message[%d] = %q, want %q", index, got, want)
 		}
 	}
 	peerPending, err := mailbox.FetchSome(ctx, FetchSomeRequest{Header: peer, Max: 1})
-	if err != nil || len(peerPending.Messages) != 1 || string(peerPending.Messages[0].Payload) != "role" {
+	if err != nil || len(peerPending.Messages) != 1 || string(peerPending.Messages[0].Payload) != "Pong" {
 		t.Fatalf("角色消息没有扇出到同角色的第二邮箱: %+v, %v", peerPending, err)
 	}
 }
 
-func TestPublishStreamRoleRejectionReaddressesOnlyRejectedPayload(t *testing.T) {
+func TestPublishStreamRoleRejectionOnlyInvalidatesOldBinding(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	store := &testSessionStore{}
@@ -291,12 +310,11 @@ func TestPublishStreamRoleRejectionReaddressesOnlyRejectedPayload(t *testing.T) 
 		t.Fatal(err)
 	}
 	for {
-		pending, err := mailbox.FetchSome(ctx, FetchSomeRequest{Header: second, Max: 2})
-		if err == nil && len(pending.Messages) == 1 && pending.Messages[0].Seq == 1 && string(pending.Messages[0].Payload) == "stale" {
+		if _, found := roles.cache.GetIfPresent(second.RoleID); !found {
 			break
 		}
 		if ctx.Err() != nil {
-			t.Fatalf("旧归属明确拒绝后的消息未到新邮箱: %+v, %v", pending, err)
+			t.Fatal("旧角色归属未失效")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -305,7 +323,7 @@ func TestPublishStreamRoleRejectionReaddressesOnlyRejectedPayload(t *testing.T) 
 	}
 	for {
 		pending, err := mailbox.FetchSome(ctx, FetchSomeRequest{Header: second, Max: 2})
-		if err == nil && len(pending.Messages) == 1 && pending.Messages[0].Seq == 2 && string(pending.Messages[0].Payload) == "next" {
+		if err == nil && len(pending.Messages) == 1 && pending.Messages[0].Seq == 1 && string(pending.Messages[0].Payload) == "next" {
 			break
 		}
 		if err == nil && len(pending.Messages) != 0 {
@@ -346,13 +364,13 @@ func TestPublishStreamHistoricalDisconnectDoesNotBlockClose(t *testing.T) {
 	}
 	defer transport.Close()
 	connection := &grpcConnection{client: msgqpb.NewMailboxServiceClient(transport)}
-	if err := connection.SendSession(ctx, header.SessionID, []byte("before")); err != nil {
+	if err := connection.SendSession(ctx, header.SessionID, header.RoleID, []byte("before")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mailbox.Fetch(ctx, FetchRequest{Header: header}); err != nil {
 		t.Fatal(err)
 	}
-	previous := connection.publisher
+	previous := connection.publisher.stream
 	server.Stop()
 	select {
 	case <-previous.done:
@@ -379,17 +397,17 @@ func TestPublishStreamHistoricalDisconnectDoesNotBlockClose(t *testing.T) {
 	go func() { _ = replacement.Serve(listener) }()
 	defer replacement.Stop()
 	transport.ResetConnectBackoff()
-	if err := connection.SendSession(ctx, header.SessionID, []byte("after")); err != nil {
+	if err := connection.SendSession(ctx, header.SessionID, header.RoleID, []byte("after")); err != nil {
 		t.Fatal(err)
 	}
-	if connection.publisher == previous {
+	if connection.publisher.stream == previous {
 		t.Fatal("新发布仍复用已断开的流")
 	}
-	if err := connection.closePublisher(); err != nil {
-		t.Fatal(err)
+	msg, err := mailbox.Fetch(ctx, FetchRequest{Header: header})
+	if err != nil || string(msg.Payload) != "after" {
+		t.Fatalf("新流投递结果：%v, %v", msg, err)
 	}
-	pending, err := mailbox.FetchSome(ctx, FetchSomeRequest{Header: header, Max: 2})
-	if err != nil || len(pending.Messages) != 1 || string(pending.Messages[0].Payload) != "after" {
-		t.Fatalf("新发布结果: %+v, %v", pending, err)
+	if err := connection.publisher.stream.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

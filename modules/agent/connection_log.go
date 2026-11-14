@@ -45,6 +45,18 @@ func serveConnection(ctx context.Context, transportName, remote string, server *
 }
 
 func normalConnectionClose(ctx context.Context, err error) bool {
+	// 收尾可能合并读侧取消与邮箱失败；只有各个原因都正常才省略错误日志。
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, cause := range joined.Unwrap() {
+			if !normalConnectionClose(ctx, cause) {
+				return false
+			}
+		}
+		return true
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		return normalConnectionClose(ctx, wrapped.Unwrap())
+	}
 	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, context.Canceled) {
 		return true
 	}

@@ -297,7 +297,7 @@ func TestCallStreamHostFailureAndReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connection := connectionValue.(*grpcConnection)
+	connection := connectionValue.(*targetConnection).grpcConnection
 	connection.streamMu.Lock()
 	broken := connection.stream
 	connection.streamMu.Unlock()

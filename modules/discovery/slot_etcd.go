@@ -213,7 +213,11 @@ func validSlotID(slotID string) bool {
 
 // CheckSlotCapacity 供交接前预检；最终写入仍须原子复核，预检不占位。
 func (s *EtcdSlotStore) CheckSlotCapacity(ctx context.Context, next SlotAssignment) error {
-	_, err := s.capacitySnapshot(ctx, next)
+	member, instance, err := s.assignmentMember(ctx, next.RuntimeInstanceID)
+	if err != nil || instance.MaxSlotAssignments == 0 {
+		return err
+	}
+	_, err = s.capacitySnapshot(ctx, next, member, instance)
 	return err
 }
 
@@ -221,12 +225,19 @@ func (s *EtcdSlotStore) CheckSlotCapacity(ctx context.Context, next SlotAssignme
 func (s *EtcdSlotStore) writeAssignment(ctx context.Context, key string, expected int64, next SlotAssignment, payload []byte) (bool, error) {
 	root := strings.TrimSuffix(s.registry.config.Prefix, "/instances") + "/"
 	for {
-		snapshot, err := s.capacitySnapshot(ctx, next)
+		member, instance, err := s.assignmentMember(ctx, next.RuntimeInstanceID)
+		if err != nil {
+			return false, err
+		}
+		// 无限额只绑定本次目标成员和槽位，不因无关归属变化扫描或重试。
+		if instance.MaxSlotAssignments == 0 {
+			return s.registry.client.CompareAndSwapWithRequired(ctx, key, expected, payload, member)
+		}
+		snapshot, err := s.capacitySnapshot(ctx, next, member, instance)
 		if err != nil {
 			return false, err
 		}
 		var actual int64
-		var member txetcd.KeyValue
 		memberKey := s.registry.instanceKey(next.RuntimeInstanceID)
 		for _, v := range snapshot.Values {
 			if v.Key == key {
@@ -247,25 +258,28 @@ func (s *EtcdSlotStore) writeAssignment(ctx context.Context, key string, expecte
 	}
 }
 
-func (s *EtcdSlotStore) capacitySnapshot(ctx context.Context, next SlotAssignment) (txetcd.Snapshot, error) {
-	memberKey := s.registry.instanceKey(next.RuntimeInstanceID)
-	member, exists, err := s.registry.client.Get(ctx, memberKey)
+func (s *EtcdSlotStore) assignmentMember(ctx context.Context, instanceID string) (txetcd.KeyValue, Instance, error) {
+	member, exists, err := s.registry.client.Get(ctx, s.registry.instanceKey(instanceID))
 	if err != nil {
-		return txetcd.Snapshot{}, err
+		return member, Instance{}, err
 	}
 	var instance Instance
 	if exists {
 		instance, err = s.registry.decodeInstance(member)
 		if err != nil {
-			return txetcd.Snapshot{}, err
+			return member, instance, err
 		}
 	}
 	if !exists || (instance.Status != StatusRunning && instance.Status != StatusStarting) {
-		return txetcd.Snapshot{}, ErrSlotRuntimeUnavailable
+		return member, instance, ErrSlotRuntimeUnavailable
 	}
+	return member, instance, nil
+}
+
+func (s *EtcdSlotStore) capacitySnapshot(ctx context.Context, next SlotAssignment, member txetcd.KeyValue, instance Instance) (txetcd.Snapshot, error) {
 	prefix, _ := s.slotPrefix()
 	root := strings.TrimSuffix(s.registry.config.Prefix, "/instances") + "/"
-	// 冷分配扫描现有快照，复核成员与容量；热路径不进入这里，不增加第二份权威表。
+	// 有限额的冷分配扫描现有快照，复核成员与容量；不增加第二份权威表。
 	snapshot, err := s.registry.client.Snapshot(ctx, root)
 	if err != nil {
 		return snapshot, err
@@ -273,7 +287,7 @@ func (s *EtcdSlotStore) capacitySnapshot(ctx context.Context, next SlotAssignmen
 	used := 0
 	memberFound := false
 	for _, v := range snapshot.Values {
-		if v.Key == memberKey {
+		if v.Key == member.Key {
 			if !bytes.Equal(v.Value, member.Value) {
 				return snapshot, ErrSlotRuntimeUnavailable
 			}
@@ -293,7 +307,7 @@ func (s *EtcdSlotStore) capacitySnapshot(ctx context.Context, next SlotAssignmen
 	if !memberFound {
 		return snapshot, ErrSlotRuntimeUnavailable
 	}
-	if instance.MaxSlotAssignments > 0 && used >= instance.MaxSlotAssignments {
+	if used >= instance.MaxSlotAssignments {
 		return snapshot, ErrSlotCapacityUnavailable
 	}
 	return snapshot, nil

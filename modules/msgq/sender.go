@@ -4,13 +4,15 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/ngnl47/tx/internal/instanceconn"
-	txlog "github.com/ngnl47/tx/log"
+
 	"github.com/ngnl47/tx/modules/discovery"
 	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -19,6 +21,7 @@ var (
 	ErrSessionRouterNil        = errors.New("msgq: session router is nil")
 	ErrRoleRouterNil           = errors.New("msgq: role router is nil")
 	ErrTransportCredentialsNil = errors.New("msgq: transport credentials are nil")
+	ErrPublishQueueFull        = errors.New("msgq: publish queue full")
 	ErrSenderClosed            = errors.New("msgq: sender is closed")
 	ErrInvalidMailboxResponse  = errors.New("msgq: invalid mailbox response")
 )
@@ -27,9 +30,9 @@ var (
 type Connection interface {
 	PubSession(context.Context, int64, []byte) (PubResult, error)
 	PubRole(context.Context, RoleBinding, []byte) (BroadcastResult, error)
-	SendSession(context.Context, int64, []byte) error
+	SendSession(ctx context.Context, sessionID, roleID int64, payload []byte) error
 	SendRole(context.Context, RoleBinding, []byte) error
-	OnRoleRejection(func(context.Context, RoleBinding, []byte))
+	OnRoleRejection(func(RoleBinding))
 	JoinTopics(context.Context, TopicRequest) error
 	BroadcastTopic(context.Context, BroadcastTopicRequest) (BroadcastResult, error)
 	Close() error
@@ -42,24 +45,30 @@ type Dialer interface {
 
 // GRPCDialer 通过显式配置的凭证建立 msgq gRPC 连接。
 type GRPCDialer struct {
+	connections int
 	credentials credentials.TransportCredentials
 	options     []grpc.DialOption
 }
 
 // NewGRPCDialer 创建 msgq gRPC dialer。调用方必须显式选择 TLS 或 insecure 凭证。
 func NewGRPCDialer(transportCredentials credentials.TransportCredentials, options ...grpc.DialOption) (*GRPCDialer, error) {
+	return NewGRPCDialerWithConnections(0, transportCredentials, options...)
+}
+
+// NewGRPCDialerWithConnections 配置每目标物理连接数，零值使用默认 5。
+func NewGRPCDialerWithConnections(count int, transportCredentials credentials.TransportCredentials, options ...grpc.DialOption) (*GRPCDialer, error) {
 	if transportCredentials == nil {
 		return nil, ErrTransportCredentialsNil
 	}
+	count, err := instanceconn.Count(count)
+	if err != nil {
+		return nil, err
+	}
 	return &GRPCDialer{
+		connections: count,
 		credentials: transportCredentials,
 		options:     append([]grpc.DialOption(nil), options...),
 	}, nil
-}
-
-// Dial 打开到实例 endpoint 的 gRPC 连接。
-func (d *GRPCDialer) Dial(_ context.Context, instance discovery.Instance) (Connection, error) {
-	return d.dial(instance)
 }
 
 // DialSession 打开到实例 endpoint 的会话 gRPC 连接，调用方负责关闭。
@@ -71,8 +80,10 @@ func (d *GRPCDialer) dial(instance discovery.Instance) (*grpcConnection, error) 
 	if d == nil || d.credentials == nil {
 		return nil, ErrTransportCredentialsNil
 	}
-	options := make([]grpc.DialOption, 0, len(d.options)+1)
-	options = append(options, grpc.WithTransportCredentials(d.credentials))
+	options := make([]grpc.DialOption, 0, len(d.options)+3)
+	// 固定传输窗口避免健康流的 BDP 探测将慢 Session 的预取窗口一并放大。
+	options = append(options, grpc.WithTransportCredentials(d.credentials),
+		grpc.WithStaticStreamWindowSize(64<<10), grpc.WithStaticConnWindowSize(1<<20))
 	options = append(options, d.options...)
 	connection, err := grpc.NewClient("passthrough:///"+instance.Endpoint, options...)
 	if err != nil {
@@ -88,19 +99,23 @@ func (d *GRPCDialer) dial(instance discovery.Instance) (*grpcConnection, error) 
 type grpcConnection struct {
 	connection *grpc.ClientConn
 	client     msgqpb.MailboxServiceClient
-	rejectRole func(context.Context, RoleBinding, []byte)
+	rejectRole func(RoleBinding)
 
-	streamMu         sync.Mutex
-	closed           bool
-	closedCh         chan struct{}
-	mailbox          *grpcMailboxStream
-	mailboxOpening   *mailboxStreamOpening
-	publisher        *grpcPublishStream
-	publisherOpening *publishStreamOpening
+	streamMu        sync.Mutex
+	closed          bool
+	closedCh        chan struct{}
+	mailbox         *grpcMailboxStream
+	mailboxOpening  *mailboxStreamOpening
+	publisher       publishLane
+	publishCapacity int
+
+	// 重复关闭共用同一轮发布队列排水，不提前切断另一个关闭者的传输。
+	closeOnce sync.Once
+	closeErr  error
 }
 
-// OnRoleRejection 在连接开始发布前设置明确未入邮箱的角色消息回调。
-func (c *grpcConnection) OnRoleRejection(reject func(context.Context, RoleBinding, []byte)) {
+// OnRoleRejection 在连接开始发布前设置旧角色归属的条件失效回调。
+func (c *grpcConnection) OnRoleRejection(reject func(RoleBinding)) {
 	c.rejectRole = reject
 }
 
@@ -109,7 +124,32 @@ func (c *grpcConnection) OpenMailboxStream(ctx context.Context, request InitRequ
 	if err != nil {
 		return nil, err
 	}
-	return stream.open(ctx, request, onRevoke)
+	opened, err := stream.open(ctx, request, onRevoke)
+	if err != nil {
+		return nil, err
+	}
+	session := opened.(*grpcMailboxSession)
+	session.data, err = c.client.Downlink(session.ctx, headerToProto(request.Header))
+	if err == nil {
+		var bound metadata.MD
+		bound, err = session.data.Header()
+		if err == nil && len(bound.Get(mailboxBoundMetadata)) == 0 {
+			// 服务端拒绝可能只带 trailers；读取最终状态以保留拒绝原因。
+			_, err = session.data.Recv()
+			if err == nil {
+				err = ErrInvalidMailboxResponse
+			}
+		}
+	}
+	if err == nil {
+		err = session.receiveError()
+	}
+	if err != nil {
+		err = mailboxClientError(err)
+		session.finish(err)
+		return nil, errors.Join(err, session.Close())
+	}
+	return session, nil
 }
 
 func (c *grpcConnection) PubSession(ctx context.Context, sessionID int64, payload []byte) (PubResult, error) {
@@ -203,28 +243,36 @@ func (c *grpcConnection) TerminateSession(ctx context.Context, header SessionHea
 }
 
 func (c *grpcConnection) Close() error {
-	c.streamMu.Lock()
-	if !c.closed && c.closedCh != nil {
-		close(c.closedCh)
-	}
-	c.closed = true
-	mailbox := c.mailbox
-	c.mailbox = nil
-	if c.mailboxOpening != nil {
-		c.mailboxOpening.cancel()
-	}
-	if c.publisherOpening != nil {
-		c.publisherOpening.cancel()
-	}
-	c.streamMu.Unlock()
-	if mailbox != nil {
-		mailbox.fail(ErrSenderClosed)
-	}
-	if err := c.closePublisher(); err != nil {
-		_ = c.connection.Close()
-		return err
-	}
-	return c.connection.Close()
+	c.closeOnce.Do(func() {
+		c.streamMu.Lock()
+		if !c.closed && c.closedCh != nil {
+			close(c.closedCh)
+		}
+		c.closed = true
+		lane := c.publisher
+		mailbox := c.mailbox
+		c.mailbox = nil
+		if c.mailboxOpening != nil {
+			c.mailboxOpening.cancel()
+		}
+		if lane.opening != nil {
+			lane.opening.cancel()
+		}
+		c.streamMu.Unlock()
+		if mailbox != nil {
+			mailbox.fail(ErrSenderClosed)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if stream := lane.stream; stream != nil {
+			c.closeErr = stream.closeContext(ctx)
+		}
+		c.closeErr = errors.Join(c.closeErr, c.connection.Close())
+		if stream := lane.stream; stream != nil {
+			<-stream.writerDone
+		}
+	})
+	return c.closeErr
 }
 
 func headerToProto(header SessionHeader) *msgqpb.SessionHeader {
@@ -289,7 +337,7 @@ func (s *Sender) SendSession(ctx context.Context, sessionID int64, payload []byt
 	if s == nil {
 		return ErrSenderClosed
 	}
-	instance, err := s.router.ResolveMailbox(ctx, sessionID)
+	instance, roleID, err := s.router.resolveMailbox(ctx, sessionID)
 	if err != nil {
 		return err
 	}
@@ -297,7 +345,7 @@ func (s *Sender) SendSession(ctx context.Context, sessionID int64, payload []byt
 	if err != nil {
 		return err
 	}
-	return connection.SendSession(ctx, sessionID, payload)
+	return connection.SendSession(ctx, sessionID, roleID, payload)
 }
 
 // PubRole 向 RoleID 归属 MsgQ 的全部角色邮箱投递，热路由不查询 Redis。
@@ -327,7 +375,7 @@ func (s *Sender) PubRole(ctx context.Context, roleID int64, payload []byte) (Bro
 }
 
 // SendRole 将下行载荷交给角色归属 MsgQ 的本地有界发布队列，不等待写流或逐项回执。
-// MsgQ 明确拒绝旧归属且确认未入邮箱时，后台重新寻址并单次投递该载荷。
+// MsgQ 明确拒绝旧归属且确认未入邮箱时，仅使该绑定失效，后续新消息重新寻址。
 func (s *Sender) SendRole(ctx context.Context, roleID int64, payload []byte) error {
 	if s == nil {
 		return ErrSenderClosed
@@ -341,25 +389,6 @@ func (s *Sender) SendRole(ctx context.Context, roleID int64, payload []byte) err
 		return err
 	}
 	return connection.SendRole(ctx, target.Binding, payload)
-}
-
-func (s *Sender) readdressRejectedRole(ctx context.Context, rejected RoleBinding, payload []byte) {
-	s.roles.Invalidate(rejected)
-	if len(payload) == 0 {
-		txlog.ErrorContext(ctx, "async role publish rejection lacks payload", "roleID", rejected.RoleID)
-		return
-	}
-	target, err := s.roles.Resolve(ctx, rejected.RoleID)
-	if err == nil {
-		var connection Connection
-		connection, err = s.connection(ctx, target.Instance)
-		if err == nil {
-			_, err = connection.PubRole(ctx, target.Binding, payload)
-		}
-	}
-	if err != nil {
-		txlog.ErrorContext(ctx, "async role publish readdress failed", "roleID", rejected.RoleID, "err", err)
-	}
 }
 
 // JoinTopics 将 ownerSessionID 的当前连接加入其 MsgQ 实例的本地 Topic 索引。
@@ -402,7 +431,7 @@ func (s *Sender) BroadcastTopic(ctx context.Context, ownerSessionID int64, reque
 	return connection.BroadcastTopic(ctx, request)
 }
 
-// Close 关闭所有缓存的实例连接。
+// Close 排空当前发布队列，关闭实例连接并返回本地排水和连接关闭错误。
 func (s *Sender) Close() error {
 	if s == nil {
 		return nil
@@ -414,7 +443,7 @@ func (s *Sender) connection(ctx context.Context, instance discovery.Instance) (C
 	connection, err := s.connections.Get(ctx, instance, func(ctx context.Context, instance discovery.Instance) (Connection, error) {
 		connection, err := s.dialer.Dial(ctx, instance)
 		if err == nil {
-			connection.OnRoleRejection(s.readdressRejectedRole)
+			connection.OnRoleRejection(s.roles.Invalidate)
 		}
 		return connection, err
 	})

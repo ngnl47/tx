@@ -13,32 +13,43 @@ import (
 	txmetrics "github.com/ngnl47/tx/metrics"
 	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 )
 
 type grpcPublishItem struct {
 	request  *msgqpb.PublishRequest
-	close    bool
-	done     chan error
 	queuedAt time.Time
 }
 
 type grpcPublishStream struct {
 	ctx    context.Context
 	cancel context.CancelFunc
-	client grpc.BidiStreamingClient[msgqpb.PublishRequest, msgqpb.PublishRoleRejection]
-	reject func(context.Context, RoleBinding, []byte)
+	batch  grpc.BidiStreamingClient[msgqpb.PublishFrame, msgqpb.PublishRoleRejection]
+	reject func(RoleBinding)
 	items  chan grpcPublishItem
 
-	closeMu         sync.Mutex
-	closed          bool
-	historicalClose bool
+	// mu 串行化本地准入与关闭队列；不在锁内等待可用空间或网络。
+	mu         sync.Mutex
+	closed     bool
+	done       chan struct{}
+	closeErr   error
+	writerDone chan struct{}
+	writerErr  error // 由写协程在关闭 writerDone 前发布。
 
-	// finish 写入最终错误并关闭 done，读取错误前须等待 done。
-	once     sync.Once
-	closeErr error
-	done     chan struct{}
+	admission publishAdmission
+	samples   atomic.Uint64
+}
 
-	samples atomic.Uint64
+const (
+	publishQueueCapacity = 256
+	publishBatchItems    = 16
+	publishBatchBytes    = 64 << 10
+)
+
+type publishLane struct {
+	stream  *grpcPublishStream
+	opening *publishStreamOpening
 }
 
 type publishStreamOpening struct {
@@ -48,18 +59,22 @@ type publishStreamOpening struct {
 	err    error
 }
 
-func newGRPCPublishStream(ctx context.Context, cancel context.CancelFunc, client msgqpb.MailboxServiceClient, reject func(context.Context, RoleBinding, []byte)) (*grpcPublishStream, error) {
-	stream, err := client.PublishStream(ctx)
+func newGRPCPublishStream(ctx context.Context, cancel context.CancelFunc, client msgqpb.MailboxServiceClient, reject func(RoleBinding), capacity int) (*grpcPublishStream, error) {
+	if capacity == 0 {
+		capacity = publishQueueCapacity
+	}
+	publisher := &grpcPublishStream{
+		ctx: ctx, cancel: cancel, reject: reject,
+		items: make(chan grpcPublishItem, capacity), done: make(chan struct{}), writerDone: make(chan struct{}),
+	}
+	var err error
+	publisher.batch, err = client.PublishBatchStream(ctx)
 	if err != nil {
 		cancel()
 		return nil, mailboxClientError(err)
 	}
-	publisher := &grpcPublishStream{
-		ctx: ctx, cancel: cancel, client: stream, reject: reject,
-		items: make(chan grpcPublishItem, 256), done: make(chan struct{}),
-	}
 	go publisher.writeLoop()
-	go publisher.readLoop()
+	go publisher.readLoop(publisher.batch.Recv)
 	return publisher, nil
 }
 
@@ -80,75 +95,140 @@ func (publisher *grpcPublishStream) send(ctx context.Context, request *msgqpb.Pu
 	if publisher.samples.Add(1)&63 == 0 {
 		item.queuedAt = time.Now()
 	}
-	publisher.closeMu.Lock()
+	publisher.mu.Lock()
 	if publisher.closed {
-		publisher.closeMu.Unlock()
+		publisher.mu.Unlock()
 		return ErrSenderClosed
 	}
 	if err := ctx.Err(); err != nil {
-		publisher.closeMu.Unlock()
+		publisher.mu.Unlock()
 		return err
 	}
-	select {
-	case <-publisher.done:
-		publisher.closeMu.Unlock()
-		return ErrRouteUnavailable
-	default:
+	if !publisher.admission.pending.Load() {
+		select {
+		case publisher.items <- item:
+			publisher.mu.Unlock()
+			return nil
+		default:
+		}
 	}
-	select {
-	case <-ctx.Done():
-		publisher.closeMu.Unlock()
-		return ctx.Err()
-	case <-publisher.done:
-		publisher.closeMu.Unlock()
-		return ErrRouteUnavailable
-	case publisher.items <- item:
-		publisher.closeMu.Unlock()
-		return nil
-	}
+	return publisher.fullLocked(ctx, item)
 }
 
+// writeLoop 先取首条，批量流只追加此刻已经排队的项。超过字节预算的一项留作下批首条。
 func (publisher *grpcPublishStream) writeLoop() {
+	var next grpcPublishItem
+	defer func() {
+		unsent := 0
+		if next.request != nil {
+			unsent++
+		}
+		for range publisher.items {
+			unsent++
+		}
+		if unsent > 0 && publisher.writerErr == nil {
+			publisher.writerErr = publisher.closeErr
+			if publisher.writerErr == nil {
+				publisher.writerErr = io.ErrUnexpectedEOF
+			}
+		}
+		if unsent > 0 || publisher.closeErr != nil {
+			txlog.Warn("closed downlink publish stream", "unsent", unsent, "err", publisher.closeErr)
+		}
+		close(publisher.writerDone)
+	}()
 	for {
-		select {
-		case <-publisher.ctx.Done():
-			publisher.finish(ErrSenderClosed)
-			return
-		case item := <-publisher.items:
-			if item.close {
-				err := publisher.client.CloseSend()
-				if err != nil {
-					err = mailboxClientError(err)
-					publisher.finish(err)
-					item.done <- err
+		first := next
+		next = grpcPublishItem{}
+		if first.request == nil {
+			select {
+			case <-publisher.ctx.Done():
+				publisher.finish(publisher.ctx.Err())
+				return
+			case item, ok := <-publisher.items:
+				if !ok {
+					publisher.writerErr = mailboxClientError(publisher.batch.CloseSend())
+					publisher.finish(publisher.writerErr)
 					return
 				}
-				<-publisher.done
-				item.done <- publisher.closeErr
-				return
+				publisher.spaceAvailable()
+				first = item
 			}
-			var started time.Time
-			if !item.queuedAt.IsZero() {
-				started = time.Now()
-			}
-			err := publisher.client.Send(item.request)
-			if !started.IsZero() {
-				txmetrics.RecordPublishStream(started.Sub(item.queuedAt), time.Since(started))
-			}
-			if err != nil {
-				err = mailboxClientError(err)
-				txmetrics.RecordPublishStreamError()
-				txlog.Error("async downlink publish stream send failed", "err", err, "queued", len(publisher.items))
-				publisher.finish(err)
-				return
-			}
+		}
+		if err := publisher.ctx.Err(); err != nil {
+			next = first
+			publisher.finish(err)
+			return
+		}
+		var size int
+		var err error
+		size, next, err = publisher.writeBatch(first)
+		if err != nil {
+			err = mailboxClientError(err)
+			publisher.writerErr = err
+			txmetrics.RecordPublishStreamError()
+			txlog.Error("async downlink publish stream send failed", "err", err, "unknown", size)
+			publisher.finish(err)
+			return
 		}
 	}
 }
 
-func (publisher *grpcPublishStream) readLoop() {
+// writeBatch 只由本流写协程执行。遇到暂时为空、条数或编码字节上限即发出。
+func (publisher *grpcPublishStream) writeBatch(first grpcPublishItem) (int, grpcPublishItem, error) {
+	items := []*msgqpb.PublishRequest{first.request}
+	var sampled [publishBatchItems]time.Time
+	nSample := 0
+	if !first.queuedAt.IsZero() {
+		sampled[0] = first.queuedAt
+		nSample++
+	}
+	size := publishItemBytes(first.request)
+	var next grpcPublishItem
+collect:
+	for len(items) < publishBatchItems && size < publishBatchBytes {
+		select {
+		case item, ok := <-publisher.items:
+			if !ok {
+				break collect
+			}
+			publisher.spaceAvailable()
+			n := publishItemBytes(item.request)
+			if size+n > publishBatchBytes {
+				next = item
+				break collect
+			}
+			items = append(items, item.request)
+			size += n
+			if !item.queuedAt.IsZero() {
+				sampled[nSample] = item.queuedAt
+				nSample++
+			}
+		default:
+			break collect
+		}
+	}
+	var start time.Time
+	if nSample > 0 {
+		start = time.Now()
+	}
+	err := publisher.batch.Send(&msgqpb.PublishFrame{Items: items})
+	if nSample > 0 {
+		duration := time.Since(start)
+		for _, queued := range sampled[:nSample] {
+			txmetrics.RecordPublishStream(start.Sub(queued), duration)
+		}
+	}
+	return len(items), next, err
+}
+
+func publishItemBytes(request *msgqpb.PublishRequest) int {
+	return 1 + protowire.SizeBytes(proto.Size(request))
+}
+
+func (publisher *grpcPublishStream) readLoop(recv func() (*msgqpb.PublishRoleRejection, error)) {
 	for {
-		rejection, err := publisher.client.Recv()
+		rejection, err := recv()
 		if errors.Is(err, io.EOF) {
 			publisher.finish(nil)
 			return
@@ -165,7 +245,7 @@ func (publisher *grpcPublishStream) readLoop() {
 			return
 		}
 		if publisher.reject != nil {
-			publisher.reject(publisher.ctx, binding, rejection.GetPayload())
+			publisher.reject(binding)
 		}
 	}
 }
@@ -177,58 +257,47 @@ func (publisher *grpcPublishStream) Close() error {
 }
 
 func (publisher *grpcPublishStream) closeContext(ctx context.Context) error {
-	// 只把进入关闭前已经结束的流归为历史故障，不能吞掉本次排水期间的错误。
-	historical := false
+	publisher.mu.Lock()
+	// 已结束的历史断流不计入本次主动排水。
+	alreadyClosed := publisher.closed
+	publisher.seal()
+	publisher.mu.Unlock()
 	select {
-	case <-publisher.done:
-		historical = true
-	default:
-	}
-	// 截止时取消底层流，也唤醒持有关闭锁、等待队列空间的发送者。
-	stop := context.AfterFunc(ctx, func() { publisher.finish(ctx.Err()) })
-	defer stop()
-
-	publisher.closeMu.Lock()
-	if publisher.closed {
-		historical = publisher.historicalClose
-		publisher.closeMu.Unlock()
-		<-publisher.done
-		if historical {
+	case <-publisher.writerDone:
+		if alreadyClosed {
 			return nil
 		}
-		return publisher.closeErr
+		return publisher.writerErr
+	case <-ctx.Done():
+		publisher.finish(ctx.Err())
+		return ctx.Err()
 	}
-	publisher.closed = true
-	if historical {
-		publisher.historicalClose = true
-		publisher.closeMu.Unlock()
-		if publisher.closeErr != nil {
-			txlog.Error("closing previously failed downlink publish stream", "err", publisher.closeErr)
+}
+
+// seal 在持有 mu 时关闭本地准入。写协程继续按 FIFO 处理已有项。
+func (publisher *grpcPublishStream) seal() {
+	if !publisher.closed {
+		publisher.closed = true
+		a := &publisher.admission
+		for e := a.waiters.Front(); e != nil; e = a.waiters.Front() {
+			a.complete(e, ErrSenderClosed)
 		}
-		return nil
-	}
-	item := grpcPublishItem{close: true, done: make(chan error, 1)}
-	select {
-	case publisher.items <- item:
-		publisher.closeMu.Unlock()
-	case <-publisher.done:
-		publisher.closeMu.Unlock()
-		return publisher.closeErr
-	}
-	select {
-	case err := <-item.done:
-		return err
-	case <-publisher.done:
-		return publisher.closeErr
+		close(publisher.items)
 	}
 }
 
 func (publisher *grpcPublishStream) finish(err error) {
-	publisher.once.Do(func() {
-		publisher.closeErr = err
-		publisher.cancel()
-		close(publisher.done)
-	})
+	publisher.mu.Lock()
+	defer publisher.mu.Unlock()
+	select {
+	case <-publisher.done:
+		return
+	default:
+	}
+	publisher.seal()
+	publisher.closeErr = err
+	publisher.cancel()
+	close(publisher.done)
 }
 
 func (c *grpcConnection) publish(ctx context.Context) (*grpcPublishStream, error) {
@@ -240,12 +309,13 @@ func (c *grpcConnection) publish(ctx context.Context) (*grpcPublishStream, error
 		c.streamMu.Unlock()
 		return nil, ErrSenderClosed
 	}
-	if c.publisher != nil {
+	lane := &c.publisher
+	if lane.stream != nil {
 		select {
-		case <-c.publisher.done:
-			c.publisher = nil
+		case <-lane.stream.done:
+			lane.stream = nil
 		default:
-			stream := c.publisher
+			stream := lane.stream
 			c.streamMu.Unlock()
 			return stream, nil
 		}
@@ -254,12 +324,12 @@ func (c *grpcConnection) publish(ctx context.Context) (*grpcPublishStream, error
 		c.closedCh = make(chan struct{})
 	}
 	closed := c.closedCh
-	opening := c.publisherOpening
+	opening := lane.opening
 	if opening == nil {
 		streamCtx, cancel := context.WithCancel(context.Background())
 		opening = &publishStreamOpening{done: make(chan struct{}), cancel: cancel}
-		c.publisherOpening = opening
-		go c.openPublisher(streamCtx, opening)
+		lane.opening = opening
+		go c.openPublisher(streamCtx, lane, opening, c.publishCapacity)
 	}
 	c.streamMu.Unlock()
 	select {
@@ -272,11 +342,11 @@ func (c *grpcConnection) publish(ctx context.Context) (*grpcPublishStream, error
 	}
 }
 
-func (c *grpcConnection) openPublisher(ctx context.Context, opening *publishStreamOpening) {
-	stream, err := newGRPCPublishStream(ctx, opening.cancel, c.client, c.rejectRole)
+func (c *grpcConnection) openPublisher(ctx context.Context, lane *publishLane, opening *publishStreamOpening, capacity int) {
+	stream, err := newGRPCPublishStream(ctx, opening.cancel, c.client, c.rejectRole, capacity)
 	c.streamMu.Lock()
 	defer c.streamMu.Unlock()
-	c.publisherOpening = nil
+	lane.opening = nil
 	if c.closed {
 		err = ErrSenderClosed
 		if stream != nil {
@@ -285,13 +355,13 @@ func (c *grpcConnection) openPublisher(ctx context.Context, opening *publishStre
 		}
 	}
 	if err == nil {
-		c.publisher = stream
+		lane.stream = stream
 	}
 	opening.stream, opening.err = stream, err
 	close(opening.done)
 }
 
-func (c *grpcConnection) SendSession(ctx context.Context, sessionID int64, payload []byte) error {
+func (c *grpcConnection) SendSession(ctx context.Context, sessionID, _ int64, payload []byte) error {
 	stream, err := c.publish(ctx)
 	if err != nil {
 		return err
@@ -308,15 +378,4 @@ func (c *grpcConnection) SendRole(ctx context.Context, binding RoleBinding, payl
 		Kind: msgqpb.PublishRequest_KIND_ROLE, RoleId: binding.RoleID,
 		InstanceId: binding.InstanceID, Generation: binding.Generation, Payload: payload,
 	})
-}
-
-func (c *grpcConnection) closePublisher() error {
-	c.streamMu.Lock()
-	publisher := c.publisher
-	c.publisher = nil
-	c.streamMu.Unlock()
-	if publisher == nil {
-		return nil
-	}
-	return publisher.Close()
 }

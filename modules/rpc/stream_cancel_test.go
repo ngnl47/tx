@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	rpcpb "github.com/ngnl47/tx/modules/rpc/pb"
@@ -59,8 +60,8 @@ type blockedClientStream struct {
 	once        sync.Once
 }
 
-func (s *blockedClientStream) Send(r *rpcpb.StreamCallRequest) error {
-	if r.GetDelivery().GetMessageType() != "blocked" {
+func (s *blockedClientStream) Send(r *rpcpb.StreamCallFrame) error {
+	if r.GetItems()[0].GetDelivery().GetMessageType() != "blocked" {
 		return nil
 	}
 	s.once.Do(func() { close(s.entered) })
@@ -76,166 +77,190 @@ func (s *blockedClientStream) Recv() (*rpcpb.StreamCallResponse, error) {
 	return nil, s.ctx.Err()
 }
 
-func TestStreamSendCancellation(t *testing.T) {
-	for _, mode := range []string{"tell", "call"} {
-		t.Run(mode, func(t *testing.T) {
-			client := &blockedStreamClient{entered: make(chan struct{})}
-			connection := &grpcConnection{client: client}
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan struct{})
-			var sendErr error
-			go func() {
-				defer close(done)
-				delivery := Delivery{Route: InstanceRoute("game"), MessageType: "blocked"}
-				if mode == "tell" {
-					sendErr = connection.TellStream(ctx, delivery)
+func TestCallStreamSendCancellation(t *testing.T) {
+	client := &blockedStreamClient{entered: make(chan struct{})}
+	connection := &grpcConnection{client: client}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := startCall(ctx, connection, "blocked", nil)
+	awaitValue(t, client.entered)
+	cancel()
+	if err := awaitValue(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("发送取消=%v", err)
+	}
+	if err := tell(t.Context(), connection, "new", nil); err != nil {
+		t.Fatalf("新请求未建立新流：%v", err)
+	}
+	s, err := connection.getCallStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.fail(ErrSenderClosed)
+	client.mu.Lock()
+	n := len(client.streams)
+	client.mu.Unlock()
+	if n != 2 {
+		t.Fatalf("流数量=%d，阻塞流必须失效且旧请求不得重投", n)
+	}
+}
+
+func TestQueuedCallCancellationDoesNotCloseActiveSend(t *testing.T) {
+	c, s, transport := newHeldFrame(t)
+	if err := tell(t.Context(), c, "active", nil); err != nil {
+		t.Fatal(err)
+	}
+	awaitValue(t, transport.frames)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := startCall(ctx, c, "waiting", nil)
+	waitOutstanding(t, s, 2)
+	cancel()
+	if err := awaitValue(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("排队取消=%v", err)
+	}
+	if err := tell(t.Context(), c, "next", nil); err != nil {
+		t.Fatal(err)
+	}
+	transport.release <- nil
+	frame := awaitValue(t, transport.frames)
+	if len(frame.Items) != 1 || frame.Items[0].GetDelivery().GetMessageType() != "next" {
+		t.Fatalf("已取消的 Call 出现在后续帧中：%v", frame)
+	}
+	transport.release <- nil
+	waitOutstanding(t, s, 0)
+	if err := s.ctx.Err(); err != nil {
+		t.Fatalf("排队取消关闭了活动流：%v", err)
+	}
+}
+
+type openingTestStream struct {
+	grpc.ClientStream
+	ctx    context.Context
+	frames chan<- *rpcpb.StreamCallFrame
+}
+
+func (s *openingTestStream) SendMsg(msg any) error {
+	s.frames <- msg.(*rpcpb.StreamCallFrame)
+	return nil
+}
+
+func (s *openingTestStream) RecvMsg(any) error {
+	<-s.ctx.Done()
+	return s.ctx.Err()
+}
+
+// 经正式 Sender、实例连接池和生成的 gRPC Client 发起 Tell，只控制底层建流的完成时机。
+func TestSenderSharedStreamOpening(t *testing.T) {
+	for _, closeDuringOpen := range []bool{false, true} {
+		name := "首个请求超时"
+		if closeDuringOpen {
+			name = "建流期间关闭连接"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				entered := make(chan context.Context, 2)
+				release := make(chan struct{})
+				releaseOpen := sync.OnceFunc(func() { close(release) })
+				defer releaseOpen()
+				frames := make(chan *rpcpb.StreamCallFrame, 2)
+				dialer, err := NewGRPCDialerWithConnections(1, insecure.NewCredentials(), grpc.WithStreamInterceptor(func(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, _ grpc.Streamer, _ ...grpc.CallOption) (grpc.ClientStream, error) {
+					entered <- ctx
+					if closeDuringOpen {
+						// 模拟连接关闭后才返回的传输结果。
+						<-release
+					} else {
+						select {
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						case <-release:
+						}
+					}
+					return &openingTestStream{ctx: ctx, frames: frames}, nil
+				}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				sender, err := NewSender(senderTestDirectory(t), dialer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = sender.Close() })
+				tell := func(ctx context.Context, name string) <-chan error {
+					result := make(chan error, 1)
+					go func() {
+						result <- sender.TellStream(ctx, Delivery{Route: ServiceRoute("game"), MessageType: name})
+					}()
+					return result
+				}
+				short, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				first := tell(short, "first")
+				openCtx := <-entered
+				second := tell(t.Context(), "second")
+				synctest.Wait()
+				if closeDuringOpen {
+					if err := sender.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if !errors.Is(openCtx.Err(), context.Canceled) {
+						t.Fatal("关闭未取消底层建流")
+					}
+					for _, result := range []<-chan error{first, second} {
+						if err := awaitValue(t, result); !errors.Is(err, ErrSenderClosed) {
+							t.Fatalf("关闭期间请求返回 %v", err)
+						}
+					}
+					releaseOpen()
 				} else {
-					_, sendErr = connection.CallStream(ctx, delivery)
+					if err := <-first; !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("首请求返回 %v", err)
+					}
+					releaseOpen()
+					if err := <-second; err != nil {
+						t.Fatalf("首请求已超时，健康请求返回 %v", err)
+					}
+					frame := awaitValue(t, frames)
+					if len(frame.Items) != 1 || frame.Items[0].GetDelivery().GetMessageType() != "second" {
+						t.Fatalf("写出非预期请求 %v", frame)
+					}
 				}
-			}()
-			<-client.entered
-			t.Cleanup(func() {
-				cancel()
-				client.stop()
-				connection.streamMu.Lock()
-				s := connection.stream
-				connection.streamMu.Unlock()
-				if s != nil {
-					s.fail(ErrSenderClosed)
+				synctest.Wait()
+				if len(entered) != 0 || len(frames) != 0 {
+					t.Fatal("发生重复建流或多余写出")
 				}
-				<-done
 			})
-			cancel()
-			select {
-			case <-done:
-				if !errors.Is(sendErr, context.Canceled) {
-					t.Fatalf("发送取消=%v", sendErr)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("操作取消未中断实际 Send")
-			}
-			if err := connection.TellStream(t.Context(), Delivery{Route: InstanceRoute("game"), MessageType: "new"}); err != nil {
-				t.Fatalf("新请求未建立新流：%v", err)
-			}
-			client.mu.Lock()
-			n := len(client.streams)
-			client.mu.Unlock()
-			if n != 2 {
-				t.Fatalf("流数量=%d，阻塞流必须失效且旧请求不得重投", n)
-			}
 		})
 	}
 }
 
-func TestStreamSendWaiterCancellationDoesNotCloseActiveSend(t *testing.T) {
-	client := &blockedStreamClient{entered: make(chan struct{})}
-	connection := &grpcConnection{client: client}
-	first := make(chan struct{})
-	var firstErr error
-	go func() {
-		defer close(first)
-		firstErr = connection.TellStream(t.Context(), Delivery{Route: InstanceRoute("game"), MessageType: "blocked"})
-	}()
-	<-client.entered
-	t.Cleanup(func() {
-		client.stop()
-		<-first
-		connection.streamMu.Lock()
-		s := connection.stream
-		connection.streamMu.Unlock()
-		if s != nil {
-			s.fail(ErrSenderClosed)
-		}
-	})
-	for _, mode := range []string{"tell", "call"} {
-		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-		defer cancel()
-		done := make(chan error, 1)
-		go func() {
-			delivery := Delivery{Route: InstanceRoute("game"), MessageType: "waiting"}
-			if mode == "tell" {
-				done <- connection.TellStream(ctx, delivery)
-			} else {
-				_, err := connection.CallStream(ctx, delivery)
-				done <- err
-			}
-		}()
-		select {
-		case err := <-done:
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("等待取消=%v", err)
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("%s 等待发送锁未响应取消", mode)
-		}
-	}
-	select {
-	case <-first:
-		t.Fatalf("等待者取消中断了发送者：%v", firstErr)
-	default:
-	}
-	client.stop()
-	<-first
-	if firstErr != nil {
-		t.Fatal(firstErr)
-	}
-	if err := connection.TellStream(t.Context(), Delivery{Route: InstanceRoute("game"), MessageType: "next"}); err != nil {
-		t.Fatal(err)
-	}
-	client.mu.Lock()
-	n := len(client.streams)
-	client.mu.Unlock()
-	if n != 1 {
-		t.Fatalf("等待者取消不应关闭共享流：%d", n)
-	}
-}
-
-func TestStreamOpeningCancellation(t *testing.T) {
-	client := &blockedStreamClient{entered: make(chan struct{}), openRelease: make(chan struct{}), blockOpen: true}
-	connection := &grpcConnection{client: client}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		done <- connection.TellStream(ctx, Delivery{Route: InstanceRoute("game"), MessageType: "open"})
-	}()
-	<-client.entered
-	t.Cleanup(func() { close(client.openRelease) })
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("开流取消=%v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("首次开流未响应操作取消")
-	}
-}
-
-// BenchmarkTellStreamSend 单独观察框架发送路径；不把本地无阻塞传输当成网络吞吐。
-func BenchmarkTellStreamSend(b *testing.B) {
-	client := &blockedStreamClient{}
-	connection := &grpcConnection{client: client}
-	ctx, cancel := context.WithCancel(b.Context())
-	defer cancel()
-	defer func() {
-		connection.streamMu.Lock()
-		s := connection.stream
-		connection.streamMu.Unlock()
-		if s != nil {
-			s.fail(ErrSenderClosed)
-		}
-	}()
+// 同一负载分别使用内存传输替身与 gRPC，分别报告提交耗时和接纳比例。
+func benchmarkTellAdmission(b *testing.B, c *grpcConnection) {
+	ctx := b.Context()
 	delivery := Delivery{Route: InstanceRoute("game"), MessageType: "bench", Payload: make([]byte, 128)}
-	if err := connection.TellStream(ctx, delivery); err != nil {
+	if err := c.TellStream(ctx, delivery); err != nil {
 		b.Fatal(err)
 	}
+	accepted := 0
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
-		if err := connection.TellStream(ctx, delivery); err != nil {
+		err := c.TellStream(ctx, delivery)
+		if err == nil {
+			accepted++
+		} else if !errors.Is(err, ErrTellQueueFull) {
 			b.Fatal(err)
 		}
 	}
+	b.ReportMetric(100*float64(accepted)/float64(b.N), "accepted-%")
+}
+
+func BenchmarkTellStreamSend(b *testing.B) {
+	c := &grpcConnection{client: &blockedStreamClient{}}
+	s, err := c.getCallStream(b.Context())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.fail(ErrSenderClosed)
+	benchmarkTellAdmission(b, c)
 }
 
 func TestStreamOpeningWaiterAndClose(t *testing.T) {
@@ -271,34 +296,5 @@ func TestStreamOpeningWaiterAndClose(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("关闭未中断开流")
-	}
-}
-
-func TestCompletedSendCancellationKeepsSharedStream(t *testing.T) {
-	client := &blockedStreamClient{}
-	connection := &grpcConnection{client: client}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer func() {
-		cancel()
-		connection.streamMu.Lock()
-		s := connection.stream
-		connection.streamMu.Unlock()
-		if s != nil {
-			s.fail(ErrSenderClosed)
-		}
-	}()
-	delivery := Delivery{Route: InstanceRoute("game"), MessageType: "done"}
-	if err := connection.TellStream(ctx, delivery); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	if err := connection.TellStream(t.Context(), delivery); err != nil {
-		t.Fatal(err)
-	}
-	client.mu.Lock()
-	n := len(client.streams)
-	client.mu.Unlock()
-	if n != 1 {
-		t.Fatalf("已完成项的取消关闭了共享流：%d", n)
 	}
 }

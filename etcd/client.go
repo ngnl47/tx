@@ -228,6 +228,20 @@ func (c *Client) CompareAndSwap(ctx context.Context, key string, expectedRevisio
 	return response.Succeeded, nil
 }
 
+// CompareAndSwapWithRequired 写入无租约键，同时比较目标键及依赖键的修订版本。
+// expectedRevision 为零表示创建；required 使用已读到的非零版本，更新或删除都会拒绝写入。
+func (c *Client) CompareAndSwapWithRequired(ctx context.Context, key string, expectedRevision int64, value []byte, required ...KeyValue) (bool, error) {
+	compares := []clientv3.Cmp{clientv3.Compare(clientv3.ModRevision(key), "=", expectedRevision)}
+	for _, item := range required {
+		compares = append(compares, clientv3.Compare(clientv3.ModRevision(item.Key), "=", item.ModRevision))
+	}
+	response, err := c.raw.Txn(ctx).If(compares...).Then(clientv3.OpPut(key, string(value))).Commit()
+	if err != nil {
+		return false, err
+	}
+	return response.Succeeded, nil
+}
+
 func putOptions(leaseID int64) []clientv3.OpOption {
 	if leaseID == 0 {
 		return nil

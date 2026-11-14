@@ -153,8 +153,8 @@ flowchart LR
     Client <-->|TCP / WebSocket| Agent[Agent]
     Agent -->|gRPC 上行流| Game[Game / World / Fightroom Actor]
     Game -->|gRPC 发布流| MsgQ[MsgQ 下行邮箱]
-    MsgQ -->|MailboxStream 下行| Agent
-    Agent -->|同流 Ack 与活动| MsgQ
+    MsgQ -->|Downlink 下行| Agent
+    Agent -->|MailboxStream 控制、Ack 与活动| MsgQ
     Game <-->|本地邮箱 / Core NATS| Other[其他 Actor]
     Game -->|持久任务| JS[JetStream]
     JS -->|消费后调用 Actor| Other
@@ -277,7 +277,7 @@ tx/
 
 ### 运行身份与 SessionID
 
-每次启动生成 `AppID-UUID` 形式的 InstanceID，同进程组合子服务共用，业务按不透明身份使用。Discovery 为成员登记保留独立租约；不再分配 work slot。新 Session 由 Login 调用原有 `CModSessionID().AllocateSessionID(ctx)`，每次独立 Put 并使用成功响应的 etcd revision；编号不编码 InstanceID、时间或逻辑槽位。
+每次启动生成 `AppID-UUID` 形式的 InstanceID，同进程组合子服务共用，业务按不透明身份使用。Discovery 为成员登记保留独立租约；不再分配 work slot。新 Session 由完成选角的 Agent 调用原有 `CModSessionID().AllocateSessionID(ctx)`，每次独立 Put 并使用成功响应的 etcd revision；编号不编码 InstanceID、时间或逻辑槽位。
 
 SessionID 保持 `0 < id <= 2^53-1`，可由 JavaScript 安全整数表示；它不是连续业务序号，也不保证并发响应按编号顺序到达。取消、错误、范围越界或返回前身份失效均不返回成功编号，允许已写入但未返回的编号形成空号；不预取、不自动重试或降级发号。单次写入失败不代表 Discovery 已失去租约。同 Session 断线恢复沿用原编号和既有 Seq/Ack 契约。
 
@@ -375,7 +375,7 @@ CreateSlot 的槽位已存在、PromoteSlot 的旧值不匹配或 CAS 冲突，�
 
 正常释放由 `modules/discovery/slot_release.go` 的 `SlotReleaser` 承接，默认 etcd 实现逐槽核对完整 owner/generation 后 CAS。部分释放成功后可重试剩余记录；迟到释放不覆盖新 owner。释放失败保留发现连接，沿用 Server.Stop 有限重试；启动回滚、致命身份丢失和 PrepareHandoff 不走此分支。组合进程在全部服务已接纳工作及写回结束后才释放，不能由单个子服务提前调用。自定义 SlotStore 若不实现该可选 SPI，仍需显式管理归属。
 
-EtcdSlotStore 在创建和晋升时把目标成员状态与容量快照纳入同一原子检查：只接纳 Starting/Running 成员，支持本实例启动期认领，预检后进入 Draining 的目标不能取得新槽位。普通 SlotRouter 的管理入口额外要求目录中的目标为 Running。存储校验不依赖 SlotRouter 对具体存储类型的断言；直接使用持久 SPI 也不能绕过。自定义 SlotStore 负责实现等价写入契约。空 owner 不计入实例 assignment 配额，Watch 原样保留空闲记录。Generation 不提供 Mongo/Redis 写入隔离，也不是故障接管证明。
+EtcdSlotStore 在创建和晋升时原子复核目标成员与槽位版本：只接纳 Starting/Running 成员，支持本实例启动期认领，预检后进入 Draining 的目标不能取得新槽位。无限额实例只读目标成员并比较这两个键，不扫描目录或受无关槽位写入冲突影响；有限额实例继续把容量快照纳入同一 CAS，查询或写入错误不能回退无限额路径。网络结果未知均直接返回，不重投。普通 SlotRouter 的管理入口额外要求目录中的目标为 Running。存储校验不依赖 SlotRouter 对具体存储类型的断言；直接使用持久 SPI 也不能绕过。自定义 SlotStore 负责实现等价写入契约。空 owner 不计入实例 assignment 配额，Watch 原样保留空闲记录。Generation 不提供 Mongo/Redis 写入隔离，也不是故障接管证明。
 
 ### 部署指定宿主的路由边界
 
@@ -414,24 +414,29 @@ tx/
   → 归属与容量准入 → 同身份合并首次加载
   → 工厂与初始化/激活回调
   → 工厂及初始化/激活回调完成 → Ready → 邮箱顺序消费
-  → 空闲钝化 / ctx.Deactivate / 宿主排水
-  → 拒绝新消息 → 等待已接纳消息 → 卸载与资源清理
-  → 清理完成后释放 activation 名额
+    ├─ 空闲到期且邮箱为空 → 关闭旧激活句柄 → 卸载与资源清理
+    │   ├─ 清理期间未接纳接续消息 → 释放 activation 名额
+    │   └─ 身份级新消息 → 预留下一代初始化额度 → 接纳到原有有界邮箱
+    │       → 旧代清理完成 → 同一 worker 启动新激活 → Ready → 消费邮箱
+    └─ ctx.Deactivate / 宿主排水 → 拒绝新消息 → 排空已接纳工作
+        → 卸载与资源清理 → 释放 activation 名额
 ```
 
 同一 Actor 串行，不同 Actor 可并行；多发送方、跨服务及混合传输不承诺全局顺序。共享无状态 Handler 和协议表只绑定一次，每次调用的身份、GD 状态与生命周期由 MessageContext 传入。
 
+空闲接续保留同一身份的有界邮箱，下一代使用新的激活句柄；旧 Context 的 Post、After 和 Deactivate 不会进入或影响下一代。清理期间接收侧仍执行非阻塞的邮箱准入，邮箱或初始化额度不足时返回错误，不等待卸载，不增加额外缓冲、网络重投或配置项。显式卸载、宿主排水、初始化失败和 panic 不开放该接续窗口；排水前已接纳的下一代工作仍纳入同一 worker 的完成屏障，不能因随后关闸而丢弃。
+
 | 控制入口 | 成功表示什么 |
 | --- | --- |
 | Probe | 观察当前元数据；槽位缺失或正常释放返回 Unloaded，归属不可用仍返回错误；不分配、加载或读未就绪业务字段 |
-| EnsureActivation | 发起/共享加载，返回当前状态；不等于 Ready |
+| EnsureActivation | 发起/共享加载，返回当前状态；Closing 时不创建下一代，不等于 Ready |
 | RetryActivation | 清除已结束失败后再确保加载，不替换正在加载/关闭的激活 |
 | WaitReady | 通过 Probe 等待 Initializing→Ready，不发起加载或重试 |
 | `ctx.Deactivate()` | 请求当前 Actor 卸载；不是删除持久数据或回收全部缓存 |
 
 工厂与初始化回调不附加统一执行 deadline；具体业务 I/O 自行设置期限。调用者等待取消不撤销已开始的加载。框架在回调成功后统一置 Ready，只表达 Actor 通信入口初始化完成；应用放入回调的加载仍须完成。World、Room 业务对象由应用模块管理，生命周期不强制绑定 Actor，业务自行判断是否可用；不增加 feature-ready 或手动 MarkReady。服务 Flush 仍负责必要持久化，完整边界见 [生命周期契约](service-actor-lifecycle.md)。
 
-容量分 activation 与 assignment：前者清理完成释放；后者按稳定归属占位，卸载不释放且要求一实体一槽。数量限额不是内存/CPU 硬保证。详细状态与关闭边界见 [Actor 生命周期](service-actor-lifecycle.md)。
+容量分 activation 与 assignment：前者在没有接续工作且清理完成后释放，空闲接续连续持有同一个 Actor 名额；后者按稳定归属占位，卸载不释放且要求一实体一槽。下一代首次接纳仍须预留 Initializations 额度，等待旧代清理期间也计入该额度；旧代清理完成前不执行新工厂。数量限额不是内存/CPU 硬保证。详细状态与关闭边界见 [Actor 生命周期](service-actor-lifecycle.md)。
 
 ## RPC 与内部调用
 
@@ -446,6 +451,7 @@ tx/
 │   │   ├── Sender                   # TellAccepted / Call / CallStream / TellStream
 │   │   ├── Dialer / Connection      # 连接建立与管理 SPI
 │   │   └── Stream*Connection        # 长流调用与单向发送 SPI
+│   ├── stream_sender.go             # 每实例有界发送队列、即时合批与实际完成
 │   ├── delivery.go
 │   │   ├── Receiver                # 返回接收回执，不隐含业务已完成
 │   │   ├── StreamCallReceiver       # 独立请求并发执行并返回结果
@@ -477,11 +483,13 @@ tx/
 | CallFuture | 本地邮箱并返回 Future | NATS 请求结果协议 | Await 等待业务结果 |
 | Call | 同一结果协议 | 同一结果协议 | 同步等待结果 |
 
-Agent 使用 `CModActorDirect().Tell`，属于上述 Tell 语义的 gRPC 直连实现，不是第五种业务调用。`actor.Teller` 是 `Messenger` 中 Tell 的最小接口；写流成功不表示远端邮箱接纳，发送锁和流控仍可能等待。业务服务之间的普通 Tell 保持本地邮箱 / Core NATS 路径。
+Agent 的 `CModActorDirect().Tell` 在目标流的本地有界发送队列接纳后返回；冷寻址、首次开流仍可能等待。普通业务帧遇容量拒绝（超出单条额度或等待腾位超时）或明确目标不可用时，登记失败、消耗当前连接序号并继续读取。验票、非法命令、Agent 自身停止准入及会话失效沿用原生命周期。内部服务的 Actor Tell 仍走本地邮箱 / Core NATS。
 
-低层 gRPC 发送入口使用 `TellStream` 表示长流单向写入，`TellAccepted` 表示等待接收端 `Receiver.Deliver` 返回接纳回执；`Call` / `CallStream` 等待业务结果。接纳回执确认哪一层由接收适配明确，不能据此推断持久化或业务成功。原生 gRPC 线协议、接收侧分派和邮箱操作保留技术命名，不机械套用四种发送模式。
+低层 `TellStream` 表示普通直连单向提交，`TellAccepted` 等待接收端 `Receiver.Deliver` 的接纳回执，`Call` / `CallStream` 等待业务结果。
 
-共享流的开流与发送等待遵循操作 Context：尚未取得发送权时取消只退出本次等待；已进入 gRPC `Send` 而被流控阻塞时，取消整条共享流并等待 Send 实际返回。同流其他未完成调用可能失败，结果未知、不自动重投；后续新请求重新开流。每条流复用一个取消监视，不逐消息启动 goroutine 或注册取消回调。`CallStream` 已发送、仅等待业务结果时，通常发送按请求编号的取消控制项；控制队列满或发送失败仍可能使共享流失效。取消不证明业务已停止。
+普通 Tell 按本地 OrderKey 选择目标实例的一条 gRPC 连接。Agent 使用已验票的 RoleID，未指定键时使用第一条。每连接一条发送流、一个写协程，仅合并已排队的相邻 Tell，每批最多 16 条 / 64 KiB；单条超过批预算可独发。每目标共 1024 项 / 8 MiB（含正在发送的批次），额度均分，余数按连接下标分配。队满时按 FIFO 等待本地腾位，取调用方期限与 5 秒中更早者。超时返回容量与期限错误；单条超过该连接的字节额度直接拒绝。成功表示本地接纳，写失败不重投。同一发送方依次提交同角色到同目标的消息保序。
+
+Tell 接纳前检查调用方 ctx；接纳后调用方可复用载荷、结束操作。后台写失败时，本批结果未知、尚未发送的项丢弃，均不重投。普通 Tell 的取消不影响同流其他项。Call 和取消控制保留 FIFO 容量等待；Call 排队时取消只移除本项，活跃 Send 的取消仍可终止共享流，已发出的 Call 用请求编号取消结果等待。关闭时先封住本地准入，最多给已接纳 Tell 五秒写出机会，然后结束本地传输并等待写协程退出，无需 Game 确认。
 
 ```text
 内部生成方法 → Identity + Delivery → 归属解析
@@ -516,63 +524,49 @@ workspace/
 
 ### 签票、接入与业务初始化时序
 
-下图横向为参与方，时间从上向下推进。虚线箭头是操作结果，开口箭头是异步投递；`OPENED` 必须被等待，业务 Tell 的完成不等于业务响应到达。
+下图横向为参与方，时间从上向下推进。虚线箭头是操作结果，开口箭头是异步投递；`OPENED` 和独立数据流的绑定 Header 都必须被等待，业务 Tell 的完成不等于业务响应到达。
 
 ```mermaid
 sequenceDiagram
     participant C as 客户端
-    participant L as 应用 Login
+    participant L as Login
     participant A as Agent
-    participant Q as owner MsgQ
-    participant G as 目标 Role Actor
-    C->>L: 认证、选服、选角或借号请求
-    activate L
-    L->>L: 授权、选择 Agent、分配 SID、签票
-    L-->>C: Ticket、Agent 地址、建角资格
-    deactivate L
-    Note over L,Q: 签票不选择 MsgQ、不占位、不终止旧会话
-    C->>A: Handshake(ticket)
-    A->>A: 验票、取得可信身份与准入策略
-    opt 验票通过且定位到角色 owner
-        A->>Q: OPEN(InitRequest, Admission)
-        Q->>Q: 校验准入；成功时协调旧接入关闭并绑定新接入
-        Q-->>A: OPENED：接纳结果
+    participant Q as 角色归属 MsgQ
+    participant G as Game（AccountActor / Role Actor）
+    C->>L: 认证、选服
+    L-->>C: 已确认角色列表、账号接入票据、Agent 地址
+    C->>A: Handshake(账号票据)
+    A-->>C: AccountReady
+    opt 客户端显式建角
+        C->>A: CreateRole(name)
+        A->>G: AccountAt(验票所得目标账号).CreateRole
+        G->>G: AccountActor 分配或复用 RoleID，写 GDUser.PendingRoles
+        G->>G: RoleAt(RoleID).CompleteCreation，幂等创建 GDRole
+        G->>G: 确认 GDUser.Roles，清除对应 Pending
+        G-->>A: 已建角色编号
+        A-->>C: AccountResult(roleID)，沿当前连接直回
     end
-    alt 接纳成功
-        A-->>C: FrameReady
-        Note over C,G: 接入已完成；此时尚未证明角色业务初始化完成
-        C-)A: 应用建角或进入角色请求
-        A-)G: 按可信身份及描述表 Tell 投递
-        Note right of A: 不等待远端逐条接纳或执行回执
-        activate G
-        G->>G: Handler 调用模块，按业务规则建角或读取角色
-        G-)Q: 响应发布器 SendRole，发布独立下行
-        deactivate G
-        Q-)A: MailboxStream 推送 DownMsg
-        A-)C: 业务响应
-        C->>C: 处理响应；按需发起后续初始化查询
-        C-)A: 下行 Ack
-        A-)Q: 同步 Ack，裁剪已确认下行
-    else 本次接入未获接纳
-        A-->>C: HandshakeRejected
-        Note over C,A: 仅拒绝本次尝试，不宣称票据永久失效
-    else 明确永久失效
-        A-->>C: SessionEnded
-        C->>C: 放弃旧票据恢复，需显式重新登录
-    end
-    Note over C,A: 三种结果互斥；未收到结果便断线时，接入结果未知
+    C->>A: RoleLogin(roleID)，仅发一次
+    A->>G: AccountAt(目标账号).SelectRole
+    G-->>A: 已确认角色与出生服
+    A->>A: 分配 SessionID，绑定身份，准备恢复凭据
+    A->>Q: OPEN(SID、角色、TicketOrder)
+    Q-->>A: OPENED，完成独占接纳
+    A->>Q: Downlink(RoleID、SID、CID)，绑定独立数据流
+    Q-->>A: 数据流绑定 Header
+    A-->>C: Ready(roleID、sessionID、recoveryCredential)
+    C-)A: 常规上行
+    A-)G: 投递业务 Actor
+    G-)Q: 发布业务响应或通知
+    Q-)A: 独立 Downlink 推送下行
+    A-)C: DownMsg
+    C-)A: 已处理的下行 Ack
+    A-)Q: MailboxStream ACK，裁剪邮箱
 ```
 
-这里的握手结果帧是 Agent 通过 TCP/WebSocket 返回的 tx 控制帧，不是 Login 的 HTTP 响应，也不是逐条业务消息的确认。
+应用通过 `AccountAccess` 从验签后的账号建立控制请求处理器。账号请求直接在当前连接返回；只有成功选角才进入消息邮箱接入流程。新登录凭据随 Ready 返回，恢复使用原 SID 与 MsgQ 核验。接入失败区分本次拒绝、永久失效和未收到结果的传输错误。
 
-对同一次握手，`Ready`、`HandshakeRejected`、`SessionEnded` 是三个互斥的接入结果，不会依次发送；只有 `Ready` 分支继续业务初始化。`HandshakeRejected` 仅拒绝本次接入，不据此判定票据永久失效；`SessionEnded` 明确当前票据永久失效，应停止用旧票据恢复，由应用显式发起重新登录。未收到明确结果帧便断线或发生网络错误，只能判为接入结果未知，不自动重投。这里的互斥仅针对同一次握手结果：连接就绪后仍可能因顶号、会话终止等原因收到 `SessionEnded`。
-
-
-Login 业务、Claims 编解码及授权留在应用。Login 不选择 MsgQ、不预占会话、不查询在线状态，也不承接退出管理。框架保留不透明身份字节，不解释账号或合服规则。RoleID、WorldID 等路由身份与帧序号不同；生成注解决定目标 Actor 与身份来源。
-
-`FrameReady` 只确认本次 Agent 接入及 MsgQ 邮箱绑定完成，不代表角色已创建、角色数据已加载或业务登录完成，也不等同于 Actor 生命周期的 Ready。此后客户端才发送应用定义的进入角色或建角协议，沿上图的正常上下行链路继续。
-
-框架不识别登录业务命令，也不自动补发初始化请求。当前 txgame 客户端在 Ready 后发送 `Role_Enter`，收到 `Role_EnterResp` 后发送 `Bag_Get`；txgameslg 客户端仅在 Login 返回 `canCreateRole=true` 时发送并等待 `Create_Role`，已有角色跳过建角，不存在自动 `Role_Enter` 步骤。具体调用与包位置分别见 [txgame 登录流程](https://github.com/ngnl47/txgame/blob/master/docs/login_authorization.md)和 [txgameslg 登录流程](https://github.com/ngnl47/txgameslg/blob/main/docs/login_authorization.md)。`send` 返回不等于业务响应已到达，业务初始化失败也不回滚已完成的会话接入。
+txgame 在初次角色 Ready 后由 Agent 投递一次 `Role_Enter`，Game 校验已存在角色并经 MsgQ 发布 `Role_EnterResp`，客户端再按需查询背包。普通上行不能再次触发首次进入。 txgameslg 在角色 Ready 后即可发送普通 Role 或 World 命令，按业务需要加载场景。账号阶段的显式建角已经完成，不再发送角色建角上行。
 
 两组示例采用独占登录。非强制借号选择 `RejectExisting`；本人重新登录或经过应用授权的强制借号选择 `ReplaceExisting`，策略随票据签名。操作者账号仍在应用 Claims 中，不冒充目标角色的账号。框架不识别 GM，也不按协议划分双端广播。
 
@@ -580,14 +574,18 @@ Login 业务、Claims 编解码及授权留在应用。Login 不选择 MsgQ、�
 tx/modules/                         # 以下为 L2 接入与邮箱协作的关键职责导航
 ├── agent/
 │   ├── types.go                    # 项目接入 SPI 与装配选项，包级 GoDoc
-│   │   ├── IdentityResolver        # 验票与可信身份
+│   │   ├── AccountAccess           # 账号验票、同连接控制请求与选角结果
+│   │   ├── IdentityResolver        # 恢复凭据与可信角色身份
 │   │   ├── Dispatcher              # 顺序投递当前连接的上行
 │   │   └── Transport               # 帧读写与物理连接关闭
 │   ├── session.go
 │   │   └── Server
 │   │       ├── Serve / serve       # 单连接入口、流程编排和统一收尾
 │   │       ├── authenticate        # 首帧检查与验票
-│   │       └── openSession         # 定位 MsgQ、登记连接、等待接纳
+│   │       └── openSession         # 定位 MsgQ、登记连接、等待接纳与数据流绑定
+│   ├── session_account.go
+│   │   ├── selectRole              # AccountReady、账号请求循环、选角完成
+│   │   └── handleAccountCommand    # 单次账号请求的准入与释放
 │   ├── session_connection.go
 │   │   └── activeSession           # 单条物理连接的资源
 │   │       ├── run                 # Ready、并行下行和串行上行
@@ -605,7 +603,7 @@ tx/modules/                         # 以下为 L2 接入与邮箱协作的关�
     │   └── SessionConnection       # 路由器拥有的共享连接
     ├── mailbox_stream.go
     │   ├── MailboxStreamSession    # 已接纳的单会话句柄：读、确认、续期、关闭与终止
-    │   └── grpcMailboxStream       # 多 Session 复用流；分派数据及控制回执
+    │   └── grpcMailboxStream       # 多 Session 复用控制流；分派接入与关闭回执
     ├── mailbox_stream_server.go
     │   ├── MailboxStream           # gRPC 服务入口，创建每流私有对象
     │   └── mailboxStreamServer
@@ -613,9 +611,11 @@ tx/modules/                         # 以下为 L2 接入与邮箱协作的关�
     │       ├── readLoop/writeLoop  # 唯一流接收/发送
     │       ├── openSession         # 先登记，再启动接入工作
     │       ├── runSession          # 接纳、撤销协调、OPENED
-    │       ├── forwardDown         # 读取邮箱并提交发送
     │       ├── closeSession        # 解除接入，按需终止逻辑会话
     │       └── close               # 取消本流工作
+    ├── mailbox_downlink.go
+    │   ├── Downlink                # 每个 RoleID/SID/CID 单次绑定，返回绑定 Header
+    │   └── sendDownlink            # 读取一条邮箱消息并写数据流，接受传输背压
     ├── admission.go                # 角色准入、票据水位和撤销协调
     ├── admission_client.go         # 角色级查询/退出，不为离线退出分配新 owner
     ├── role_lifecycle.go           # 替换期间保留归属，正常关闭后条件释放
@@ -630,9 +630,9 @@ tx/modules/                         # 以下为 L2 接入与邮箱协作的关�
 
 `serve` 只编排验票、接入与运行阶段；`activeSession` 持有当前物理连接的资源。接入失败也交给同一收尾入口，初始化期间收到终止请求时先完成既有补偿。运行结束先等待下行写协程实际退出，再注销本地连接、关闭接入并等待 MsgQ 解除绑定确认；普通断线保留逻辑邮箱。主动退出单独等待邮箱终止与在途写结束，再发送 `LoggedOut`，其确认期限不受下行协程结束时取消连接上下文的影响。
 
-同一次握手的接入结果互斥：`Ready` 确认已接受；`HandshakeRejected`（Frame v4 类型 9）仅拒绝本次尝试；`SessionEnded` 表示当前票据永久失效。拒绝控制帧不携带内部错误文本。取消初始化、网络错误或 Ready 前关闭若没有明确结果帧，只能判为结果未知；客户端不把它们转换成应用拒绝，也不自动重投请求。类型 9 需要前后端同步更新；不承诺旧客户端识别新控制帧。
+账号握手先返回 AccountReady；随后 RoleLogin 或恢复握手的接入结果互斥：`Ready` 确认已接受；`HandshakeRejected`（Frame v4 类型 9）仅拒绝本次尝试；`SessionEnded` 表示当前票据永久失效。拒绝控制帧不携带内部错误文本。取消初始化、网络错误或 Ready 前关闭若没有明确结果帧，只能判为结果未知；客户端不把它们转换成应用拒绝，也不自动重投请求。类型 9 需要前后端同步更新；不承诺旧客户端识别新控制帧。
 
-`MailboxStream` 为每条共享流创建一个私有 `mailboxStreamServer`，集中持有流上下文、收发队列和接入表，不拥有逻辑邮箱。单一发送协程写流，接收协程交给主循环分派；OPEN 先登记再异步接纳，解除接入在独立工作中等待，避免阻塞顶号所需的 DETACHED。流退出取消本流工作，底层接收随 gRPC 方法返回结束；取消不替代远端解除接入确认。关键入口的 GoDoc 保留简短流程总览，帮助定位这些并发和完成边界。
+`MailboxStream` 为每条共享控制流创建一个私有 `mailboxStreamServer`，集中持有流上下文、控制收发队列和接入表，不拥有逻辑邮箱。单一发送协程写流，接收协程交给主循环分派；OPEN 先登记再异步接纳，解除接入在独立工作中等待，避免阻塞顶号所需的 DETACHED。每个已接纳接入另建独立 `Downlink`，按完整身份绑定。控制流退出取消它管理的数据流；数据流异常通过控制 ERROR 取消本次接入，Agent 中断阻塞的 socket 写入。取消不替代远端解除接入确认。关键入口的 GoDoc 保留简短流程总览，帮助定位这些并发和完成边界。
 
 共享流两端均按 `RoleID + SessionID + ConnectionID` 登记接入及分派回执。同 Session 恢复时，新旧物理连接可短暂同时登记，由 MsgQ 原有角色准入串行化撤销旧入口与接纳新入口；Agent 的流目录不凭 SessionID 相同提前拒绝。旧 Close 只移除自己的完整身份，已解除句柄的迟到控制完成后不留目录记录。在线 Terminate 的完整身份校验与实际终止共用同一次角色准入，避免等待期间连接已切换而终止恢复后的会话。客户端 socket close 不是远端解除接入屏障，也无需为此添加固定重连延时。
 
@@ -645,7 +645,10 @@ sequenceDiagram
     participant Q as 角色 owner MsgQ
     participant O as 旧 Agent
     participant C as 旧客户端
-    N->>A: 携新票据握手
+    N->>A: 携账号票据握手
+    A-->>N: AccountReady
+    N->>A: RoleLogin(roleID)
+    A->>A: 应用经 AccountActor 核验角色，分配 S2
     A->>Q: OPEN(S2, TicketOrder, Policy)
     alt 非强制且已有有效会话
         Q-->>A: 拒绝占用，不推进票据水位
@@ -662,6 +665,8 @@ sequenceDiagram
         Note over A,Q: 需要撤销时，未收到精确确认不能放行新接入
         Q->>Q: 结束旧邮箱，建立并绑定 S2
         Q-->>A: OPENED(S2)
+        A->>Q: Downlink(RoleID,S2,C2)
+        Q-->>A: 数据流绑定 Header
         A-->>N: Ready
         Note over N,A: 随后执行上图的应用业务初始化
     end
@@ -670,7 +675,7 @@ sequenceDiagram
 
 角色 owner MsgQ 是唯一协调点。复用旧 MailboxStream 定向撤销，不查询全部 Agent、不在 Agent 间广播，也不为顶号迁移 MsgQ。撤销只证明旧接入已关闭，不撤回已经投递到 Actor 的业务，不等待业务执行结束，不销毁 World/Room。
 
-签票不占位。较新票据被接纳后，较早票据不能首次接入或抢回；非强制拒绝不推进水位、不改变旧会话。`TicketOrder` 是应用签入票据的独立顺序字段，两组应用复用本次 etcd 发号值；通用 SessionID 仍是不透明身份。首次接入受 `ExpiresAt` 限制，恢复受当前许可和原邮箱约束。逻辑退出清除当前 SID，但保留已接纳水位，不能随邮箱删除让旧票复活。
+签票不占位。较新票据被接纳后，较早票据不能首次接入或抢回；非强制拒绝不推进水位、不改变旧会话。`TicketOrder` 是应用签入票据的独立顺序字段，两组应用在 Login 签票时单独取 etcd 发号值；通用 SessionID 仍是不透明身份。首次接入受 `ExpiresAt` 限制，恢复受当前许可和原邮箱约束。逻辑退出清除当前 SID，但保留已接纳水位，不能随邮箱删除让旧票复活。
 
 ### 断线与恢复时序
 
@@ -684,12 +689,14 @@ sequenceDiagram
     A->>Q: CLOSE(SID,旧 CID)
     Q-->>A: CLOSED，解除接入完成
     Note right of Q: 保留有效逻辑会话与未确认下行
-    C->>A: Handshake(ticket, Restore=true, Ack)
+    C->>A: Handshake(角色恢复凭据, Restore=true, Ack)
     A->>Q: OPEN(原 SID, 新 CID)
     Q->>Q: 校验现有许可和邮箱，绑定新 CID
     Q-->>A: OPENED
+    A->>Q: Downlink(RoleID,原 SID,新 CID)
+    Q-->>A: 数据流绑定 Header
     A-->>C: Ready
-    Q-)A: 继续推送未确认下行
+    Q-)A: 独立数据流继续推送 Ack 之后的未确认下行
     A-)C: DownMsg
     Note over C,Q: 不执行新登录替换、不自动重投旧上行或初始化请求
 ```
@@ -708,7 +715,7 @@ sequenceDiagram
         Q->>Q: 精确终止会话与邮箱
         Q-->>A: TERMINATED
     else 客户端已断线
-        C->>A: 新物理连接，首帧 Logout(ticket)
+        C->>A: 新物理连接，首帧 Logout(角色恢复凭据)
         A->>A: 验票；只查既有 owner，不执行 Acquire
         A->>Q: TerminateLogicalSession(RoleID, SID)
         Q->>Q: 终止指定 SID，必要时确认旧接入关闭
@@ -735,19 +742,21 @@ sequenceDiagram
 
 UpSeq 不进入业务 Delivery、MessageContext 或 MsgQ。客户端不保存上行重放队列，服务端不发送上行 FrameAck；FrameReady/DownMsg 的 Ack 固定为零。跨 Game/World 的响应按实际进入 MsgQ 的顺序编号，不保证匹配上行先后。
 
-## MsgQ 下行邮箱与共享流
+## MsgQ 下行邮箱与控制数据分离
 
 ```text
 tx/
-└── modules/msgq/           # [L2] 下行邮箱与会话组件
-    ├── mailbox.go         # 内存队列
-    ├── session.go         # Session 绑定与路由
-    ├── role.go            # Role 归属契约与路由
-    ├── session_redis.go   # Session 短期归属
-    ├── role_redis.go      # Role 短期归属
-    ├── mailbox_stream.go  # Agent 与 MsgQ 的接入控制及下行共享流
-    ├── publish_stream.go  # 业务服务向 MsgQ 的发布流
-    └── sender.go          # 下行发送入口
+└── modules/msgq/                 # [L2] 下行邮箱与会话组件
+    ├── mailbox.go               # 内存队列、下行编号与 Ack 裁剪
+    ├── session.go               # Session 绑定与路由
+    ├── role.go                  # Role 归属契约与路由
+    ├── session_redis.go         # Session 短期归属
+    ├── role_redis.go            # Role 短期归属
+    ├── mailbox_stream.go        # Agent 的共享控制流及独立数据流句柄
+    ├── mailbox_stream_server.go # MsgQ 的接入、撤销和关闭控制
+    ├── mailbox_downlink.go      # 每个接入的独立下行流，直接读取邮箱
+    ├── publish_stream.go        # 业务服务向 MsgQ 的发布流
+    └── sender.go                # 下行发送入口与会话建流
 ```
 
 MsgQ 是下行会话层，不是所有服务 RPC 的中转。Redis 保存 Session binding 和 Role owner，消息正文只驻留当前 MsgQ 内存；不承诺 MsgQ 崩溃后的未确认消息持久恢复。
@@ -757,17 +766,79 @@ Game / World / Fightroom
   → Sender 的有界发布队列 → gRPC 发布流
   → owner MsgQ：Role 扇出多个 Session / 精确 Session
   → 邮箱编号 DownSeq、保留未确认消息
-  → Agent 发起的 MailboxStream 推送下行
-  → Agent 写客户端 → 客户端处理后上传 Ack
-  → 同一 MailboxStream 回传 Ack → MsgQ 裁剪
+  → 每个接入的独立 Downlink 推送下行
+  → Agent Recv → 写客户端 → 写完后继续 Recv
+  → 客户端处理后上传 Ack
+  → Agent 校验并登记本次接入的最新 Ack → 共享 MailboxStream 写出 → MsgQ 裁剪
 ```
 
-SendRole/SendSession 是异步提交边界，成功不表示 MsgQ 已入队。MailboxStream 由 Agent 创建，双向复用多个 Session；仅低频接入、撤销、解除接入和退出等待专用完成回执，Ack、Renew 与下行推送保持单向热路径，不扩展通用 Call/Tell/Future API。MsgQ 在有数据时发送，无逐消息 Rec 往返。仅合并已排队消息的优化不增加等待窗口，不把固定凑批量当业务协议要求。
+`SendRole/SendSession` 是异步提交边界，成功不表示 MsgQ 已入队。Agent 与每个 MsgQ 实例复用一条双向 `MailboxStream` 控制流，承载多个 Session 的 OPEN/OPENED、ACK、RENEW、CLOSE/CLOSED、REVOKE/DETACHED、TERMINATE/TERMINATED 和 ERROR。下行正文不再经过共享控制流，而由同一 gRPC 连接上的 `Downlink(SessionHeader)` 独立服务端流发送。低频接入、撤销、解除接入和退出等待专用完成回执；Ack、Renew 和下行数据不增加逐条成功回执，不扩展通用 Call/Tell/Future API。
 
-MailboxStream 与 PublishStream 的首次建立及断流重建都属于连接所有者：锁外只建立一次，并发请求共享结果，各自的 ctx 只取消等待，不取消其他会话共用的流。关闭连接会取消建流并拒绝新请求；迟到结果直接清理，不重新装入已关闭连接。已接纳的发布队列仍沿用既有排水与失败语义，不增加逐条回执或自动重投。
+Agent 接受的累计 Ack 记录在当前接入句柄上。独立 Ack 帧直接登记，上行捎带的 Ack 在投递 Game 前登记。每个接入最多占一个待发位置，后续水位可以覆盖待发值；第一次登记立即唤醒共享写协程。同值（包括 0）在上一次取走后仍可登记，以便 MsgQ 刷新活动时间。写协程在锁内摘取水位、锁外发送，其他接入按 FIFO 取得机会。真正释放消息条数与字节的是 MsgQ 的 `Confirm`，裁剪前发布超过容量仍执行原溢出策略。
+
+Game 的 `SendRole/SendSession` 共用每目标 256 项待发额度，按连接分配。精确会话发布从已有的 SID 路由缓存取得 RoleID，两类发布按同一 RoleID 固定选连接，无逐消息远端查询。每连接一个写协程，通过 `PublishBatchStream` 只合并已经排队的消息（最多 16 条 / 64 KiB，超批预算的单条独发）。队满时在本地按 FIFO 等待腾位，遵守调用方取消与最多 5 秒的准入期限。超时可用 errors.Is 判断 ErrPublishQueueFull 和 context.DeadlineExceeded。旧归属拒绝仅失效匹配缓存；传输中断不重投。正常关闭先封住准入、唤醒等待者，再限时排空已接纳项。
+
+Bee/Ant 的 ConnectionsPerTarget 控制两段发送连接数，两组应用从 runtime.cmods.rpc.connectionsPerTarget 读取。缺省或 0 使用 5，可设 1～256；总额度保持不变。万连验收模板显式使用 2。Agent 与 MsgQ 的会话控制流、每个接入的 Downlink 和客户端 Ack 保持各自的生命周期。
+
+正常吞吐验收要求每个 Agent 的 `tx_rpc_tell_queue_full_total`、每个 Game/World 的 `tx_actor_tell_mailbox_full_total` 与 `tx_msgq_publish_queue_full_total` 均为零。故意填满队列的功能测试另行验证丢帧；正常负载仍以完整计划分母、实际业务响应和既有 P99 门槛判定。
+
+普通 `CLOSE` 在原流可写时先送出该 CID 最后的待发水位，再等待 `CLOSED`。收到 `REVOKE` 或主动 `TERMINATE` 时撤下对应句柄的待发项；已取走的 Ack 仍携带原 Header。共享流失败时其待发项随流释放。原 SID 重连由客户端在握手中携带已消费的 Ack，MsgQ 校验后回放其后的现存下行，新登录的 SID 从新邮箱开始。
+
+每个 `RoleID + SessionID + ConnectionID` 只允许绑定一次数据流。`OpenMailboxStream` 先等待 OPENED，再建立 Downlink 并等待绑定 Header，成功后 Agent 才向客户端发 Ready。发送端一次只取邮箱里已经存在的最多 5 条消息，不等批；合包按 64 KiB 载荷预算切分，超出预算的单条消息单独发送，原有 gRPC 单消息大小限制仍适用。Agent 由单一下行消费方读取一包，TCP 复用最多 5 帧的即时合写，WebSocket 保持逐帧写入；本包消费完才读取下一包。慢客户端耗尽该流的传输窗口后，背压传到对应 MsgQ 数据流；其他 Session 的接收与控制不等待这个 socket。
 
 ```text
-新 Login：签发 S2 票据，不影响 S1/C1 → S2 接入 Agent 完成替换 → S2/C2 空邮箱
+接入：OPEN → OPENED → Downlink(完整身份) → 绑定 Header → Ready
+运行：MsgQ 已有消息（最多 5 条）→ Downlink.Send → Agent.Recv
+                                      → 消费当前包并写 socket → 下一次网络 Recv
+确认：客户端 Ack → Agent → MailboxStream ACK → MsgQ 裁剪邮箱
+```
+
+Agent 不再维护 64 条 Session 接收队列，也不发送 CREDIT。`TryRecv` 只消费当前已解码包中的剩余消息，不能触发下一次网络读取；没有后台预读、定时等批或按客户端 Ack 保留的第二份邮箱。5 帧是沿用已有 TCP 合写预算，不是针对 20/50 新拟合的最优值。gRPC/HTTP2/TCP 仍有有限的传输缓冲；这不是零缓冲，也不能替代按客户端 Ack 保留和裁剪消息。MsgQ 拨号器沿用原型的静态接收窗口：每流 64 KiB、连接 1 MiB，作为本地验证起点，尚未寻找生产最优值。邮箱仍保持示例的 1024 条 / 8 MiB 配置。资源、吞吐与 CPU 结论以[本轮接线验收](independent-downlink-acceptance-20261110.md)为准；原型资源增量已在部署预算内，不据此否决独立流，也不据此宣称已达到万连 20/50。
+
+### 为什么保留共享控制流
+
+控制与数据分离用于隔离单个慢 Session 的背压：`MailboxStream` 始终消费接入、撤销和关闭控制；`Downlink` 可以随该 Session 的客户端 Socket 写阻塞而停止读取。每个 Agent 与 MsgQ 实例间共用一条控制流，各 Session 独占数据流，底层仍复用同一 gRPC 连接，不为每个 Session 增加一条控制流或 TCP 连接。
+
+当前 `Downlink` 是服务端单向流。技术上可以改成双向流，把 Agent→MsgQ 的 Ack、Renew 放入反方向；但双向收发不会为同一方向的消息增加优先级。如果 MsgQ→Agent 的 DATA 与 REVOKE、CLOSED、TERMINATED 共用一个有序接收通道，Agent 停止 Recv 时，无法越过前面的 DATA 单独读取顶号通知或关闭回执。
+
+```text
+同流承载控制与数据：
+  客户端停读 → Agent 写 Socket 阻塞 → 暂停该流 Recv
+  MsgQ → DATA → DATA → REVOKE / CLOSED
+                        └─ 控制也等待读取，不能越过已排在前面的 DATA
+
+当前分离方案：
+  Downlink：      客户端停读 → Agent 暂停 Recv → 本 Session 背压
+  MailboxStream：MsgQ 发 REVOKE → Agent 关闭旧 CID 准入并关闭 Socket
+                              → 中断阻塞写、取消该接入 → 回复 DETACHED
+                              → MsgQ 确认旧接入解除，继续新接入
+  普通关闭：     Agent 停上行并等待下行退出 → CLOSE → CLOSED（保留邮箱）
+  主动退出：     Agent 停上行 → TERMINATE → TERMINATED → 等待在途写退出 → LoggedOut → 关闭 Socket
+```
+
+持续读取混合流以寻找控制帧，会要求另外缓存或丢弃先到的业务数据；这不符合当前不增加应用接收队列、未确认消息仍由 MsgQ 保留的约定。仅结束远端 RPC 也不能替代解除接入确认：Agent 可能仍阻塞在 Socket 写入、尚未调用 Recv 取得终止状态。控制流独立读取 REVOKE 或 ERROR，才能驱动本地取消和连接关闭；随后仍按完整 RoleID/SID/CID 确认，避免旧连接影响新接入。
+
+这个取舍保留了两条流之间的绑定与关闭协调，换取无需 CREDIT 或第二套应用数据队列的慢端隔离。独立控制通道隔离的是 Session 数据背压，并不保证底层 TCP 断开时控制仍可达；连接故障继续按既有超时、关闭与恢复契约处理。后续若评估合并为单个双向流，必须同时证明慢端停读时撤销通知和精确关闭确认仍能推进，不能只修改 RPC 的流方向。
+
+### 双流生命周期
+
+| 正常生命周期场景 | 完成边界 |
+| --- | --- |
+| OPEN 成功，Downlink 尚未绑定 | 不返回 Ready；建流失败清理未完成接入 |
+| Downlink 异常，控制流仍在 | 经控制 ERROR 取消接入，Agent 关闭 socket，避免在线但无下行 |
+| 控制流结束 | 取消它管理的所有数据流，单条数据流不关闭共享连接 |
+| 顶号或同 Session 重连 | 撤销旧 CID 的接入及数据流；收到精确 DETACHED 后接纳新 CID |
+| 普通 Close | Agent 先停上行并结束下行，再等待 CLOSED；保留逻辑邮箱供原 SID 回放 |
+| Logout | 等待 TERMINATED 后返回 LoggedOut，逻辑邮箱不再用于恢复 |
+
+控制流断开、数据流 EOF 或本地取消都不是远端解绑确认，不能据此卸载逻辑邮箱。正常 CLOSE/TERMINATE 取消数据流时不重复上报异常。反复恢复复用底层连接，但旧数据流及接入资源必须退出，不随恢复次数积累。
+
+共享 `MailboxStream` 与 `PublishBatchStream` 的首次建立及断流重建由连接所有者管理：锁外只建立一次，并发请求共享结果，各自的 ctx 只取消等待，不取消其他会话共用的流。独立 Downlink 属于当前接入，不与其他 Session 共用生命周期。关闭连接会取消建流并拒绝新请求；迟到结果直接清理，不重新装入已关闭连接。已接纳的发布队列沿用既有排水与失败语义，不增加逐条回执或自动重投。
+
+控制/数据拆分变更了 Agent/MsgQ 内部协议，升级需协调更新两端，不承诺与旧共享数据流或 CREDIT 版本混用。客户端帧与原 SID 恢复契约不变；新登录建立新邮箱，不把杀后台后的重新登录视为旧邮箱恢复。
+
+```text
+新 Login：签发账号票据，不影响 S1/C1 → Agent 选角后分配 S2 并完成替换 → S2/C2 空邮箱
 弱网恢复：S1/C1 → Restore S1/C2 → 原 owner 未确认下行
 旧连接迟到的 Ack / 管理操作 → ConnectionID 校验拒绝
 owner 或原邮箱已丢失 → 恢复失败 → 业务重新登录/状态重同步

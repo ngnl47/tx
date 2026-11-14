@@ -22,7 +22,8 @@ type ActivationStatus struct {
 	Failure         *RemoteError `json:",omitempty"`
 }
 
-// ActivationLimits 的零上限不限制；Actors 包含初始化、运行和清理中的全部激活。
+// ActivationLimits 的零上限不限制；Actors 包含初始化、运行和清理中的身份名额。
+// Initializations 包含已接纳并等待旧代清理的下一代预留，接续不重复占 Actor 名额。
 // Admit 是锁内轻量只读准入，不能执行 I/O 或回调 Runtime；不阻断已有激活。
 type ActivationLimits struct {
 	Actors          int
@@ -87,7 +88,7 @@ func (r *Runtime) statusLocked(id Identity) ActivationStatus {
 		if e.closed {
 			state = Closing
 		}
-		return ActivationStatus{State: state, PendingMessages: len(e.queue)}
+		return ActivationStatus{State: state, PendingMessages: len(e.mailbox.queue)}
 	}
 	if failure := r.failures[id]; failure != nil {
 		copy := *failure
@@ -104,6 +105,12 @@ func (r *Runtime) CheckActivationCapacity(id Identity) error {
 		return ErrDraining
 	}
 	if e := r.entries[id]; e != nil {
+		if e.idleClosing && !e.mailbox.closed {
+			if e.next == nil {
+				return r.checkInitializationCapacityLocked()
+			}
+			return nil
+		}
 		if e.closed {
 			return ErrDeactivated
 		}
@@ -113,8 +120,15 @@ func (r *Runtime) CheckActivationCapacity(id Identity) error {
 }
 
 func (r *Runtime) checkCapacityLocked() error {
+	if r.limits.Actors > 0 && len(r.entries) >= r.limits.Actors {
+		return ErrCapacity
+	}
+	return r.checkInitializationCapacityLocked()
+}
+
+func (r *Runtime) checkInitializationCapacityLocked() error {
 	l := r.limits
-	if (l.Actors > 0 && len(r.entries) >= l.Actors) || (l.Initializations > 0 && r.initializing >= l.Initializations) || (l.Admit != nil && !l.Admit()) {
+	if (l.Initializations > 0 && r.initializing >= l.Initializations) || (l.Admit != nil && !l.Admit()) {
 		return ErrCapacity
 	}
 	return nil

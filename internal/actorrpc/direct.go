@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/internal/actorhost"
+	txmetrics "github.com/ngnl47/tx/metrics"
 	txactor "github.com/ngnl47/tx/modules/actor"
 	actorpb "github.com/ngnl47/tx/modules/actor/pb"
 	"github.com/ngnl47/tx/modules/discovery"
@@ -33,7 +34,7 @@ func decodeDirectResult(response rpc.Result) (*actorpb.Result, error) {
 	return &result, ResultError(&result)
 }
 
-// DirectTransport 以目标实例为单位复用长流；Tell 单向写入，Call 保留逐项结果。
+// DirectTransport 以目标实例为单位复用长流；Tell 提交本地发送队列，Call 等待逐项结果。
 type DirectTransport struct {
 	Sender          *rpc.Sender
 	SourceInstance  string
@@ -54,8 +55,8 @@ func (d *DirectTransport) Tell(ctx context.Context, target actorhost.Target, del
 	if err != nil {
 		return err
 	}
-	err = d.Sender.TellStream(ctx, rpc.Delivery{Route: rpc.InstanceRoute(target.Instance), MessageType: "actor.streamsubmit", Payload: data})
-	if err != nil && ctx.Err() == nil {
+	err = d.Sender.TellStream(ctx, rpc.Delivery{OrderKey: uint64(delivery.GetIdentity().GetRoleId()), Route: rpc.InstanceRoute(target.Instance), MessageType: "actor.streamsubmit", Payload: data})
+	if err != nil && ctx.Err() == nil && !errors.Is(err, rpc.ErrTellQueueFull) {
 		d.invalidate(target)
 	}
 	return err
@@ -143,6 +144,9 @@ func (r *directReceiver) SubmitStream(ctx context.Context, request rpc.Delivery)
 	}
 	_, err = r.runtime.SubmitWithReply(target.Identity, delivery, func(_ any, err error) { reject(err) })
 	if err != nil {
+		if errors.Is(err, actorhost.ErrMailboxFull) {
+			txmetrics.RecordActorTellMailboxFull()
+		}
 		reject(err)
 	}
 	return err

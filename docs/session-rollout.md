@@ -94,7 +94,7 @@ schema v2 的 `normalCompletion` 要求正常运行总计及两个分组都达�
 | 发布对象 | 受影响会话应发生什么 | 恢复方式与判定 | 不保证的内容 |
 | --- | --- | --- | --- |
 | Login | 已建会话不依赖 Login 在线，业务连接保持 | 一台停止期间，经另一台完成有限新登录；替换实例就绪后也能签票接入。原会话 SID/CID/MsgQ owner 不变 | 不假设客户端自动故障转移 Login HTTP 地址；不对停止端点做无界重试 |
-| Agent | 原物理连接关闭，MsgQ 尚存的逻辑邮箱保留 | 同地址替换 Agent 就绪后，以验签有效且仍被 MsgQ 接纳的原票据显式 reconnect；SID 不变、CID 更新、Agent InstanceID 更新、MsgQ owner 不变；离线有限通知可续接，发送新业务请求成功 | 不把 InstanceID 变化直接解释为必须重登；恢复不依赖首次接入票据到期，但必须原会话有效；不承诺任意不同地址均可达。不重放旧上行 |
+| Agent | 原物理连接关闭，MsgQ 尚存的逻辑邮箱保留 | 同地址替换 Agent 就绪后，以验签有效且仍被 MsgQ 接纳的角色恢复凭据显式 reconnect；SID 不变、CID 更新、Agent InstanceID 更新、MsgQ owner 不变；离线有限通知可续接，发送新业务请求成功 | 不把 InstanceID 变化直接解释为必须重登；恢复不依赖首次接入票据到期，但必须原会话有效；不承诺任意不同地址均可达。不重放旧上行 |
 | MsgQ | 其 owner 释放，旧邮箱不可继续恢复；其他 MsgQ 的会话保持 | 对旧 SID 做一次显式恢复检查，必须得到应用拒绝；随后正常 Login，以同角色新 SID 接入存活 MsgQ，业务初始化完成后继续未来计划请求；替换 MsgQ 就绪不搬回现有会话 | 不迁移旧邮箱或未确认下行，不把拒绝恢复解释为可重投旧业务，不因普通流重连成功推断邮箱存在 |
 
 Agent 场景增加少量已知内容的离线通知，验证旧邮箱续接，与持续流量样本分开。首次接入须在票据有效期内，恢复须在原邮箱有效边界内；本轮不增加票据过期或邮箱溢出场景。
@@ -136,7 +136,7 @@ SLG Rename 沿用正式持久化链路。停止发流并结算样本期限后，
 ./cmd/cluster-e2e.sh --session-rollout
 ```
 
-默认总期限 15 分钟，不能与其他故障、合服模式混用。依赖准备与选项以各工程 README 为准：[txgame](https://github.com/ngnl47/txgame/blob/main/README.md)、[txgameslg](https://github.com/ngnl47/txgameslg/blob/main/README.md)。
+默认总期限 15 分钟，不能与其他故障、合服模式混用。依赖准备与选项以各工程 README 为准：[txgame](https://github.com/ngnl47/txgame/blob/master/README.md)、[txgameslg](https://github.com/ngnl47/txgameslg/blob/main/README.md)。
 
 输出包含 `session-rollout-summary.json`、`session-rollout-windows.json`、各窗口的 `server-evidence.json`、客户端 `result.json` 和 `processes/*.rollout-exit.json`。SLG 另外保留 `session-rollout-persistence.json`，核对 120 个角色的最终标记、RoleID、OriginServerID，以及 World 最终数据和非零文档版本。退出证据来自真实进程 Wait，期限耗尽不能记为正常退出。
 
