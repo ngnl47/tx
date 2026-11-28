@@ -21,7 +21,7 @@ func TestEtcdRuntimeRecoversAfterCompaction(t *testing.T) {
 	if endpoint == "" {
 		t.Skip("设置 TX_ETCD_COMPACTION_ENDPOINT 指向独占 etcd 后运行压缩验收")
 	}
-	for _, target := range []string{"instances", "slots"} {
+	for _, target := range []string{"instances"} {
 		t.Run(target, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
@@ -35,14 +35,14 @@ func TestEtcdRuntimeRecoversAfterCompaction(t *testing.T) {
 				}
 			})
 			root := "/tx/tests/compaction/" + uuid.NewString()
-			memberPrefix, slotPrefix := root+"/instances/", root+"/slots/"
+			memberPrefix := root + "/instances/"
 			issuer := root + "-session-ids/issuer"
 			gate := &compactionClientGate{
 				KV: raw.KV, Watcher: raw.Watcher, target: root + "/" + target + "/",
 				firstWatch: make(chan int64, 1), resumeWatch: make(chan struct{}),
 				compacted: make(chan clientv3.WatchResponse, 1), watches: make(chan string, 8),
 				snapshots: make(chan string, 2), reads: make(map[string]int),
-				rebuild: map[string]chan struct{}{memberPrefix: make(chan struct{}), slotPrefix: make(chan struct{})},
+				rebuild: map[string]chan struct{}{memberPrefix: make(chan struct{})},
 			}
 			raw.KV, raw.Watcher = gate, gate
 			t.Cleanup(func() {
@@ -72,11 +72,6 @@ func TestEtcdRuntimeRecoversAfterCompaction(t *testing.T) {
 					t.Errorf("关闭运行身份: %v", err)
 				}
 			})
-			slots := runtime.AuthoritativeSlots().(*EtcdSlotStore)
-			initial := SlotAssignment{SlotID: "world-1", RuntimeInstanceID: runtime.Identity().InstanceID, Generation: 1}
-			if err := slots.CreateSlot(ctx, initial); err != nil {
-				t.Fatal(err)
-			}
 			allocator, err := sessionid.NewEtcdAllocator(client, issuer)
 			if err != nil {
 				t.Fatal(err)
@@ -108,20 +103,14 @@ func TestEtcdRuntimeRecoversAfterCompaction(t *testing.T) {
 					t.Error("Watch 未在清理期限内退出")
 				}
 			})
-			for range 2 {
+			for range 1 {
 				waitCompactionEvent(t, ctx, gate.watches, "首轮 Watch")
 			}
 			startRevision := waitCompactionEvent(t, ctx, gate.firstWatch, "延迟的 Watch")
 			if err := runtime.WaitReady(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := runtime.Slots().ResolveSlot(ctx, initial.SlotID); err != nil || got != initial {
-				t.Fatalf("首轮槽位快照: %+v, %v", got, err)
-			}
 			if err := runtime.MarkDraining(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := slots.ReleaseSlot(ctx, initial); err != nil {
 				t.Fatal(err)
 			}
 			compactRevision := allocate()
@@ -136,47 +125,34 @@ func TestEtcdRuntimeRecoversAfterCompaction(t *testing.T) {
 			if !errors.Is(response.Err(), rpctypes.ErrCompacted) || response.CompactRevision < startRevision {
 				t.Fatalf("未收到目标 Watch 的压缩错误: %+v, %v", response, response.Err())
 			}
-			for range 2 {
+			for range 1 {
 				waitCompactionEvent(t, ctx, gate.snapshots, "恢复快照屏障")
 			}
-			if _, found := runtime.Directory().LookupInstance(initial.RuntimeInstanceID); found {
+			if _, found := runtime.Directory().LookupInstance(runtime.Identity().InstanceID); found {
 				t.Fatal("压缩后仍可读取旧成员目录")
-			}
-			if _, err := runtime.Slots().ResolveSlot(ctx, initial.SlotID); !errors.Is(err, ErrSlotDirectoryUnavailable) {
-				t.Fatalf("压缩后槽位目录未失效: %v", err)
 			}
 			allocate()
 			close(gate.rebuild[memberPrefix])
-			close(gate.rebuild[slotPrefix])
 			if err := runtime.WaitReady(ctx); err != nil {
 				t.Fatal(err)
 			}
-			released := SlotAssignment{SlotID: initial.SlotID, Generation: 2}
-			if member, found := runtime.Directory().LookupInstance(initial.RuntimeInstanceID); !found || member.Status != StatusDraining {
+			if member, found := runtime.Directory().LookupInstance(runtime.Identity().InstanceID); !found || member.Status != StatusDraining {
 				t.Fatalf("恢复后的成员不是新快照: %+v, found=%t", member, found)
 			}
-			if got, err := runtime.Slots().ResolveSlot(ctx, initial.SlotID); err != nil || got != released {
-				t.Fatalf("恢复后的槽位不是新快照: %+v, %v", got, err)
-			}
-			// 再产生两类增量，确认恢复后仍持续消费真实 Watch。
+			// 再产生成员增量，确认恢复后仍持续消费真实 Watch。
 			if err := runtime.MarkRunning(ctx); err != nil {
-				t.Fatal(err)
-			}
-			next := SlotAssignment{SlotID: initial.SlotID, RuntimeInstanceID: initial.RuntimeInstanceID, Generation: 3}
-			if err := slots.PromoteSlot(ctx, released, next); err != nil {
 				t.Fatal(err)
 			}
 			ticker := time.NewTicker(10 * time.Millisecond)
 			defer ticker.Stop()
 			for {
-				member, found := runtime.Directory().LookupInstance(initial.RuntimeInstanceID)
-				got, err := runtime.Slots().ResolveSlot(ctx, initial.SlotID)
-				if found && member.Status == StatusRunning && err == nil && got == next {
+				member, found := runtime.Directory().LookupInstance(runtime.Identity().InstanceID)
+				if found && member.Status == StatusRunning {
 					break
 				}
 				select {
 				case <-ctx.Done():
-					t.Fatalf("恢复后未观察到新增量: member=%+v found=%t slot=%+v err=%v", member, found, got, err)
+					t.Fatalf("恢复后未观察到新增量: member=%+v found=%t", member, found)
 				case <-ticker.C:
 				}
 			}

@@ -1,6 +1,6 @@
 # 工程约定与接入检查
 
-适用于 tx、txgen、txgame、txgameslg 及配套客户端。本文集中维护可执行的接入约定和适用范围；机制细节通过链接引用现有契约，不复制实现手册。各工程 AGENTS.md 只补充目录、业务和环境约束；Skill 只提供检查流程，不另存规则正文。
+适用于 tx、txgen、txgame 及 txclient；已退役 SLG 工程只保留历史记录。本文集中维护可执行的接入约定和适用范围；机制细节通过链接引用现有契约，不复制实现手册。各工程 AGENTS.md 只补充目录、业务和环境约束；Skill 只提供检查流程，不另存规则正文。
 
 审查时先确认对象归属和调用路径，再选择适用条目。防御依据、单次边界校验和错误处理统一遵循[边界防御与语义保持降级](architecture_audit_standard.md#4-边界防御与语义保持降级)，方法拆分遵循[剃刀原则与复用边界](architecture_audit_standard.md#剃刀原则与复用边界)，本页不重复维护。
 
@@ -10,10 +10,11 @@
 ## EC-01 工程职责与生成源
 
 - tx 提供通用契约和运行时；业务身份、玩法、合服规则及项目组合留在应用。txgen 负责输入校验与生成，不承接数据库和事务运行时。
-- 两组应用独立示例，不互相 import。生成错误修改输入或模板，并验证完整生成包，不能手改 server/gen 或客户端生成产物。
+- 依赖只能由示例指向 tx。tx 的代码、测试、Go 模块及构建工具不引用示例源码或资产；真实业务回归放在 txgame。临时原型使用独立夹具，并在相应正式替换批次转为回归或删除。
+- 生成错误修改输入或模板，并验证完整生成包，不能手改 server/gen 或客户端生成产物。txgameslg/txclientslg 不再参与活动生成和回归。
 - 不以统一外观为由删除确有语义差异的路径或必要 SPI；不为少传一个 ctx 引入隐式协程变量、可选 ctx 或第二套 GD 查询包装。
 
-依据：[层级与 API](architecture_audit_standard.md#依赖层级基线)、两组 [txgame AGENTS](https://github.com/ngnl47/txgame/blob/master/AGENTS.md) / [txgameslg AGENTS](https://github.com/ngnl47/txgameslg/blob/main/AGENTS.md)。
+依据：[层级与 API](architecture_audit_standard.md#依赖层级基线)、[txgame AGENTS](https://github.com/ngnl47/txgame/blob/master/AGENTS.md)。
 
 <a id="ec-02"></a>
 ## EC-02 模块入口与资源归属
@@ -23,11 +24,11 @@
 - Handler 按 Actor 匿名内嵌业务片段、整组绑定一次，不保存当前玩家或请求状态；Handler 通过模块公开入口使用业务能力。
 - 独立业务模块通过公开薄入口协作，同进程子服务可以显式复用这些入口。同一业务聚合内部的组件可以经明确接口或导出方法单向组合，方法和规则保留在所属实体或组件中；不得绕过状态访问、并发与生命周期边界，不以 internal 包之间存在 import 本身判定违规。
 - CMod 显式声明，启动绑定一次；资源型模块必须能随启动重建和关闭，不用永久 sync.Once 固定旧 Provider。跨子服务模块复用不转移 Sender、订阅或存储连接所有权。
-- Bee/Ant 各自门面和 L4 注册适配的独立实现遵循[审计标准的复用边界](architecture_audit_standard.md#剃刀原则与复用边界)，不因当前代码相同要求合并；这不改变底层资源的唯一所有者。
+- 统一服务声明、按服务选择 CMod、服务级 Node 与进程共享资源的所有权遵循[审计标准的复用边界](architecture_audit_standard.md#剃刀原则与复用边界)；应用清单负责登记，各服务负责自己的装配。
 - 常规框架能力通过受限接口隔离资源管理权；明确开放的原生高级句柄遵循其调用约定。Mongo 官方句柄可取得共享 Client，但调用方不得关闭它；不为隐藏驱动管理方法重新包装整套查询接口。
 - World、Room 的创建、加载和销毁由应用模块管理，不强制绑定 Actor 生命周期；模块可以按业务身份持有对象，不能把多个实体合并为单个全局对象。直接调用模块仍须遵守实体访问边界，不能替代 Actor 邮箱或 Procedure。
 
-依据：[启动绑定](runtime-access.md#启动绑定)、[txgame 装配](https://github.com/ngnl47/txgame/blob/master/docs/runtime.md#模块装配与统一访问)、[SLG 装配](https://github.com/ngnl47/txgameslg/blob/main/docs/design.md#业务模块与共享-handler)。
+依据：[启动绑定](runtime-access.md#启动绑定)、[txgame 装配](https://github.com/ngnl47/txgame/blob/master/docs/runtime.md#模块装配与统一访问)。
 
 <a id="ec-03"></a>
 ## EC-03 操作上下文
@@ -44,7 +45,7 @@
 | 路径 | 读取与修改入口 | 不应误判为违规的情况 |
 | --- | --- | --- |
 | 启用 EntityCache 的共享 GD | 普通读取 SnapshotGD*；有效 Procedure 内 FindGD*，经 Store 受控修改 | 事务内 Snapshot 可复用锁读取自己的修改 |
-| 无缓存或显式排除的存储权威记录 | 显式 ctx 的生成查询及应用 db 存取；条件更新等遵守存储契约 | txgame 无缓存；GDUser/GDServer 不是为了满足缓存规则而强制纳入 Procedure |
+| 无缓存或显式排除的存储权威记录 | 显式 ctx 的生成查询及应用 db 存取；条件更新等遵守存储契约 | txgame 的 GDRole/GDLegion 已受管；GDUser/GDServer 不是为了满足缓存规则而强制纳入 Procedure |
 | 应用模块独占 World | 原生 Mongo 单份加载，由网格邮箱串行修改与保存 | GDWorld/GDWorldBucket 的 @noEntityCache、原生游标和直接 db.Save 是有意设计 |
 
 - 共享对象及其 map、slice、子指针不能带出事务给异步任务、Actor 字段或响应使用；锁内提取值或深复制。框架公开字段不是并发安全沙箱，recover 不能兜住并发 map 致命错误。
@@ -89,9 +90,9 @@
 
 ```text
 关闭外部新业务准入
-  → 排空已接纳邮箱/业务任务 → 服务拥有的数据 Flush
+  → 排空已接纳邮箱/业务任务
   → 关闭 Procedure 新根准入并等待 Call/Submit（含排队与同步后续）
-  → 最终 WriteBack → 关闭模块及连接
+  → 服务拥有的数据 Flush → 最终 WriteBack → 关闭模块及连接
 ```
 
 - 排水期间保留已接纳工作的依赖；不能只等 goroutine 启动或把超时当作退出。启动失败清理也必须等待已接纳工作。
@@ -103,10 +104,10 @@
 <a id="ec-09"></a>
 ## EC-09 Actor、传输与路由身份
 
-- tx 管理通用放置查询、缓存和槽位 owner；项目解析业务分组。客户端 RouteKey、Actor Type/ID、SlotID、物理 InstanceID 各有职责，不用业务 ID 替代实例身份。
-- 同槽只保证归属实例，不共享邮箱或状态。Ready 只表示 Actor 通信入口初始化完成，仍须等待工厂及全部初始化/激活回调成功；World、Room 的业务可用性由应用判断。等待取消不撤销已经开始的加载，不自动重派或重投。
-- Actor 的 Call、Tell、TellAccepted、CallFuture 及可靠任务按各自确认语义检查；同实例本地邮箱、跨实例 Core NATS、JetStream 持久任务不能混为一种保证。发送成功不普遍代表远端业务成功。
-- RPC 发送能力及其封装沿用 Call、CallFuture、Tell、TellAccepted 关键词；传输细节可用 CallStream / TellStream 表达，不另造 Enqueue 一类业务调用名。生成的业务方法保留业务名称，通过 GoDoc 标明模式及等待边界。接收分派、邮箱操作、Procedure Submit、事件及可靠任务发布按各自职责命名，不冒充 RPC 语义。
+- Due Registry/Locator 管理成员和 UID + 服务名归属；tx 只补原子首次绑定、正常退出确认与条件清理，不维护第二份目录。Actor Kind、实体 UID、服务 NID 和物理进程身份职责独立。
+- 同一 UID 可绑定同一服务 Node 上的不同 Kind，邮箱和状态仍独立。通信入口就绪不等于业务实例存在；Room 的创建、结束与容量选择由应用负责。等待取消不撤销已经开始的加载，不自动重派或重投。
+- Actor 的 Call、Tell 及可靠任务按各自确认语义检查；同实例本地邮箱、跨实例 due、JetStream 持久任务不能混为一种保证。发送成功不普遍代表远端业务成功。
+- RPC 发送能力及其封装沿用 Call、Tell 关键词；传输交给 Due 原生能力，tx 不另建 CallStream / TellStream 业务接口，不另造 Enqueue 一类业务调用名。生成的业务方法保留业务名称，通过 GoDoc 标明模式及等待边界。普通业务不再提供额外接纳确认或 Future；会话接入、撤销、关闭仍使用各自明确的控制确认，可靠任务仍按持久化发布与业务消费区分。接收分派、邮箱操作、Procedure Submit、事件及可靠任务发布按各自职责命名，不冒充 RPC 语义。
 - UpSeq 止于 Agent 当前连接，上行不确认/重放；下行 Ack 用于邮箱裁剪。业务请求关联标识不承担传输排序、去重或全局完成顺序。
 
 依据：[会话与投递设计](design.md)、[Actor 生命周期](service-actor-lifecycle.md)、[通用放置](actor-placement.md)。
@@ -133,3 +134,10 @@ $tx-contract-review 检查 txgameslg/server/services/slggame 的 GD 使用与 Pr
 ```
 
 默认检查用户指定范围；未指定则检查当前工程暂存、未暂存及未跟踪文件，不自动扩展到所有兄弟仓库。审查报告引用 EC 编号、文件行号、触发路径和影响；不以关键词命中直接判错。无问题时说明已查范围与未验证项，不宣称穷尽正确性。Skill 只读，修复、启动依赖或压力测试另行遵循用户授权。
+
+### due Container 关闭边界
+
+- 进程作为一个有序依赖组登记，Node 和其存储不再各自交给 Container 并行关闭；不提供单服务停止或服务级事务 Scope。各服务保留收尾回调，共享 Procedure 排空后才允许任一服务最终 Flush。普通 Tell 未开始的消息允许丢弃；已开始 Handler、已接纳 Procedure、待写数据必须排水。
+- Run 不重试整轮 Stop。一次关闭共用绝对截止时间，数据所有者有限重试未确认记录；已成功记录不重写。
+- Container 超时不证明原 Hook 已返回，Destroy 不提前释放依赖。最终错误保留具体记录与原因，入口非零退出；两组业务正式入口的迁移按主线计划推进。
+- due 无返回值的 Destroy 所记录的注销失败也须传回入口。两组应用的 Registry 适配保留原始错误与节点身份，由 CModShutdownReporter 在关闭或启动回滚返回前只读汇总；不重复注销、不改变 Watch/租约策略，也不为获取结果提前释放待写数据。

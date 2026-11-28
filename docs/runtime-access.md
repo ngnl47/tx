@@ -1,10 +1,10 @@
 # 启动绑定与显式执行上下文
 
-CMod 仍由项目显式声明，GD 元数据只选择存储模式，不自动启用 CMod。一个正常应用进程运行一个 Bee/Ant Server，组合的子服务共享底层运行时和连接；各服务的 Context 是声明能力视图，并非独立运行时。
+CMod 仍由项目显式声明，GD 元数据只选择存储模式，不自动启用 CMod。一个正常应用进程运行一个 `server.Server`，组合的子服务共享底层运行时和连接；各服务的 Context 是声明能力视图，并非独立运行时。
 
 ## 启动绑定
 
-Bee/Ant 的 `Context.Runtime()` 返回可绑定的 `tx/runtime.Provider`。在 Setup 中只能访问本次启动已启用的能力；在 Service Factory 中仍检查该服务的 Requires。它复用既有资源，排水期间有效，最终关闭后拒绝访问。tx 不保存全局默认 Provider，也不管理业务模块单例。
+统一服务入口 的 `Context.Runtime()` 返回可绑定的 `tx/runtime.Provider`。在 Setup 中只能访问本次启动已启用的能力；在 Service Factory 中仍检查该服务的 Requires。它复用既有资源，排水期间有效，最终关闭后拒绝访问。tx 不保存全局默认 Provider，也不管理业务模块单例。
 
 项目在 Setup 把 Provider 绑定到 GD、Redis、Actor 调用等项目入口，清理回调在服务停止之后解除绑定。消息操作上下文在应用 Handler 外从当前消息派生，保留取消和期限；后台任务及加载沿用各自生命周期，不复用已结束请求。正常排水先等待邮箱与模块工作结束，再释放这些资源；超时不代表实际任务已经退出。
 
@@ -12,7 +12,7 @@ Bee/Ant 的 `Context.Runtime()` 返回可绑定的 `tx/runtime.Provider`。在 S
 
 同样，Redis 命令借用值不携带连接 Close 或配置方法，gRPC 协议注册回调只取得注册视图，不能通过类型断言取回共享服务器的 Stop/GracefulStop。原生命令、返回类型和生成协议登记方式不变。Mongo 高级查询的官方句柄仍遵守下文明确的调用方约定。
 
-普通只读使用 `data.SnapshotGD*(ctx, id)`。启用共享缓存时，完整 `data.FindGD*(ctx, id)` 与 `db.Create/Remove` 必须在 Procedure 内执行，修改交由 WriteBack；未启用缓存或显式排除的独占对象使用 Find 与 `db.Save/Create/Remove` 直接存取。所有入口显式传 ctx，不提供 Access、对象式 db.Find 或可选上下文包装。Handler 外的 actorcmd 统一创建十秒操作期限并在同步响应处理后释放，继承消息取消、已有期限与事务关联。Module 沿用 ctx，不重建根范围；纯内存规则不要求 ctx。活跃 Procedure 中 `db.Save/SaveChange` 拒绝直接持久化；`db.Create` 通过唯一缓存占位、事务回滚与 WriteBack 首次写入登记新根对象。标准宿主的首次共享 Create 与查询复用同一 EntityCache 懒初始化入口，不要求业务先查询或预热；缺少 Provider 或受管写回仍报错，低层 txn/writeback SPI 仍由组合者显式装配。结束后的事务 ctx 不得用于存储写入。 Actor 通信保留 cmd.Actors 的独立操作便捷入口和显式 At(ctx,id)，不创建新连接或改变 Call/Tell。
+普通只读使用 `data.SnapshotGD*(ctx, id)`。启用共享缓存时，完整 `data.FindGD*(ctx, id)` 与 `db.Create/Remove` 必须在 Procedure 内执行，修改交由 WriteBack；未启用缓存或显式排除的独占对象使用 Find 与 `db.Save/Create/Remove` 直接存取。所有入口显式传 ctx，不提供 Access、对象式 db.Find 或可选上下文包装。N2 应用中，需要访问 GD 的 Handler 通过 beginOperation 创建默认十秒操作期限，继承消息取消、较短期限与事务关联，方法返回时释放。Module 沿用 ctx，不重建根范围；纯内存规则不要求 ctx。活跃 Procedure 中 `db.Save/SaveChange` 拒绝直接持久化；`db.Create` 通过唯一缓存占位、事务回滚与 WriteBack 首次写入登记新根对象。标准宿主的首次共享 Create 与查询复用同一 EntityCache 懒初始化入口，不要求业务先查询或预热；缺少 Provider 或受管写回仍报错，低层 txn/writeback SPI 仍由组合者显式装配。结束后的事务 ctx 不得用于存储写入。 Actor 通信由生成的 Due 原生客户端执行，显式指定 NID 与 UID，不创建第二套宿主。
 
 模块可以保存资源与自己拥有的配置缓存、查询索引，不保存当前玩家、请求上下文或事务，不增加逐请求 Service 包装。单例获取和测试清理由项目管理，不能推导出跨进程状态唯一性。
 
@@ -24,14 +24,13 @@ Bee/Ant 的 `Context.Runtime()` 返回可绑定的 `tx/runtime.Provider`。在 S
 reader := txruntime.FusionReader(ctx)
 writer := txruntime.Writer(ctx)
 executor := txruntime.Procedure(ctx)
-caller := txruntime.Actor(ctx)
 ```
 
-应用在 actorcmd 的 Receive 中派生期限并更新本次 MessageContext，模块内显式沿用 ctx；纯内存规则不需要无用途的 ctx。生成期启用 EntityCache 时，完整 Find 仅在有效 Procedure 内复用唯一对象并纳入记录锁与写回预留；普通读取使用 Snapshot，在相同记录锁内深复制，返回前释放使用权。
+应用在需要访问 GD 的 Handler 中派生期限并绑定本进程资源，模块内显式沿用 ctx；纯内存规则不需要无用途的 ctx。生成期启用 EntityCache 时，完整 Find 仅在有效 Procedure 内复用唯一对象并纳入记录锁与写回预留；普通读取使用 Snapshot，在相同记录锁内深复制，返回前释放使用权。
 
-生成的 GD 查询统一显式 ctx。默认 Find/Snapshot 只使用当前 Provider，缺少 Provider 时返回错误，不存在生成包全局 Reader 或注册回退。独立工具和底层存储测试可以使用 `Load*(ctx, reader, ...)` 明确选择资源；它读取存储快照，不替代共享缓存查询。`txruntime.RedisReader/MongoReader/FusionReader(ctx)` 保留按模式取得已声明资源的入口。Actor Client/Ref 的显式 ctx 入口继续用于继承当前范围的调用与独立契约测试。
+生成的 GD 查询统一显式 ctx。默认 Find/Snapshot 只使用当前 Provider，缺少 Provider 时返回错误，不存在生成包全局 Reader 或注册回退。独立工具和底层存储测试可以使用 `Load*(ctx, reader, ...)` 明确选择资源；它读取存储快照，不替代共享缓存查询。`txruntime.RedisReader/MongoReader/FusionReader(ctx)` 保留按模式取得已声明资源的入口。生成的原生 Actor Client 的显式 ctx 入口继续用于继承当前范围的调用与独立契约测试。
 
-调用取消只结束等待，不能推断远端未执行；普通调用不自动重投。保存完成也不等于 Fusion 已最终落盘，SLG 缓存、Procedure 与 WriteBack 的职责不变。
+调用取消只结束等待，不能推断远端未执行；普通调用不自动重投。保存完成也不等于 Fusion 已最终落盘，EntityCache、Procedure 与 WriteBack 的职责不变。
 
 ### 统一 GD 实体访问
 
@@ -81,7 +80,7 @@ EntityCache 使用 Otter 选择软容量候选；使用中、创建中、删除�
 
 ## Mongo 原生查询
 
-`txruntime.MongoDatabase(ctx, route, routeValue)` 返回官方 `*mongo.Database`；`txruntime.MongoCollection(ctx, spec, routeValue)` 进一步从 GD 元数据选择集合。两者复用 CModMongoStorage 的连接与路由，不创建第二个客户端。Bee/Ant 的 `CModMongoStorage()` 同样提供 `MongoDatabase`，低层 `txmongo.Collection` 可按类型选择集合。
+`txruntime.MongoDatabase(ctx, route, routeValue)` 返回官方 `*mongo.Database`；`txruntime.MongoCollection(ctx, spec, routeValue)` 进一步从 GD 元数据选择集合。两者复用 CModMongoStorage 的连接与路由，不创建第二个客户端。统一服务入口 的 `CModMongoStorage()` 同样提供 `MongoDatabase`，低层 `txmongo.Collection` 可按类型选择集合。
 
 ```text
 应用 db.MongoCollection(ctx, GD 类型描述, 路由值)
@@ -102,17 +101,17 @@ GD 原生解码使用 BSON 标签，必须为每条文档创建新对象，再�
 
 ## 服务持久化收尾
 
-Bee/Ant 的可选 ServiceFlusher.Flush(ctx) 在全部 Actor 与已登记后台任务排空后、CMod 排水前执行。它只表达服务拥有的数据必须完成持久化，不规定 World、网格、保存周期或后端。已成功的服务 Flush 不因其他服务/传输失败重复执行。
+统一服务入口 的可选 ServiceFlusher.Flush(ctx) 在全部 Actor 与已登记后台任务排空后、CMod 排水前执行。它只表达服务拥有的数据必须完成持久化，不规定 World、网格、保存周期或后端。已成功的服务 Flush 不因其他服务/传输失败重复执行。
 
 ```text
-停止外部准入 -> 可靠任务排水 -> Actor 卸载 -> 服务后台任务结束
-  -> ServiceFlusher.Flush -> CMod 排水 -> 传输确认
-  -> PrepareHandoff 成功（保留连接/租约）或 Stop 释放资源
+停止外部准入 → 可靠任务排水 → 服务后台任务退出 → 完整 Node.Close
+  → Procedure 排水 → ServiceFlusher.Flush → CMod 排水与服务收尾
+  → 正常退出确认 → 注销、释放传输与存储资源
 ```
 
-Actor 卸载回调的错误会记录，但不能单独保证保存完成；需要阻止正常交接的服务须保留失败对象，在 Flush 内重试并返回错误。正常 Flush 失败沿用 Stop/PrepareHandoff 可重试边界，保留依赖与绑定，不将失败视为完成。致命租约丢失仍按既有强制终止路径处理；内存数据不因此获得宕机恢复保证。
+Actor 卸载回调的错误会记录，但不能单独保证保存完成；需要保证最终写回的服务须保留失败对象，在 Flush 内重试并返回错误。正常 Flush 失败沿用 Stop 可重试边界，保留待写数据及其依赖，不将失败视为完成。致命租约丢失仍按既有强制终止路径处理；内存数据不因此获得宕机恢复保证。
 
-服务后台任务收尾先取消全部服务任务，再等待实际退出。等待期限取调用方剩余期限与 `runtime.lifecycle.drainTimeout` 的较小值；超时不执行后续 Flush 或释放服务依赖，Stop/PrepareHandoff 的重试复用同一个完成信号。重试不会重新开放准入，也不会重复创建等待协程。
+服务后台任务收尾先取消全部服务任务，再等待实际退出。等待期限取调用方剩余期限与 `runtime.lifecycle.drainTimeout` 的较小值；超时不执行后续 Flush 或释放服务依赖，Stop 的重试复用同一个完成信号。重试不会重新开放准入，也不会重复创建等待协程。
 
 ### 本地性能与使用限制
 
@@ -144,7 +143,7 @@ CMod 回滚与最终关闭、Service Flush、CMod Drain 和 Service Stop 均使�
 
 组件实际工作未退出时，宿主自动保留依赖。自定义 CMod.Stop 或 Service.Stop 若尚未完成，应返回包含 `component.ErrStopDeferred` 的错误；宿主保留该对象及其依赖，重试从未结束阶段继续。普通关闭错误（包括已完成关闭时返回的 DeadlineExceeded）作为最终结果记录，并继续释放依赖。这个区分同样适用于初始化失败回滚；此前已关闭对象的最终错误跨重试保留，不能仅按错误文本推断资源是否仍在使用。
 
-Placement 和 CMod 只取得 `lifecycle.Tasks` 受限视图，其 Go 回调同样拿不到 Cancel、Wait 或计数所有权。部分启动失败的组件只执行清理，不再调用要求完整启动的 Drain。
+CMod 只取得 `lifecycle.Tasks` 受限视图，其 Go 回调同样拿不到 Cancel、Wait 或计数所有权。部分启动失败的组件只执行清理，不再调用要求完整启动的 Drain。
 
 启动阶段的框架错误应终止本次启动，不能开放业务准入或报告启动成功。失败清理用于释放已经取得的资源；有界等待和有限清理重试不代表恢复启动或继续运行部分子服务。运行期正常关闭仍须排空已接纳工作并完成持久化。
 
@@ -164,6 +163,6 @@ CMod 准备连接、读取 ConsumerInfo、静态校验
 
 启动取消与根生命周期分离，保留必要依赖用于失败清理；回调须响应取消，框架不强杀 goroutine。RPC Host 的失败回调由 Server 接收，独立使用 Host 时可传 nil；回调不能同步等待 Host 关闭。控制面同理。正常 Stop、根取消与 gRPC 正常停止不报告故障。
 
-Agent 通过 `Context.ReportFatal(error)` 报告 TCP/WebSocket 入口非预期退出；启动期报告阻止成功收尾，运行期报告交给 Server 的统一终止流程，不自动重启监听。TCP 与升级后的 WebSocket 连接共用组件级工作登记，覆盖握手、邮箱初始化和会话清理。登记与关闭并发互斥，父任务等待这些连接实际退出；仅收到取消不能提前关闭会话路由器。完整连接的等待独立于逐上行消息的业务 Admission，闲置长连接不会阻止先排空已接纳业务。
+项目 Gate 负责 due TCP/WebSocket 监听与物理连接。每条连接由宿主分配 CID，交给 tx 会话执行器。排水时，Gate 取消连接上下文并等待网络层与会话协程完成，之后才关闭路由器和邮箱。服务遇到不可恢复的运行错误可通过 `Context.ReportFatal(error)` 报告给 Server。
 
 任务 Prepare 不领取消息，Start 不重新读取或校验 ConsumerInfo；静态错误在开放准入前暴露，实际消费仍在业务就绪后开始。Broker 后续变化仍可使启动失败，不自动重建消费者或重启服务。

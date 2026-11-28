@@ -1,3 +1,7 @@
+// Package rpc 提供进程共享的 gRPC 控制端点注册与生命周期。
+//
+// 业务调用和连接由 Due 管理；本包不定义业务封套、发送器或路由缓存。
+// CModRPC 只借出 Registrar，Host 的启动和关闭由进程装配层持有。
 package rpc
 
 import (

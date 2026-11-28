@@ -6,11 +6,12 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/lifecycle"
-	rpcpb "github.com/ngnl47/tx/modules/rpc/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
+	reflectionpb "google.golang.org/grpc/reflection/grpc_reflection_v1alpha"
 )
 
 func TestHostRegistrationDoesNotExposeServerLifecycle(t *testing.T) {
@@ -40,13 +41,6 @@ func TestHostServesRegisteredServicesOnOneEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewHost returned error: %v", err)
 	}
-	var delivered Delivery
-	var called Delivery
-	expectedResult := Result{
-		MessageType: "Login_ServerListResp",
-		CommandHash: 10153,
-		Payload:     []byte("result-body"),
-	}
 	if err := host.Register(func(registrar grpc.ServiceRegistrar) error {
 		healthpb.RegisterHealthServer(registrar, health.NewServer())
 		return nil
@@ -54,13 +48,8 @@ func TestHostServesRegisteredServicesOnOneEndpoint(t *testing.T) {
 		t.Fatalf("register health service: %v", err)
 	}
 	if err := host.Register(func(registrar grpc.ServiceRegistrar) error {
-		return RegisterDeliveryService(registrar, ReceiverFunc(func(_ context.Context, delivery Delivery) error {
-			delivered = delivery
-			return nil
-		}), CallReceiverFunc(func(_ context.Context, delivery Delivery) (Result, error) {
-			called = delivery
-			return expectedResult, nil
-		}))
+		reflectionpb.RegisterServerReflectionServer(registrar, reflection.NewServer(reflection.ServerOptions{Services: host.server}))
+		return nil
 	}); err != nil {
 		t.Fatalf("register delivery service: %v", err)
 	}
@@ -83,33 +72,23 @@ func TestHostServesRegisteredServicesOnOneEndpoint(t *testing.T) {
 	if _, err := healthpb.NewHealthClient(connection).Check(context.Background(), &healthpb.HealthCheckRequest{}); err != nil {
 		t.Fatalf("health Check returned error: %v", err)
 	}
-	client := rpcpb.NewDeliveryServiceClient(connection)
-	if _, err := client.Deliver(context.Background(), &rpcpb.Delivery{
-		Route:       &rpcpb.Route{Kind: rpcpb.RouteKind_ROUTE_KIND_SERVICE, Service: "game"},
-		MessageType: "role.sync",
-		CommandHash: 47001,
-		Payload:     []byte("bon-body"),
-	}); err != nil {
-		t.Fatalf("Deliver returned error: %v", err)
-	}
-	if delivered.MessageType != "role.sync" || delivered.CommandHash != 47001 || string(delivered.Payload) != "bon-body" {
-		t.Fatalf("delivered = %#v", delivered)
-	}
-	result, err := client.Call(context.Background(), &rpcpb.Delivery{
-		Route:       &rpcpb.Route{Kind: rpcpb.RouteKind_ROUTE_KIND_SERVICE, Service: "login"},
-		MessageType: "login.request",
-		CommandHash: 10152,
-		Payload:     []byte("query-body"),
-	})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	stream, err := reflectionpb.NewServerReflectionClient(connection).ServerReflectionInfo(ctx)
 	if err != nil {
-		t.Fatalf("Call returned error: %v", err)
+		t.Fatal(err)
 	}
-	if called.Route.Kind != RouteService || called.Route.Service != "login" || called.MessageType != "login.request" || called.CommandHash != 10152 || string(called.Payload) != "query-body" {
-		t.Fatalf("called = %#v", called)
+	if err = stream.Send(&reflectionpb.ServerReflectionRequest{MessageRequest: &reflectionpb.ServerReflectionRequest_ListServices{ListServices: ""}}); err != nil {
+		t.Fatal(err)
 	}
-	if result.GetMessageType() != expectedResult.MessageType || result.GetCommandHash() != expectedResult.CommandHash || string(result.GetPayload()) != string(expectedResult.Payload) {
-		t.Fatalf("result = %#v, want %#v", result, expectedResult)
+	response, err := stream.Recv()
+	if err != nil {
+		t.Fatal(err)
 	}
+	if len(response.GetListServicesResponse().GetService()) != 2 {
+		t.Fatalf("同端点协议列表: %v", response)
+	}
+	_ = stream.CloseSend()
 }
 
 func TestHostRejectsRegistrationAfterStart(t *testing.T) {

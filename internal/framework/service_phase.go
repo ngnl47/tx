@@ -49,23 +49,3 @@ func (server *Server) ServiceStatus(name string) (lifecycle.ServiceStatus, bool)
 	}
 	return phase.snapshot(), true
 }
-
-func (r *runtime) actorAdmission(actorType string, activation bool) error {
-	phase := r.servicePhases[r.actorCatalog[actorType].service]
-	if phase == nil {
-		return lifecycle.ErrNotReady
-	}
-	snapshot := phase.status.Load()
-	if snapshot == nil {
-		return lifecycle.ErrNotReady
-	}
-	state := snapshot.State
-	// 排水仍由已有 Actor/任务准入屏障管理，已领取任务必须能完成投递。
-	if state == lifecycle.ServiceRunning || state == lifecycle.ServiceDraining && snapshot.opened {
-		return nil
-	}
-	if activation && state == lifecycle.ServiceStarting {
-		return nil
-	}
-	return lifecycle.ErrNotReady
-}

@@ -1,25 +1,22 @@
 package tests
 
 import (
+	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
 	"slices"
 	"testing"
-
-	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
 )
 
-func TestMsgQGRPCDescriptorExposesOnlyExplicitPublishRPC(t *testing.T) {
-	methods := make([]string, len(msgqpb.MailboxService_ServiceDesc.Methods))
-	for index, method := range msgqpb.MailboxService_ServiceDesc.Methods {
-		methods[index] = method.MethodName
+// 远端仅控制已有会话；业务发布、订阅和回放不得恢复独立邮箱传输。
+func TestMsgQGRPCDescriptorOnlyControlsExistingSessions(t *testing.T) {
+	methods := make([]string, len(msgqpb.SessionControlService_ServiceDesc.Methods))
+	for i, m := range msgqpb.SessionControlService_ServiceDesc.Methods {
+		methods[i] = m.MethodName
 	}
-	if !slices.Contains(methods, "PubSession") {
-		t.Fatalf("service methods = %#v, missing PubSession", methods)
+	slices.Sort(methods)
+	if !slices.Equal(methods, []string{"InspectSession", "TerminateLogicalSession"}) {
+		t.Fatalf("远端邮箱仍开放非会话控制入口: %v", methods)
 	}
-	if slices.Contains(methods, "Pub") {
-		t.Fatalf("service methods = %#v, legacy Pub remains", methods)
-	}
-	requestFields := (&msgqpb.PubSessionRequest{}).ProtoReflect().Descriptor().Fields()
-	if requestFields.Len() != 2 || requestFields.ByNumber(1).Name() != "session_id" || requestFields.ByNumber(2).Name() != "payload" {
-		t.Fatalf("PubSession request fields = %v", requestFields)
+	if len(msgqpb.SessionControlService_ServiceDesc.Streams) != 0 {
+		t.Fatal("远端邮箱仍开放流式入口")
 	}
 }

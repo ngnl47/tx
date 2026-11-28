@@ -7,18 +7,21 @@ import (
 	"time"
 )
 
-func TestMailboxRestoreWindowPausesWithoutDisconnecting(t *testing.T) {
+func TestMailboxRestoreKeepsUnacknowledgedMessagesWhilePeerReads(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	mailbox, err := NewServer(ServerOptions{InstanceID: "msgq-a", Store: &testSessionStore{}, MaxBacklogMessages: 128})
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := startMailboxTestGRPC(t, mailbox)
+	client, err := NewLocalSessionClient(mailbox)
+	if err != nil {
+		t.Fatal(err)
+	}
 	first := SessionHeader{RoleID: 1, SessionID: 1, ConnectionID: 1}
 	second := SessionHeader{RoleID: 2, SessionID: 2, ConnectionID: 1}
 	for _, header := range []SessionHeader{first, second} {
-		if err := client.Init(ctx, InitRequest{Header: header}); err != nil {
+		if err := mailbox.Init(ctx, InitRequest{Header: header}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -33,16 +36,12 @@ func TestMailboxRestoreWindowPausesWithoutDisconnecting(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restored.Close()
-	paused := restored.(*grpcMailboxSession)
 	// 保持本会话不消费，健康会话仍须可以接入和读取。
 	healthy, err := client.OpenMailboxStream(ctx, InitRequest{Header: second, Restore: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer healthy.Close()
-	if paused.stream != healthy.(*grpcMailboxSession).stream {
-		t.Fatal("两个会话没有复用同一条 gRPC 流")
-	}
 	if _, err := mailbox.PubSession(ctx, second.SessionID, []byte("healthy")); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +50,7 @@ func TestMailboxRestoreWindowPausesWithoutDisconnecting(t *testing.T) {
 		t.Fatalf("暂停恢复消费阻塞了健康会话: message=%+v err=%v", message, err)
 	}
 	if cause := context.Cause(restored.Context()); cause != nil {
-		t.Fatalf("恢复积压填满接收窗口后被断开: %v", cause)
+		t.Fatalf("暂停读取时恢复会话已断开: %v", cause)
 	}
 	for seq := int64(1); seq <= 128; seq++ {
 		message, err := restored.Recv()
@@ -70,7 +69,7 @@ func TestMailboxRestoreWindowPausesWithoutDisconnecting(t *testing.T) {
 	confirmed, pending := retained.downMsgs.confirmedSeq, len(retained.downMsgs.entries)
 	retained.mu.Unlock()
 	if confirmed != 0 || pending != 128 {
-		t.Fatalf("接收窗口消费冒充了客户端 Ack: confirmed=%d pending=%d", confirmed, pending)
+		t.Fatalf("本地读取提前裁剪了未确认下行: confirmed=%d pending=%d", confirmed, pending)
 	}
 	if err := restored.Close(); err != nil {
 		t.Fatalf("恢复会话关闭失败: %v", err)

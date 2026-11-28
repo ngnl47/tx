@@ -3,9 +3,9 @@ package framework
 import (
 	"context"
 	"errors"
-	"fmt"
+
 	"os"
-	"strings"
+
 	"sync"
 	"testing"
 	"time"
@@ -136,7 +136,7 @@ func TestSessionIDDiscoveryClientOwnershipWithEtcd(t *testing.T) {
 	}
 }
 
-func TestSessionIDAllocationAndSlotWritesWithEtcd(t *testing.T) {
+func TestSessionIDAllocationDoesNotChangeMemberDirectory(t *testing.T) {
 	endpoint, prefix, observer := sessionIDEtcdEnvironment(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -158,7 +158,7 @@ func TestSessionIDAllocationAndSlotWritesWithEtcd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const workers, perWorker, slotCount = 4, 64, 16
+	const workers, perWorker = 4, 64
 	ids := make(chan int64, workers*perWorker)
 	errs := make(chan error, workers+1)
 	start := make(chan struct{})
@@ -176,27 +176,7 @@ func TestSessionIDAllocationAndSlotWritesWithEtcd(t *testing.T) {
 			}
 		})
 	}
-	slots := server.discovery.AuthoritativeSlots().(*discovery.EtcdSlotStore)
 	instanceID := server.Context().Instance().ID
-	group.Go(func() {
-		<-start
-		for index := range slotCount {
-			current := discovery.SlotAssignment{SlotID: fmt.Sprint("slot-", index), RuntimeInstanceID: instanceID, Generation: 1}
-			if err := slots.CreateSlot(ctx, current); err != nil {
-				errs <- fmt.Errorf("create %s: %w", current.SlotID, err)
-				return
-			}
-			if err := slots.ReleaseSlot(ctx, current); err != nil {
-				errs <- fmt.Errorf("release %s: %w", current.SlotID, err)
-				return
-			}
-			got, err := slots.ResolveSlot(ctx, current.SlotID)
-			if err != nil || !got.Released() || got.Generation != 2 {
-				errs <- fmt.Errorf("released slot = %+v, %v", got, err)
-				return
-			}
-		}
-	})
 	close(start)
 	group.Wait()
 	close(ids)
@@ -215,23 +195,12 @@ func TestSessionIDAllocationAndSlotWritesWithEtcd(t *testing.T) {
 		t.Fatalf("session count = %d, want %d", len(seen), workers*perWorker)
 	}
 	snapshot, err = observer.Snapshot(ctx, root)
-	if err != nil || len(snapshot.Values) != slotCount+1 {
-		t.Fatalf("Discovery root keys = %d, %v, want one member and %d slots", len(snapshot.Values), err, slotCount)
+	if err != nil || len(snapshot.Values) != 1 {
+		t.Fatalf("Discovery root keys = %d, %v, want one member", len(snapshot.Values), err)
 	}
 	for _, value := range snapshot.Values {
-		if value.Key != root+"instances/"+instanceID && !strings.HasPrefix(value.Key, root+"slots/") {
+		if value.Key != root+"instances/"+instanceID {
 			t.Fatalf("unexpected Discovery key: %q", value.Key)
-		}
-	}
-	for {
-		got, err := server.discovery.Slots().ResolveSlot(ctx, "slot-15")
-		if err == nil && got.Released() && got.Generation == 2 {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("slot directory did not observe release: %+v, %v", got, err)
-		case <-time.After(10 * time.Millisecond):
 		}
 	}
 	if _, found := server.discovery.Directory().LookupInstance(instanceID); !found {

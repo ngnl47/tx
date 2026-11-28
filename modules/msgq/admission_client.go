@@ -2,11 +2,12 @@ package msgq
 
 import (
 	"context"
+
 	"github.com/ngnl47/tx/modules/discovery"
 )
 
-// TerminateLogicalSession 仅查询既有角色归属；离线退出不分配 MsgQ，不建立邮箱。
-func (r *SessionClientRouter) TerminateLogicalSession(ctx context.Context, roleID, sessionID int64) error {
+// TerminateLogicalSession 按既有角色归属撤销指定 SID，离线退出不会建立邮箱。
+func (r *SessionControlRouter) TerminateLogicalSession(ctx context.Context, roleID, sessionID int64) error {
 	if roleID <= 0 || sessionID <= 0 {
 		return ErrInvalidSession
 	}
@@ -54,15 +55,11 @@ func (r *SessionClientRouter) TerminateLogicalSession(ctx context.Context, roleI
 	if err != nil {
 		return err
 	}
-	control, ok := client.(SessionControlClient)
-	if !ok {
-		return ErrAdmissionStoreNil
-	}
-	return control.TerminateLogicalSession(ctx, roleID, sessionID)
+	return client.TerminateLogicalSession(ctx, roleID, sessionID)
 }
 
 // InspectSession 只读权威许可，不因查询建立角色归属。
-func (r *SessionClientRouter) InspectSession(ctx context.Context, roleID int64) (AdmissionRecord, error) {
+func (r *SessionControlRouter) InspectSession(ctx context.Context, roleID int64) (AdmissionRecord, error) {
 	if roleID <= 0 {
 		return AdmissionRecord{}, ErrInvalidSession
 	}
@@ -71,18 +68,4 @@ func (r *SessionClientRouter) InspectSession(ctx context.Context, roleID int64) 
 		return AdmissionRecord{}, ErrAdmissionStoreNil
 	}
 	return store.LoadAdmission(ctx, roleID)
-}
-func (r *FixedSessionClientRouter) TerminateLogicalSession(ctx context.Context, roleID, sessionID int64) error {
-	control, ok := r.client.(SessionControlClient)
-	if !ok {
-		return ErrAdmissionStoreNil
-	}
-	return control.TerminateLogicalSession(ctx, roleID, sessionID)
-}
-func (r *FixedSessionClientRouter) InspectSession(ctx context.Context, roleID int64) (AdmissionRecord, error) {
-	control, ok := r.client.(SessionControlClient)
-	if !ok {
-		return AdmissionRecord{}, ErrAdmissionStoreNil
-	}
-	return control.InspectSession(ctx, roleID)
 }

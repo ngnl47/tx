@@ -9,10 +9,9 @@ import (
 	"io"
 	"net"
 	"os"
-	"strings"
+
 	"time"
 
-	"github.com/ngnl47/tx/modules/control"
 	controlpb "github.com/ngnl47/tx/modules/control/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -45,36 +44,11 @@ func run(parent context.Context, arguments []string, output io.Writer, dialer di
 		return errors.New("--timeout must be greater than zero")
 	}
 	if flags.NArg() == 0 {
-		return errors.New("usage: txctl --endpoint host:port [--timeout 30s] status|drain|wait-drained|prepare-handoff|create-slot|promote-slot|storage-io")
+		return errors.New("usage: txctl --endpoint host:port [--timeout 30s] status|drain|wait-drained|storage-io")
 	}
 	command := flags.Arg(0)
 	commandArguments := flags.Args()[1:]
-	var creation *controlpb.CreateSlotRequest
-	var promotion *controlpb.PromoteSlotRequest
-	var handoffInstance string
-	if command == "create-slot" {
-		var err error
-		creation, err = parseCreateSlot(commandArguments)
-		if err != nil {
-			return err
-		}
-	} else if command == "promote-slot" {
-		var err error
-		promotion, err = parsePromoteSlot(commandArguments)
-		if err != nil {
-			return err
-		}
-	} else if command == "prepare-handoff" {
-		options := flag.NewFlagSet(command, flag.ContinueOnError)
-		options.SetOutput(io.Discard)
-		options.StringVar(&handoffInstance, "instance", "", "预期源运行实例 ID")
-		if err := options.Parse(commandArguments); err != nil {
-			return err
-		}
-		if options.NArg() != 0 || strings.TrimSpace(handoffInstance) == "" {
-			return errors.New("prepare-handoff requires --instance and no positional arguments")
-		}
-	} else if len(commandArguments) != 0 {
+	if len(commandArguments) != 0 {
 		return fmt.Errorf("command %q does not accept arguments", command)
 	}
 
@@ -93,16 +67,6 @@ func run(parent context.Context, arguments []string, output io.Writer, dialer di
 	lifecycleClient := controlpb.NewLifecycleServiceClient(connection)
 	var response *controlpb.LifecycleStatus
 	switch command {
-	case "prepare-handoff":
-		err := control.NewHandoffClient(connection).PrepareHandoff(ctx, handoffInstance)
-		if err != nil {
-			return err
-		}
-		if output == nil {
-			output = io.Discard
-		}
-		_, err = fmt.Fprintf(output, "prepared=true runtimeInstance=%s\n", handoffInstance)
-		return err
 	case "storage-io":
 		snapshot, err := controlpb.NewStorageIOServiceClient(connection).Snapshot(ctx, &controlpb.Empty{})
 		if err != nil {
@@ -123,26 +87,6 @@ func run(parent context.Context, arguments []string, output io.Writer, dialer di
 		response, err = lifecycleClient.Drain(ctx, &controlpb.Empty{})
 	case "wait-drained":
 		response, err = lifecycleClient.WaitDrained(ctx, &controlpb.Empty{})
-	case "create-slot":
-		created, createErr := controlpb.NewSlotServiceClient(connection).CreateSlot(ctx, creation)
-		if createErr != nil {
-			return createErr
-		}
-		if created == nil || created.GetAssignment() == nil {
-			return errors.New("control service returned an empty slot assignment")
-		}
-		printSlotAssignment(output, created.GetAssignment())
-		return nil
-	case "promote-slot":
-		promoted, promoteErr := controlpb.NewSlotServiceClient(connection).PromoteSlot(ctx, promotion)
-		if promoteErr != nil {
-			return promoteErr
-		}
-		if promoted == nil || promoted.GetAssignment() == nil {
-			return errors.New("control service returned an empty slot assignment")
-		}
-		printSlotAssignment(output, promoted.GetAssignment())
-		return nil
 	default:
 		return fmt.Errorf("unknown command %q", command)
 	}
@@ -164,56 +108,6 @@ func run(parent context.Context, arguments []string, output io.Writer, dialer di
 		return fmt.Errorf("lifecycle state failed: %s", response.GetError())
 	}
 	return nil
-}
-
-func parseCreateSlot(arguments []string) (*controlpb.CreateSlotRequest, error) {
-	flags := flag.NewFlagSet("create-slot", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	slotID := flags.String("slot", "", "logical slot ID")
-	instanceID := flags.String("instance", "", "initial running runtime instance ID")
-	if err := flags.Parse(arguments); err != nil {
-		return nil, err
-	}
-	if flags.NArg() != 0 {
-		return nil, errors.New("create-slot does not accept positional arguments")
-	}
-	if strings.TrimSpace(*slotID) == "" || strings.TrimSpace(*instanceID) == "" {
-		return nil, errors.New("create-slot requires --slot and --instance")
-	}
-	return &controlpb.CreateSlotRequest{SlotId: *slotID, RuntimeInstanceId: *instanceID}, nil
-}
-
-func printSlotAssignment(output io.Writer, assignment *controlpb.SlotAssignment) {
-	if output == nil {
-		output = io.Discard
-	}
-	fmt.Fprintf(output, "slot=%s runtimeInstance=%s generation=%d\n", assignment.GetSlotId(), assignment.GetRuntimeInstanceId(), assignment.GetGeneration())
-}
-
-func parsePromoteSlot(arguments []string) (*controlpb.PromoteSlotRequest, error) {
-	flags := flag.NewFlagSet("promote-slot", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	slotID := flags.String("slot", "", "logical slot ID")
-	currentInstance := flags.String("current-instance", "", "expected current runtime instance ID")
-	currentGeneration := flags.Uint64("current-generation", 0, "expected current generation")
-	nextInstance := flags.String("next-instance", "", "next running runtime instance ID")
-	if err := flags.Parse(arguments); err != nil {
-		return nil, err
-	}
-	if flags.NArg() != 0 {
-		return nil, errors.New("promote-slot does not accept positional arguments")
-	}
-	if strings.TrimSpace(*slotID) == "" || strings.TrimSpace(*currentInstance) == "" || *currentGeneration == 0 || strings.TrimSpace(*nextInstance) == "" {
-		return nil, errors.New("promote-slot requires --slot, --current-instance, --current-generation and --next-instance")
-	}
-	return &controlpb.PromoteSlotRequest{
-		Current: &controlpb.SlotAssignment{
-			SlotId:            *slotID,
-			RuntimeInstanceId: *currentInstance,
-			Generation:        *currentGeneration,
-		},
-		NextRuntimeInstanceId: *nextInstance,
-	}, nil
 }
 
 func lifecycleStateName(state controlpb.LifecycleState) string {

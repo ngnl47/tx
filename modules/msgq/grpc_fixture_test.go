@@ -9,23 +9,27 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-func startMailboxTestGRPC(t testing.TB, mailbox *Server, options ...grpc.DialOption) *grpcConnection {
+func startMailboxTestEndpoint(t testing.TB, mailbox *Server) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := grpc.NewServer()
-	if err := RegisterMailboxService(server, mailbox); err != nil {
+	if err := RegisterSessionControlService(server, mailbox); err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Stop(); _ = listener.Close() })
-	options = append(options, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	transport, err := grpc.NewClient(listener.Addr().String(), options...)
+	return listener.Addr().String()
+}
+
+func startMailboxTestGRPC(t testing.TB, mailbox *Server) msgqpb.SessionControlServiceClient {
+	t.Helper()
+	transport, err := grpc.NewClient(startMailboxTestEndpoint(t, mailbox), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = transport.Close() })
-	return &grpcConnection{client: msgqpb.NewMailboxServiceClient(transport)}
+	return msgqpb.NewSessionControlServiceClient(transport)
 }

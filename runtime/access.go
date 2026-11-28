@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/ngnl47/tx/meta"
-	"github.com/ngnl47/tx/modules/actor"
+
 	"github.com/ngnl47/tx/modules/txn"
 	"github.com/ngnl47/tx/storage"
 	txmongo "github.com/ngnl47/tx/storage/mongo"
@@ -17,7 +17,7 @@ import (
 type Provider interface {
 	txmongo.DatabaseProvider
 	AppID() string
-	Actor() actor.Runtime
+
 	// RequireStorage 只校验存储模式的服务声明和生命周期，不创建 Reader 或发起 I/O。
 	RequireStorage(meta.StorageMode)
 	Reader(meta.StorageMode) storage.DocumentLoader
@@ -51,9 +51,6 @@ func require(ctx context.Context) Provider {
 	}
 	return p
 }
-
-// Actor 返回所属服务的共享 Actor 调用入口。
-func Actor(ctx context.Context) actor.Runtime { return require(ctx).Actor() }
 
 // RedisReader、MongoReader 与 FusionReader 保留显式读取模式选择。
 func RedisReader(ctx context.Context) storage.DocumentLoader {

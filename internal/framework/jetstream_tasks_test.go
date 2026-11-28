@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,17 +14,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
+	nats "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/ngnl47/tx/internal/taskqueue"
-	txactor "github.com/ngnl47/tx/modules/actor"
+
 	"github.com/ngnl47/tx/modules/tasks"
 	txprotocol "github.com/ngnl47/tx/protocol"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
-func executeTrialTask(ctx context.Context, actor txactor.Caller, msg jetstream.Msg) error {
-	return (taskqueue.Processor{Actor: actor, Timeout: 10 * time.Second}).Process(ctx, msg, 400*time.Millisecond)
+func executeTrialTask(ctx context.Context, handle tasks.Handler, msg jetstream.Msg) error {
+	return (taskqueue.Processor{Handle: handle, Timeout: 10 * time.Second}).Process(ctx, msg, 400*time.Millisecond)
 }
 
 // 子进程领取后直接退出，不执行业务、不 ACK；同一 durable 应允许替代进程续领。
@@ -55,7 +56,7 @@ func TestJetStreamConsumerProcess(t *testing.T) {
 	}
 }
 
-func TestJetStreamFormalActorTaskLoop(t *testing.T) {
+func TestJetStreamFormalTaskLoop(t *testing.T) {
 	url, endpoint := os.Getenv("TX_ACTORTRIAL_NATS_URL"), os.Getenv("TX_ETCD_ENDPOINT")
 	if url == "" || endpoint == "" {
 		t.Skip("设置 NATS/etcd 地址验证持久任务闭环")
@@ -124,78 +125,58 @@ func TestJetStreamFormalActorTaskLoop(t *testing.T) {
 	frameworkEntered, frameworkRelease := make(chan struct{}), make(chan struct{})
 	finishFramework := sync.OnceFunc(func() { close(frameworkRelease) })
 	// 操作身份是业务输入快照，不要求任务执行时原连接仍在线。
-	wantDelivery := txactor.Delivery{
+	wantDelivery := trialPayload{
 		MessageType: "reward", CommandHash: 47,
 		RouteKey: txprotocol.StringRouteKey("season.世界.490001"), Payload: []byte{0, 1, 255},
 		Identity: &txprotocol.SessionIdentity{SessionPrincipal: txprotocol.SessionPrincipal{
-			RoleID: 14, SessionID: 15, Claims: string([]byte{0, 255, 42}),
+			RoleID: 14, SessionID: 15, Claims: "任务身份",
 		}, ConnectionID: 16},
 	}
-	kind := txactor.MustType("role", func(c txactor.Context) (*txactor.Behavior, error) {
-		if c.Identity.ID == "expired" {
-			return nil, txactor.ErrActivationDenied
+	access := tasks.Handler(func(ctx context.Context, m tasks.Message) error {
+		if m.Name == "expired" {
+			return tasks.ErrRejected
 		}
-		return &txactor.Behavior{Receive: func(_ txactor.Context, message any) (any, error) {
-			delivery, ok := message.(txactor.Delivery)
-			if !ok || !delivery.WantsResult() || delivery.MessageType != wantDelivery.MessageType ||
-				delivery.CommandHash != wantDelivery.CommandHash || delivery.RouteKey != wantDelivery.RouteKey ||
-				!bytes.Equal(delivery.Payload, wantDelivery.Payload) || delivery.Identity == nil ||
-				*delivery.Identity != *wantDelivery.Identity {
-				return nil, errors.New("持久任务丢失调用上下文或混入客户端上行序号")
+		var delivery trialPayload
+		if err := json.Unmarshal(m.Payload, &delivery); err != nil {
+			return err
+		}
+		if m.UID != 14 || delivery.MessageType != wantDelivery.MessageType ||
+			delivery.CommandHash != wantDelivery.CommandHash || delivery.RouteKey != wantDelivery.RouteKey ||
+			!bytes.Equal(delivery.Payload, wantDelivery.Payload) || delivery.Identity == nil || *delivery.Identity != *wantDelivery.Identity {
+			return errors.New("持久任务丢失业务输入或操作身份")
+		}
+		switch m.Name {
+		case "framework-drain":
+			close(frameworkEntered)
+			<-frameworkRelease
+		case "drain":
+			close(drainEntered)
+			<-drainRelease
+		case "finished":
+			return nil
+		case "temporary":
+			if !recoverBusiness.Load() {
+				return errors.New("temporary business failure")
 			}
-			switch c.Identity.ID {
-			case "framework-drain":
-				close(frameworkEntered)
-				<-frameworkRelease
-			case "drain":
-				close(drainEntered)
-				<-drainRelease
-			case "finished":
-				return txactor.Result{MessageType: "task.finished"}, nil
-			case "temporary":
-				if !recoverBusiness.Load() {
-					return nil, errors.New("temporary business failure")
-				}
-			default:
-				entered <- struct{}{}
-			}
-			<-release
-			completed.Add(1)
-			return txactor.Result{MessageType: "done"}, nil
-		}}, nil
+		default:
+			entered <- struct{}{}
+		}
+		<-release
+		completed.Add(1)
+		return nil
 	})
-	var access txactor.Runtime
-	services := []Service{testService{spec: Spec{Name: "taskworker", Requires: []CModID{CModTaskQueue}}}, testService{spec: Spec{Name: "game", ActorTypes: []txactor.Type{kind}}}, testService{spec: Spec{Name: "worker", Requires: []CModID{CModActor}}, start: func(c Context) error { access = c.Actor(); return nil }}}
-	start := func(service string) *Server {
-		app := newDiscoveryIdentityTestServer(t, endpoint, prefix, "", services...)
-		app.config.Actor.Runtime = txactor.Config{NATSURL: url, Namespace: owner}
-		if err := app.Start(ctx, RunOptions{Services: []string{service}, RPCListen: "127.0.0.1:0"}); err != nil {
-			t.Fatal(err)
-		}
-		return app
-	}
-	game := start("game")
-	defer game.Stop(context.Background())
-	worker := start("worker")
-	defer worker.Stop(context.Background())
+	services := []Service{testService{spec: Spec{Name: "taskworker", Requires: []CModID{CModTaskQueue}}}}
 	defer unblock()
 	defer finishDrain()
 	defer finishFramework()
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
-	for len(worker.discovery.Directory().RunningInstances("game")) != 1 {
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-	}
 	publisher := &taskRuntime{js: js, config: tasks.Config{Stream: streamName, Subject: streamName}}
 	publish := func(key string) {
 		// 发布请求结束不能撤销已经持久化的任务，后续执行使用消费上下文。
 		request, end := context.WithCancel(ctx)
 		defer end()
-		if err := publisher.Publish(request, txactor.Identity{Type: "role", ID: key}, wantDelivery); err != nil {
+		if err := publisher.Publish(request, trialMessage(key, wantDelivery)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -324,7 +305,7 @@ func TestJetStreamFormalActorTaskLoop(t *testing.T) {
 	}
 	deadName := streamName + "_dead"
 	attemptCtx, endAttempt := context.WithTimeout(ctx, 200*time.Millisecond)
-	err = (taskqueue.Processor{Actor: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second}).Process(attemptCtx, msg, 400*time.Millisecond)
+	err = (taskqueue.Processor{Handle: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second}).Process(attemptCtx, msg, 400*time.Millisecond)
 	endAttempt()
 	if err == nil {
 		t.Fatal("死信转存失败却确认源任务")
@@ -357,7 +338,7 @@ func TestJetStreamFormalActorTaskLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (taskqueue.Processor{Actor: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second}).Process(ctx, msg, 400*time.Millisecond); err != nil {
+	if err := (taskqueue.Processor{Handle: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second}).Process(ctx, msg, 400*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	assertEmpty(3)
@@ -369,7 +350,7 @@ func TestJetStreamFormalActorTaskLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(stored.Data) != string(msg.Data()) || stored.Header.Get("Task-Failure") != txactor.ErrActivationDenied.Error() {
+	if string(stored.Data) != string(msg.Data()) || stored.Header.Get("Task-Failure") != tasks.ErrRejected.Error() {
 		t.Fatalf("死信丢失原任务或拒绝原因: %+v", stored)
 	}
 
@@ -392,7 +373,7 @@ func TestJetStreamFormalActorTaskLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := taskqueue.Prepare(drainingConsumer, drainingInfo, taskqueue.Processor{Actor: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second})
+	prepared, err := taskqueue.Prepare(drainingConsumer, drainingInfo, taskqueue.Processor{Handle: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,8 +459,7 @@ func TestJetStreamFormalActorTaskLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	missingRecovery := newDiscoveryIdentityTestServer(t, endpoint, prefix, "", services...)
-	missingRecovery.config.Actor.Runtime = txactor.Config{NATSURL: url, Namespace: owner}
-	missingRecovery.config.TaskQueue = tasks.Config{URL: url, Stream: streamName, Subject: streamName, Consumer: "worker", DeadLetter: deadName, Timeout: 10 * time.Second}
+	missingRecovery.config.TaskQueue = tasks.Config{Handle: access, URL: url, Stream: streamName, Subject: streamName, Consumer: "worker", DeadLetter: deadName, Timeout: 10 * time.Second}
 	if err := missingRecovery.Start(ctx, RunOptions{Services: []string{"taskworker"}, RPCListen: "127.0.0.1:0"}); err == nil || !strings.Contains(err.Error(), "finite max deliver requires recovery") {
 		missingRecovery.Stop(context.Background())
 		t.Fatalf("有限 MaxDeliver 应因缺少恢复配置拒绝启动: %v", err)
@@ -520,14 +500,10 @@ func TestJetStreamFormalActorTaskLoop(t *testing.T) {
 	if err != nil || eventInfo.State.Msgs != 1 {
 		t.Fatalf("恢复服务离线通知未捕获: %+v %v", eventInfo, err)
 	}
-	// 正式 CMod 与本地 Game 共址，验证 Server.Stop 先排消费，再关闭 Actor 准入。
-	if err := game.Stop(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// 正式 CMod 与服务共址，验证 Server.Stop 等消费回调结束后再释放资源。
 	app := newDiscoveryIdentityTestServer(t, endpoint, prefix, "", services...)
-	app.config.Actor.Runtime = txactor.Config{NATSURL: url, Namespace: owner}
-	app.config.TaskQueue = tasks.Config{URL: url, Stream: streamName, Subject: streamName, Consumer: "worker", DeadLetter: deadName, Timeout: 10 * time.Second, RecoveryStream: eventName, RecoveryConsumer: "recovery"}
-	if err := app.Start(ctx, RunOptions{Services: []string{"game", "taskworker"}, RPCListen: "127.0.0.1:0"}); err != nil {
+	app.config.TaskQueue = tasks.Config{Handle: access, URL: url, Stream: streamName, Subject: streamName, Consumer: "worker", DeadLetter: deadName, Timeout: 10 * time.Second, RecoveryStream: eventName, RecoveryConsumer: "recovery"}
+	if err := app.Start(ctx, RunOptions{Services: []string{"taskworker"}, RPCListen: "127.0.0.1:0"}); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
@@ -551,18 +527,14 @@ func TestJetStreamFormalActorTaskLoop(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 	}
-	id := txactor.Identity{Type: "role", ID: "framework-drain"}
-	if err := newServiceContext(app.runtime, nil).TaskQueue().Publish(ctx, id, wantDelivery); err != nil {
+	id := "framework-drain"
+	if err := newServiceContext(app.runtime, nil).TaskQueue().Publish(ctx, trialMessage(id, wantDelivery)); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case <-frameworkEntered:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
-	}
-	local := app.runtime.entities.Probe(id)
-	if local.State != txactor.Ready {
-		t.Fatalf("任务未由同实例 Actor 执行: %+v", local)
 	}
 	stopCtx, cancelStop := context.WithTimeout(ctx, 20*time.Millisecond)
 	err = app.Stop(stopCtx)
@@ -583,8 +555,25 @@ func TestJetStreamFormalActorTaskLoop(t *testing.T) {
 		t.Fatalf("框架恢复未转存耗尽任务: %+v %v", deadInfo, err)
 	}
 	t.Log("CMod 启动校验和离线积压通知恢复通过")
-	t.Log("CMod 持久发布、同实例 Actor 消费、Stop 超时保留及再次 Stop 收尾均通过")
+	t.Log("CMod 持久发布、消费回调、Stop 超时保留及再次 Stop 收尾均通过")
 	t.Log("InProgress 跨 AckWait 续期、共享在途背压及排水后替代消费者续领均通过")
 	t.Log("业务明确结束、临时失败重投、永久加载拒绝先转存再确认均通过")
-	t.Log("FileStorage 无消费者保留、正式 Actor 完成后 ACK、消费进程退出后 durable 重投均通过")
+	t.Log("FileStorage 无消费者保留、业务完成后 ACK、消费进程退出后 durable 重投均通过")
+}
+
+// 任务正文由业务定义；原生 Actor 调用链由应用任务回归验证。
+type trialPayload struct {
+	MessageType string
+	CommandHash int32
+	RouteKey    txprotocol.RouteKey
+	Payload     []byte
+	Identity    *txprotocol.SessionIdentity
+}
+
+func trialMessage(name string, delivery trialPayload) tasks.Message {
+	body, err := json.Marshal(delivery)
+	if err != nil {
+		panic(err)
+	}
+	return tasks.Message{UID: 14, Name: name, Payload: body}
 }

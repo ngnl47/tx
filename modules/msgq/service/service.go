@@ -27,7 +27,7 @@ type Dependencies struct {
 	StartupAdmission lifecycle.Admission
 	// Tasks 托管邮箱清理等后台任务。
 	Tasks lifecycle.Tasks
-	// RPC 注册 MailboxService；RPC Host 的监听生命周期仍由外层框架持有。
+	// RPC 注册 SessionControlService；RPC Host 的监听生命周期仍由外层框架持有。
 	RPC txrpc.Registrar
 	// Instance 提供未显式配置时使用的当前物理实例 ID。
 	Instance discovery.Instance
@@ -42,6 +42,8 @@ type Options struct {
 	SessionStore                 msgqredis.Options
 	MaxBacklogMessages           int
 	MaxBacklogBytes              int
+	MaxTotalBacklogBytes         int64
+	ReplayReclaimWatermark       int64
 	OfflineTimeout               time.Duration
 	TerminateDeadSessionInterval time.Duration
 }
@@ -94,6 +96,8 @@ func (service *Service) Start(context.Context) error {
 		Store:                        store,
 		MaxBacklogMessages:           service.options.MaxBacklogMessages,
 		MaxBacklogBytes:              service.options.MaxBacklogBytes,
+		MaxTotalBacklogBytes:         service.options.MaxTotalBacklogBytes,
+		ReplayReclaimWatermark:       service.options.ReplayReclaimWatermark,
 		OfflineTimeout:               service.options.OfflineTimeout,
 		TerminateDeadSessionInterval: service.options.TerminateDeadSessionInterval,
 	})
@@ -105,14 +109,14 @@ func (service *Service) Start(context.Context) error {
 		return err
 	}
 	if err := service.dependencies.RPC.Register(func(registrar grpc.ServiceRegistrar) error {
-		return txmsgq.RegisterMailboxService(registrar, mailbox)
+		return txmsgq.RegisterSessionControlService(registrar, mailbox)
 	}); err != nil {
 		return err
 	}
 	if err := mailbox.Start(service.dependencies.Tasks); err != nil {
 		return err
 	}
-	removeMetrics := txmetrics.RegisterMailboxSnapshot(mailbox.BacklogSnapshot)
+	removeMetrics := txmetrics.RegisterMailboxMetrics(mailbox.BacklogSnapshot, mailbox.ReplayBudgetUsed)
 	service.mu.Lock()
 	service.client = client
 	service.mailbox = mailbox
@@ -123,6 +127,8 @@ func (service *Service) Start(context.Context) error {
 		"endpoint", service.dependencies.RPC.Endpoint(),
 		"maxBacklogMessages", service.options.MaxBacklogMessages,
 		"maxBacklogBytes", service.options.MaxBacklogBytes,
+		"maxTotalBacklogBytes", service.options.MaxTotalBacklogBytes,
+		"replayReclaimWatermark", service.options.ReplayReclaimWatermark,
 	)
 	return nil
 }
@@ -178,4 +184,11 @@ func validateOptions(options Options) error {
 		return fmt.Errorf("msgq service: invalid options")
 	}
 	return nil
+}
+
+// Mailbox 借出 Gate 内嵌邮箱，缓冲与关闭权仍归本组件。
+func (service *Service) Mailbox() (*txmsgq.Server,error) {
+ service.mu.RLock()
+ defer service.mu.RUnlock()
+if service.mailbox==nil { return nil,fmt.Errorf("msgq: mailbox unavailable") }; return service.mailbox,nil
 }

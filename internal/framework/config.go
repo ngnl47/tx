@@ -6,11 +6,10 @@ import (
 	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/tasks"
 	"io"
-	"maps"
+
 	"strings"
 	"time"
 
-	txactor "github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/discovery"
 	"github.com/ngnl47/tx/modules/txn"
 	txstorage "github.com/ngnl47/tx/storage"
@@ -33,8 +32,6 @@ type Config struct {
 	Runtime RuntimeConfig
 	// Log 描述框架结构化日志的级别、格式和输出目标。
 	Log LogConfig
-	// Actor 描述可选 Actor CMod 的运行参数；未装配该 CMod 时不会使用。
-	Actor ActorConfig
 	// Discovery 描述可选服务发现 CMod 的运行参数；未装配该 CMod 时不会使用。
 	Discovery DiscoveryConfig
 }
@@ -77,7 +74,7 @@ type RuntimeConfig struct {
 
 // LifecycleConfig 配置关闭流程各排水阶段的等待上限。
 type LifecycleConfig struct {
-	// DrainTimeout 是关闭流程各排水阶段（含服务后台任务）的等待上限；0 使用框架默认值。
+	// DrainTimeout 是一次关闭所有阶段共用的总期限；0 使用框架默认值。
 	DrainTimeout time.Duration
 }
 
@@ -121,12 +118,6 @@ type HealthConfig struct {
 type TransactionConfig struct {
 	// Module 是 txn 模块的调试、锁和执行参数。
 	Module txn.Config
-}
-
-// ActorConfig 描述可选 Actor 集群运行时。
-type ActorConfig struct {
-	// Runtime 是 Actor 集群、远程通信和邮箱容量参数。
-	Runtime txactor.Config
 }
 
 // DiscoveryConfig 描述可选服务发现运行时。
@@ -183,7 +174,6 @@ func validateStorageRoutes(name string, routes storageconfig.RouteTableConfig) e
 
 func (config Config) clone() Config {
 	cloned := config
-	cloned.Actor.Runtime.IdlePassivation = maps.Clone(config.Actor.Runtime.IdlePassivation)
 	cloned.Storage.Redis = storageconfig.NewRedisConfig(config.Storage.Redis.Stores)
 	cloned.Storage.MongoDB = storageconfig.NewRouteTableConfig(config.Storage.MongoDB.Routes)
 	cloned.Discovery.Etcd.Endpoints = append([]string(nil), config.Discovery.Etcd.Endpoints...)

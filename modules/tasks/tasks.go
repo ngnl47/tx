@@ -4,7 +4,7 @@ package tasks
 
 import (
 	"context"
-	"github.com/ngnl47/tx/modules/actor"
+	"errors"
 	"time"
 )
 
@@ -13,11 +13,28 @@ type Publisher interface {
 	// Publish 返回 nil 表示收到 JetStream 持久发布确认，不表示 Actor 已接纳或业务已执行。
 	// 发出请求后超时或连接错误可能留下未知结果，不能据此认定未发布并盲目重投。
 	// 本入口不自动按业务身份去重，消费重投和业务侧重新发布都须由业务幂等承接。
-	Publish(context.Context, actor.Identity, actor.Delivery) error
+	Publish(context.Context, Message) error
 }
+
+// Message 保存业务任务名称、全局实体 UID 和编码后的业务请求，不保存宿主或会话身份。
+type Message struct {
+	UID     int64
+	Name    string
+	Payload []byte
+}
+
+// Handler 等待业务执行完成；返回 nil 后确认源任务，ErrRejected 则先转存死信。
+// 其他错误不确认，后续投递由 JetStream 消费策略决定。
+// 实体定位、原生 Actor 调用和业务幂等由应用接线，不由队列维护第二套目录。
+type Handler func(context.Context, Message) error
+
+// ErrRejected 表示业务明确拒绝继续执行；队列先持久转存死信再确认源任务。
+var ErrRejected = errors.New("task permanently rejected")
 
 // Config 绑定预先部署的 JetStream 资源，框架不自动修改共享流配置。
 type Config struct {
+	// Handle 在服务初始化后被调用；启用 Consumer 时必须提供。
+	Handle Handler
 	// URL 是任务使用的 NATS 连接地址。
 	URL string
 	// Stream 和 Subject 指定工作队列流及其投递主题。

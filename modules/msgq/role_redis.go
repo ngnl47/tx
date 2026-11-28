@@ -2,9 +2,12 @@ package msgq
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"strconv"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // RoleLeaseTTL 返回角色归属使用的 Redis TTL。
@@ -36,6 +39,44 @@ func (s *RedisSessionStore) ClaimRole(ctx context.Context, candidate RoleBinding
 		return RoleBinding{}, err
 	}
 	return decodeRoleBinding(candidate.RoleID, value)
+}
+
+//go:embed scripts/claim_expired_gate_role.lua
+var claimExpiredGateRoleScript string
+
+// ClaimExpiredGateRole 为持有本地邮箱的 Gate 认领新代次，同时退休失去租约的旧接入。
+// 旧 Gate 仍有租约或许可快照已改变时拒绝认领；退出保留旧票据水位。
+func (s *RedisSessionStore) ClaimExpiredGateRole(ctx context.Context, roleID int64, instanceID string, old AdmissionRecord) error {
+	candidate := RoleBinding{RoleID: roleID, InstanceID: instanceID, Generation: uuid.NewString()}
+	if !old.Attached || old.Header.RoleID != roleID || old.Header.validateConnection() != nil || candidate.Validate() != nil {
+		return ErrInvalidSession
+	}
+	client, err := s.client()
+	if err != nil {
+		return err
+	}
+	binding, err := json.Marshal(candidate)
+	if err != nil {
+		return err
+	}
+	expected, err := encodeAdmission(old)
+	if err != nil {
+		return err
+	}
+	retired, err := encodeAdmission(AdmissionRecord{TicketOrder: old.TicketOrder, ExpiresAt: old.ExpiresAt})
+	if err != nil {
+		return err
+	}
+	keys := []string{s.roleKey(roleID), s.admissionKey(roleID)}
+	value, err := client.Eval(ctx, claimExpiredGateRoleScript, keys, expected, retired, string(binding), s.ttl.Milliseconds())
+	if err != nil {
+		return err
+	}
+	claimed, err := conditionalResult(value)
+	if err == nil && !claimed {
+		return ErrSessionChanged
+	}
+	return err
 }
 
 // FindRole 按 RoleID 读取唯一 MsgQ 归属，不读取 Session 绑定。

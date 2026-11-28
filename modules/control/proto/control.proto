@@ -19,29 +19,10 @@ message LifecycleStatus {
   string error = 2;
 }
 
-message SlotAssignment {
-  string slot_id = 1;
-  string runtime_instance_id = 2;
-  uint64 generation = 3;
-}
 
-message CreateSlotRequest {
-  string slot_id = 1;
-  string runtime_instance_id = 2;
-}
 
-message CreateSlotResponse {
-  SlotAssignment assignment = 1;
-}
 
-message PromoteSlotRequest {
-  SlotAssignment current = 1;
-  string next_runtime_instance_id = 2;
-}
 
-message PromoteSlotResponse {
-  SlotAssignment assignment = 1;
-}
 
 service LifecycleService {
   rpc Status(Empty) returns (LifecycleStatus);
@@ -49,23 +30,9 @@ service LifecycleService {
   rpc WaitDrained(Empty) returns (LifecycleStatus);
 }
 
-// 成功仅确认指定源实例完成收尾，不执行槽位 CAS 或停止进程。
-message PrepareHandoffRequest {
-  string runtime_instance_id = 1;
-}
 
-message PrepareHandoffResponse {
-  string runtime_instance_id = 1;
-}
 
-service HandoffService {
-  rpc PrepareHandoff(PrepareHandoffRequest) returns (PrepareHandoffResponse);
-}
 
-service SlotService {
-  rpc CreateSlot(CreateSlotRequest) returns (CreateSlotResponse);
-  rpc PromoteSlot(PromoteSlotRequest) returns (PromoteSlotResponse);
-}
 
 // 存储统计查询不改变生命周期，也不清零累计计数。
 message StorageIOStat {

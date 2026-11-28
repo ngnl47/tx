@@ -14,9 +14,8 @@ import (
 func TestServiceTaskShutdownDeadlineRetainsResources(t *testing.T) {
 	for _, test := range []struct {
 		name       string
-		prepare    bool
 		configured bool
-	}{{name: "Stop"}, {name: "PrepareHandoff", prepare: true}, {name: "ConfiguredDeadline", configured: true}} {
+	}{{name: "Stop"}, {name: "ConfiguredDeadline", configured: true}} {
 		t.Run(test.name, func(t *testing.T) {
 			canceled, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -54,11 +53,7 @@ func TestServiceTaskShutdownDeadlineRetainsResources(t *testing.T) {
 			}
 			result := make(chan error, 1)
 			go func() {
-				if test.prepare {
-					result <- app.PrepareHandoff(ctx, "task-stop-a")
-				} else {
-					result <- app.Stop(ctx)
-				}
+				result <- app.Stop(ctx)
 			}()
 			select {
 			case err := <-result:

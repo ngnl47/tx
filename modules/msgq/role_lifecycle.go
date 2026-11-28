@@ -28,6 +28,20 @@ func (s *Server) Stop(ctx context.Context) error {
 	if err := s.stopAttachments(ctx); err != nil {
 		return err
 	}
+	// 后台回收可能正在邮箱锁外解绑，退出后才能释放归属及其底层依赖。
+	s.taskMu.Lock()
+	done := s.tasksDone
+	if s.stopTasks != nil {
+		s.stopTasks()
+	}
+	s.taskMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	for i := range s.initLocks {
 		s.initLocks[i].Lock()
 	}
@@ -55,7 +69,8 @@ func (s *Server) Stop(ctx context.Context) error {
 }
 
 // ensureRole 与维护循环共用角色初始化锁，防止最后邮箱释放与新登录交错。
-func (s *Server) ensureRole(ctx context.Context, roleID int64) error {
+func (s *Server) ensureRole(ctx context.Context, request InitRequest) error {
+	roleID := request.Header.RoleID
 	started := time.Now()
 	s.mu.RLock()
 	lease, exists := s.roleLeases[roleID]
@@ -65,6 +80,10 @@ func (s *Server) ensureRole(ctx context.Context, roleID int64) error {
 			return ErrSessionChanged
 		}
 		return nil
+	}
+	// 旧 SID 只能恢复本地已有邮箱，不能重新占用已交还给其他 Gate 的角色。
+	if request.Restore {
+		return ErrSessionOffline
 	}
 	binding, err := s.store.ClaimRole(ctx, RoleBinding{RoleID: roleID, InstanceID: s.instanceID, Generation: uuid.NewString()})
 	if err != nil {

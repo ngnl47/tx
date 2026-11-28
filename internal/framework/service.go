@@ -2,8 +2,6 @@ package framework
 
 import (
 	"context"
-
-	txactor "github.com/ngnl47/tx/modules/actor"
 )
 
 // Spec 是可选服务的稳定身份和 runtime 契约。
@@ -12,10 +10,6 @@ type Spec struct {
 	Name string
 	// Requires 声明该 L4 服务需要启用的 L3 能力模组。
 	Requires []CModID
-	// ActorTypes 声明该服务可以承载的 Actor 类型；空切片表示不注册 Actor 能力。
-	ActorTypes []txactor.Type
-	// Placements 提供本服务的分组策略，仅本地选中服务初始化。
-	Placements []Placement
 }
 
 // Service 表示一个可独立选择的进程服务。
@@ -44,11 +38,6 @@ type Stopper interface {
 	Stop(context.Context) error
 }
 
-// Placement 的工厂在全部 CMod 就绪后、业务服务启动前执行；不得创建独立后台资源。
-type Placement struct {
-	Name    string
-	Factory func(Context) (txactor.GroupResolver, error)
-}
-
-// Flusher 在 Actor 与后台任务排空后完成持久化；失败保留资源，重试应幂等。
+// Flusher 在 Actor 与后台任务排空后完成持久化。
+// 数据所有者在 ctx 总期限内有限重试未确认写入；Run 不重新执行整轮 Flush。
 type Flusher interface{ Flush(context.Context) error }

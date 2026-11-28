@@ -13,13 +13,13 @@ import (
 
 type rotatingSessionDialer struct{ calls atomic.Int64 }
 
-func (dialer *rotatingSessionDialer) DialSession(_ context.Context, _ discovery.Instance) (SessionConnection, error) {
+func (dialer *rotatingSessionDialer) DialSessionControl(_ context.Context, _ discovery.Instance) (SessionControlConnection, error) {
 	dialer.calls.Add(1)
 	return &rotatingSessionClient{}, nil
 }
 
 type rotatingSessionClient struct {
-	SessionClient
+	SessionControlClient
 
 	closed atomic.Bool
 
@@ -36,11 +36,11 @@ func (client *rotatingSessionClient) Close() error {
 	return nil
 }
 
-func TestSessionClientRouterRotatesClientWhenInstanceChangesAtSameEndpoint(t *testing.T) {
+func TestSessionControlRouterRotatesClientWhenInstanceChangesAtSameEndpoint(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dialer := &rotatingSessionDialer{}
 		directory := discovery.NewServiceDirectory()
-		router := &SessionClientRouter{dialer: dialer, connections: instanceconn.New[SessionConnection](directory)}
+		router := &SessionControlRouter{dialer: dialer, connections: instanceconn.New[SessionControlConnection](directory)}
 		defer router.Close()
 		first := discovery.Instance{ID: "msgq-old", Endpoint: "127.0.0.1:19220", Services: []string{"msgq"}, Status: discovery.StatusRunning}
 		second := discovery.Instance{ID: "msgq-new", Endpoint: first.Endpoint}

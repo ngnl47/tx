@@ -31,9 +31,9 @@ type SessionAdmission struct {
 	ExpiresAt   time.Time
 }
 
-// AdmissionRecord 保存当前许可、已接纳票据水位及精确流接入。
+// AdmissionRecord 保存当前许可、已接纳票据水位及当前连接身份。
 // SessionID 为零表示逻辑退出，TicketOrder 仍保留，防止旧票据重新建立邮箱。
-// Attached 只有 Agent 明确确认关闭准入后才清除，流断开本身不构成确认。
+// Attached 在 Gate 完成该 CID 的准入关闭并登记解绑后清除。
 type AdmissionRecord struct {
 	SessionID   int64
 	TicketOrder int64
@@ -55,7 +55,7 @@ type SessionControlClient interface {
 	InspectSession(context.Context, int64) (AdmissionRecord, error)
 }
 
-// roleAdmission 仅串行化同角色低频接入，不阻塞共享流上的 ACK 和其他角色。
+// roleAdmission 仅串行化同角色低频接入，其他角色的接入和本地累计 Ack 独立推进。
 type roleAdmission struct {
 	turn        chan struct{}
 	users       int
@@ -164,7 +164,7 @@ func (s *Server) openAttachment(ctx context.Context, request InitRequest, attach
 	}
 	lock := &s.initLocks[uint64(request.Header.RoleID)%initLockShards]
 	lock.Lock()
-	err = s.ensureRole(ctx, request.Header.RoleID)
+	err = s.ensureRole(ctx, request)
 	lock.Unlock()
 	if err != nil {
 		return err
@@ -193,6 +193,10 @@ func (s *Server) openAttachment(ctx context.Context, request InitRequest, attach
 		old, loadErr := s.loadAdmission(ctx, request.Header.RoleID)
 		if loadErr != nil {
 			return loadErr
+		}
+		// 本地建箱期间租约可能已到期，迟到的 Ready 只能公布原票据的接入。
+		if old.SessionID != request.Header.SessionID || old.TicketOrder != request.Admission.TicketOrder {
+			return ErrSessionAdmission
 		}
 		next := old
 		next.Header = request.Header
@@ -264,6 +268,16 @@ func (s *Server) revokeAttachment(ctx context.Context, header SessionHeader) err
 	}
 	s.admissionMu.Unlock()
 	if attachment == nil {
+		// 读到 Attached 后，旧 CID 的 Close 可能已经写回解绑并移除句柄。
+		if store, ok := s.store.(AdmissionStore); ok {
+			current, err := store.LoadAdmission(ctx, header.RoleID)
+			if err != nil {
+				return err
+			}
+			if current.Header == header && !current.Attached {
+				return nil
+			}
+		}
 		return ErrRouteUnavailable
 	}
 	select {
@@ -274,7 +288,7 @@ func (s *Server) revokeAttachment(ctx context.Context, header SessionHeader) err
 	return attachment.revoke(ctx)
 }
 
-// detachAttachment 只接收 Agent 已关闭本地准入的精确确认，不能由流 EOF 代替。
+// detachAttachment 在接入关闭后按完整身份解除绑定。
 func (s *Server) detachAttachment(ctx context.Context, header SessionHeader) error {
 	if store, ok := s.store.(AdmissionStore); ok {
 		for {
@@ -369,7 +383,24 @@ func (s *Server) terminateLogicalSession(ctx context.Context, roleID, sessionID 
 	next.Header = SessionHeader{}
 	next.Ready = false
 	next.Attached = false
-	return s.saveAdmission(ctx, roleID, old, next)
+	if err := s.saveAdmission(ctx, roleID, old, next); err != nil {
+		return err
+	}
+	// 已确认旧连接关门，及时交还空角色；其他 Gate 可在本次退出返回后接入。
+	lock := &s.initLocks[uint64(roleID)%initLockShards]
+	lock.Lock()
+	defer lock.Unlock()
+	s.mu.RLock()
+	lease, owned := s.roleLeases[roleID]
+	empty := len(s.roles[roleID]) == 0
+	s.mu.RUnlock()
+	if owned && empty {
+		if _, err := s.store.ReleaseRole(ctx, lease.binding); err != nil {
+			return err
+		}
+		s.retireRole(lease)
+	}
+	return nil
 }
 
 // InspectSession 只读当前许可；不创建角色归属或会话。
@@ -380,7 +411,7 @@ func (s *Server) InspectSession(ctx context.Context, roleID int64) (AdmissionRec
 	return s.loadAdmission(ctx, roleID)
 }
 
-// stopAttachments 关闭准入后等待在途接入，再有界并发确认 Agent 已关门；失败保留资源以便重试。
+// stopAttachments 关闭准入后等待在途接入，再有界并发关闭各 CID；失败保留资源以便重试。
 func (s *Server) stopAttachments(ctx context.Context) error {
 	s.admissionMu.Lock()
 	s.stopped.Store(true)
@@ -402,7 +433,7 @@ func (s *Server) stopAttachments(ctx context.Context) error {
 		}
 	}
 	s.admissionMu.Unlock()
-	// 关闭确认不能按会话串行累计网络往返；限制并发以保护共享控制队列。
+	// 并行关闭物理连接，同时限制写入准入记录的并发数。
 	group, controlCtx := errgroup.WithContext(ctx)
 	group.SetLimit(64)
 	for _, attachment := range attachments {

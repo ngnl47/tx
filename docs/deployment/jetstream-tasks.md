@@ -147,3 +147,9 @@ TX_TASKQUEUE_RESTART_IMAGE='sha256:<本地镜像ID>' \
 当前任务 JSON 的 `Delivery.Identity.Claims` 使用标准 Base64，承载业务定义的任意字节。此转换由 tx 的任务信封完成，业务继续使用原有 string 接口，不自行编码。无会话身份的任务不受影响。
 
 发布者与消费者须使用相同任务信封版本。旧版本把 Claims 当作 JSON 文本，不能与当前 Base64 格式混跑；升级前应处理旧格式积压，或由部署侧按明确的旧版本来源转换，不能凭内容猜测编码。已经被旧 JSON 编码替换的非法 UTF-8 字节不可逆，不能靠重新解码恢复。
+
+### N2 原生 Actor 接线
+
+`CModTaskQueue` 不再隐式装配旧 Actor 宿主。纯发布进程只持有 Publisher；消费配置必须提供 `tasks.Handler`，服务初始化后由它定位实体并等待原生 Call。信封为 `tasks.Message{UID, Name, Payload}`；返回 nil 后确认，`tasks.ErrRejected` 则先转存死信再确认。普通 RPC 仍不重投，可靠任务重投由 JetStream 和业务幂等承接。
+
+旧 `Identity/Delivery` 信封没有兼容层。部署切换前处置旧队列积压，或为新格式预建独立流和 durable；不要将新消费者直接接到有旧信封积压的队列。

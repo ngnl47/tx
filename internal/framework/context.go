@@ -7,7 +7,7 @@ import (
 
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/meta"
-	txactor "github.com/ngnl47/tx/modules/actor"
+
 	"github.com/ngnl47/tx/modules/discovery"
 	txrpc "github.com/ngnl47/tx/modules/rpc"
 	"github.com/ngnl47/tx/modules/txn"
@@ -59,10 +59,6 @@ type ModeStorage interface {
 type Advanced interface {
 	// Redis 返回 Redis 具名命令接口；普通 GD 读写不应使用该入口。
 	Redis() txgoredis.ClientProvider
-	// Slots 返回 Watch 维护的只读槽位目录，热路径不执行 etcd Get。
-	Slots() discovery.SlotReader
-	// LocalAssignments 仅向本次运行实例认领槽位，不开放任意归属写入。
-	LocalAssignments() discovery.LocalAssignments
 }
 
 // Context 是传递给选中服务的稳定能力视图，并隔离资源所有权。
@@ -87,13 +83,10 @@ type Context interface {
 	// StorageFor 返回绑定到单一持久化模式的窄存储能力；未装配时返回 nil。
 	StorageFor(meta.StorageMode) ModeStorage
 	// RPC 返回共享 gRPC Host 的注册入口；未启用时返回 nil。
-	RPC() txrpc.Access
+	RPC() txrpc.Registrar
 	// Directory 返回服务发现维护的只读实例目录；未启用时返回 nil。
 	Directory() discovery.Directory
-	// Actor 返回 Actor 消息投递入口；未启用时返回 nil。
-	Actor() txactor.Runtime
-	// DirectActor 返回使用相同实体归属的 gRPC 直连投递入口。
-	DirectActor() txactor.Teller
+
 	// Transaction 返回单机 Procedure 执行器；无状态服务返回 nil。
 	Transaction() txn.Executor
 	// SessionIDs 返回绑定当前 Discovery 运行身份的 SessionID 分配器；未启用时返回 nil。
@@ -105,6 +98,7 @@ type Context interface {
 }
 
 type serviceContext struct {
+	service   string
 	runtime   *runtime
 	admission lifecycle.Admission
 	tasks     lifecycle.Tasks
@@ -206,7 +200,7 @@ func (service *serviceContext) StorageFor(mode meta.StorageMode) ModeStorage {
 	return modeStorageAccess{storage: service.runtime.storage, mode: mode}
 }
 
-func (service *serviceContext) RPC() txrpc.Access {
+func (service *serviceContext) RPC() txrpc.Registrar {
 	if service == nil || service.runtime == nil || service.runtime.rpc == nil {
 		return nil
 	}
@@ -218,13 +212,6 @@ func (service *serviceContext) Directory() discovery.Directory {
 		return nil
 	}
 	return directoryAccess{directory: service.runtime.directory}
-}
-
-func (service *serviceContext) Actor() txactor.Runtime {
-	if service == nil || service.runtime == nil || service.runtime.actor == nil {
-		return nil
-	}
-	return service.runtime.actor
 }
 
 func (service *serviceContext) Transaction() txn.Executor {
@@ -250,13 +237,6 @@ func (service *serviceContext) Advanced() Advanced {
 		return nil
 	}
 	return advancedAccess{runtime: service.runtime}
-}
-
-func (service *serviceContext) DirectActor() txactor.Teller {
-	if service == nil || service.runtime == nil {
-		return nil
-	}
-	return service.runtime.actorDirect
 }
 
 func (service *serviceContext) TaskQueue() tasks.Publisher {

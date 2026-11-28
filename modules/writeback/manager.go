@@ -55,7 +55,8 @@ type Runtime interface {
 	// Start 将后台刷写工作登记到宿主 Tasks；任务取消与退出等待由宿主负责。
 	Start(lifecycle.Tasks) error
 	// Shutdown 在新事务准入关闭且已接纳事务结束后刷空待写集合。
-	// 失败保留待写对象和依赖供再次调用；不停止后台任务或关闭存储连接。
+	// 实现应在 ctx 期限内有限重试未确认记录；失败保留待写对象并返回具体错误。
+	// 不停止后台任务或关闭存储连接，入口不重新执行整个关闭流程。
 	Shutdown(context.Context) error
 	// TryRelease 在 Procedure 外检查写回身份能否安全释放；不刷盘、不删存储记录。
 	// true 表示该写回身份已不存在或可以释放，不代表缓存对象已经回收。
@@ -378,7 +379,7 @@ func (manager *Manager) Flush(ctx context.Context) error {
 	var errs []error
 	for _, entry := range entries {
 		if err := manager.flushTarget(ctx, entry); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("writeback: root %s: %w", entry.target.Key.String(), err))
 		}
 	}
 	return errors.Join(errs...)
@@ -495,10 +496,11 @@ func (manager *Manager) Start(ctx lifecycle.Tasks) error {
 	})
 }
 
-// Shutdown 在调用期限与 ShutdownFlushTimeout 中较早的期限内反复 Flush，直到 pending 为空。
-// 调用前须由宿主关闭新事务准入并等待已接纳事务；本方法不关闭准入、后台任务或连接。
-// 失败保留 pending 与对象，可再次调用；ctx 取消是协作信号，不强制中断底层 I/O。
-// 成功只表示待写集合已交给 Writer，不代表 Fusion 延迟任务已经完成 Mongo 回写。
+// Shutdown 在调用期限与 ShutdownFlushTimeout 中较早的期限内，最多执行三轮 Flush。
+// 调用前须关闭新事务准入并等待已接纳事务；已成功的记录不重复写入。
+// 失败保留 pending 与对象并返回具体记录和写入原因；不关闭存储，也不重跑业务事务。
+// ctx 是协作信号，底层写入实际返回前本方法不会完成。
+// 成功只达到 Writer 的完成边界，Fusion 的 Mongo 回写仍由延迟任务完成。
 func (manager *Manager) Shutdown(ctx context.Context) error {
 	if manager == nil {
 		return errors.New("writeback manager: manager is nil")
@@ -511,20 +513,36 @@ func (manager *Manager) Shutdown(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, manager.config.ShutdownFlushTimeout)
 	defer cancel()
-	for {
-		err := manager.Flush(ctx)
+	const maxAttempts = 3
+	var lastErr error
+	attempt := 0
+	for manager.Pending() > 0 && ctx.Err() == nil && attempt < maxAttempts {
+		attempt++
+		lastErr = manager.Flush(ctx)
 		if manager.Pending() == 0 {
 			return nil
 		}
-		if err != nil {
-			txlog.ErrorContext(ctx, "writeback manager final flush failed, retry scheduled", "pending", manager.Pending(), "err", err)
+		if attempt == maxAttempts {
+			break
 		}
+		timer := time.NewTimer(manager.config.FlushInterval)
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("writeback manager: final flush stopped with %d pending roots: %w", manager.Pending(), ctx.Err())
-		case <-time.After(manager.config.FlushInterval):
+		case <-timer.C:
 		}
+		timer.Stop()
 	}
+	if manager.Pending() == 0 {
+		return nil
+	}
+	entries := manager.snapshotPending()
+	keys := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		keys = append(keys, entry.target.Key.String())
+	}
+	err := fmt.Errorf("writeback manager: final flush failed after %d attempts with pending roots %v: %w", attempt, keys, errors.Join(lastErr, ctx.Err()))
+	txlog.ErrorContext(ctx, "写回排水失败，未确认数据仍保留在内存", "component", "writeback", "attempts", attempt, "pending", manager.Pending(), "error", err)
+	return err
 }
 
 func (manager *Manager) validateTargetsLocked(targets []txn.StoreTarget) error {

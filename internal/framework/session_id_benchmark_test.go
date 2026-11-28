@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ngnl47/tx/bee"
 	txetcd "github.com/ngnl47/tx/etcd"
 	"github.com/ngnl47/tx/modules/discovery"
+	txserver "github.com/ngnl47/tx/server"
 	"github.com/ngnl47/tx/sessionid"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
@@ -60,15 +60,15 @@ func BenchmarkSessionIDEtcdPath(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	var serviceContext bee.Context
-	server, err := bee.New(bee.Config{
+	var serviceContext txserver.Context
+	server, err := txserver.New(txserver.Config{
 		AppID: "session-id-benchmark",
-		Discovery: bee.DiscoveryConfig{Etcd: discovery.EtcdConfig{
+		Discovery: txserver.DiscoveryConfig{Etcd: discovery.EtcdConfig{
 			Endpoints: []string{endpoint}, Prefix: root + "/discovery", LeaseTTL: 5 * time.Second, DialTimeout: time.Second,
 		}},
-	}).Services(bee.ServiceRegistration{
-		Spec: bee.ServiceSpec{Name: "login", Requires: []bee.CModID{bee.CModSessionID}},
-		Factory: func(runtime bee.Context) (bee.Service, error) {
+	}).Services(txserver.ServiceRegistration{
+		Spec: txserver.ServiceSpec{Name: "login", Requires: []txserver.CModID{txserver.CModSessionID}},
+		Factory: func(runtime txserver.Context) (txserver.Service, error) {
 			serviceContext = runtime
 			return sessionIDBenchmarkService{}, nil
 		},
@@ -76,7 +76,7 @@ func BenchmarkSessionIDEtcdPath(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	if err := server.Start(ctx, bee.RunOptions{Services: []string{"login"}, InstanceEndpoint: "127.0.0.1:19001"}); err != nil {
+	if err := server.Start(ctx, txserver.RunOptions{Services: []string{"login"}, InstanceEndpoint: "127.0.0.1:19001"}); err != nil {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() {

@@ -421,3 +421,42 @@ func TestSubmitStartupCleanupWithoutActorsRetainsDependencies(t *testing.T) {
 		t.Fatalf("events=%v", events)
 	}
 }
+
+// 异步 Submit 不属于服务 Tasks；必须在服务最终快照前单独等待事务。
+func TestStopWaitsForSubmitBeforeServiceFlush(t *testing.T) {
+	mod, err := NewProcedureBuilder().WriteBack(stateWriteBackComponentFake{}).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flushed := false
+	app, err := New(Config{AppID: "submit-before-flush"}, WithCMod(mod), WithService(flushTestService{
+		testService: testService{spec: Spec{Name: "world", Requires: []CModID{CModProcedure}}},
+		flush:       func(context.Context) error { flushed = true; return nil },
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = app.Start(t.Context(), RunOptions{Services: []string{"world"}}); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	future, err := app.runtime.transaction.Submit(t.Context(), lifecycleProcedure(func(*txn.Tx) error { close(entered); <-release; return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	err = app.Stop(ctx)
+	cancel()
+	before := flushed
+	close(release)
+	if doneErr := future.Await(t.Context()); doneErr != nil {
+		t.Fatal(doneErr)
+	}
+	if stopErr := app.Stop(context.Background()); stopErr != nil {
+		t.Fatal(stopErr)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || before || !flushed {
+		t.Fatalf("stop=%v 提前Flush=%v 最终Flush=%v", err, before, flushed)
+	}
+}

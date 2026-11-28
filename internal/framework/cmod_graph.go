@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	"github.com/ngnl47/tx/component"
-	"github.com/ngnl47/tx/internal/actorhost"
-	txactor "github.com/ngnl47/tx/modules/actor"
 )
 
 type cmodGraph struct {
@@ -69,9 +67,6 @@ func resolveCModGraph(cmods []CMod, services []Service) (cmodGraph, error) {
 		}
 		spec := service.Spec()
 		required := append([]CModID(nil), spec.Requires...)
-		if len(spec.ActorTypes) > 0 {
-			required = append(required, CModActor)
-		}
 		if provider, ok := service.(CModRequirementsProvider); ok {
 			conditional, err := provider.RequiredCMods(selection)
 			if err != nil {
@@ -115,43 +110,6 @@ func componentIDs(ids []CModID) []component.ID {
 		result[index] = component.ID(ids[index])
 	}
 	return result
-}
-
-// actorTypeSpec 保留应用内 Type 的服务归属和原始声明；不构造业务实例。
-type actorTypeSpec struct {
-	service   string
-	actorType txactor.Type
-}
-
-func collectActorTypes(services []Service) (map[string]actorTypeSpec, error) {
-	actorTypes := make(map[string]actorTypeSpec)
-	for _, service := range services {
-		if service == nil {
-			return nil, errors.New("framework: registered service is nil")
-		}
-		spec := service.Spec()
-		policies := make(map[string]bool, len(spec.Placements))
-		for _, p := range spec.Placements {
-			if p.Name == "" || p.Factory == nil || policies[p.Name] {
-				return nil, fmt.Errorf("framework: invalid or duplicate placement %q in %q", p.Name, spec.Name)
-			}
-			policies[p.Name] = true
-		}
-		for _, actorType := range spec.ActorTypes {
-			name := actorType.Name()
-			if p := actorhost.PlacementName(actorType); p != "" && !policies[p] {
-				return nil, fmt.Errorf("framework: Actor %q refers to undeclared placement %q", name, p)
-			}
-			if name == "" {
-				return nil, fmt.Errorf("framework: service %q declares invalid Actor type", spec.Name)
-			}
-			if owner, exists := actorTypes[name]; exists {
-				return nil, fmt.Errorf("framework: duplicate Actor type %q declared by services %q and %q", name, owner.service, spec.Name)
-			}
-			actorTypes[name] = actorTypeSpec{service: spec.Name, actorType: actorType}
-		}
-	}
-	return actorTypes, nil
 }
 
 func uniqueCModIDs(ids []CModID) []CModID {

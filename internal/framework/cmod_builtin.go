@@ -15,12 +15,10 @@ const (
 	CModFusionStorage CModID = "fusion-storage"
 	// CModRPC 提供当前进程共享的 gRPC Host。
 	CModRPC CModID = "rpc"
-	// CModDiscovery 提供 etcd 注册、发现和稳定槽位目录。
+	// CModDiscovery 提供 etcd 成员注册与发现。
 	CModDiscovery CModID = "discovery"
 	// CModSessionID 提供绑定 Discovery 运行身份的 SessionID 分配能力。
 	CModSessionID CModID = "session-id"
-	// CModActor 提供基于服务发现的 Actor 投递能力。
-	CModActor CModID = "actor"
 )
 
 type builtInCMod struct {
@@ -69,7 +67,6 @@ func (server *Server) builtInCMods(options RunOptions) []CMod {
 		server.rpcCMod(options),
 		server.discoveryCMod(),
 		server.sessionIDCMod(),
-		server.actorCMod(),
 		server.tasksCMod(),
 	}
 }

@@ -5,114 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
+
 	"testing"
 	"time"
 
-	"github.com/ngnl47/tx/modules/discovery"
 	"github.com/ngnl47/tx/modules/msgq"
 	"github.com/ngnl47/tx/storage/redis/goredis"
 	redis "github.com/redis/go-redis/v9"
 )
-
-func TestMsgQSessionRouterResolvesExactSessionWithoutRefreshing(t *testing.T) {
-	directory := discovery.NewServiceDirectory()
-	if err := directory.Replace([]discovery.Instance{{
-		ID:       "msgq-2",
-		Services: []string{"project-mailbox"},
-		Endpoint: "127.0.0.1:9202",
-		Status:   discovery.StatusRunning,
-	}}); err != nil {
-		t.Fatalf("replace directory: %v", err)
-	}
-
-	store := &sessionStoreFake{
-		binding: msgq.SessionBinding{RoleID: 470001, SessionID: 99, ConnectionID: 7, InstanceID: "msgq-2"},
-		found:   true,
-	}
-	router, err := msgq.NewSessionRouter("project-mailbox", directory, store, 128)
-	if err != nil {
-		t.Fatalf("new session router: %v", err)
-	}
-
-	target, err := router.ResolveSession(context.Background(), 99)
-	if err != nil {
-		t.Fatalf("resolve session: %v", err)
-	}
-	if target.Instance.ID != "msgq-2" || target.Binding.RoleID != 470001 || target.Binding.SessionID != 99 {
-		t.Fatalf("target = %#v", target)
-	}
-	if len(store.findSessionIDs) != 1 || store.findSessionIDs[0] != 99 {
-		t.Fatalf("find session IDs = %#v, want [99]", store.findSessionIDs)
-	}
-	if !slices.Equal(store.operations, []string{"Find"}) {
-		t.Fatalf("store operations = %#v, want [Find]", store.operations)
-	}
-}
-
-func TestMsgQSessionRouterDoesNotRefreshUnavailableInstance(t *testing.T) {
-	store := &sessionStoreFake{
-		binding: msgq.SessionBinding{RoleID: 470001, SessionID: 99, ConnectionID: 7, InstanceID: "msgq-missing"},
-		found:   true,
-	}
-	router, err := msgq.NewSessionRouter("project-mailbox", discovery.NewServiceDirectory(), store, 128)
-	if err != nil {
-		t.Fatalf("new session router: %v", err)
-	}
-
-	_, err = router.ResolveSession(context.Background(), 99)
-	if !errors.Is(err, msgq.ErrRouteUnavailable) {
-		t.Fatalf("resolve error = %v, want route unavailable", err)
-	}
-	if !slices.Equal(store.operations, []string{"Find"}) {
-		t.Fatalf("store operations = %#v, want [Find]", store.operations)
-	}
-}
-
-func TestMsgQSessionRouterRejectsNonMsgQInstance(t *testing.T) {
-	directory := discovery.NewServiceDirectory()
-	if err := directory.Replace([]discovery.Instance{{
-		ID:       "game-1",
-		Services: []string{"game"},
-		Endpoint: "127.0.0.1:9201",
-		Status:   discovery.StatusRunning,
-	}}); err != nil {
-		t.Fatalf("replace directory: %v", err)
-	}
-	store := &sessionStoreFake{
-		binding: msgq.SessionBinding{RoleID: 470001, SessionID: 99, ConnectionID: 7, InstanceID: "game-1"},
-		found:   true,
-	}
-	router, err := msgq.NewSessionRouter("project-mailbox", directory, store, 128)
-	if err != nil {
-		t.Fatalf("new session router: %v", err)
-	}
-
-	_, err = router.ResolveSession(context.Background(), 99)
-	if !errors.Is(err, msgq.ErrRouteUnavailable) {
-		t.Fatalf("resolve error = %v, want route unavailable", err)
-	}
-	if !slices.Equal(store.operations, []string{"Find"}) {
-		t.Fatalf("store operations = %#v, want [Find]", store.operations)
-	}
-}
-
-func TestMsgQSessionRouterRejectsMismatchedSessionWithoutRefreshing(t *testing.T) {
-	store := &sessionStoreFake{
-		binding: msgq.SessionBinding{RoleID: 470001, SessionID: 100, ConnectionID: 7, InstanceID: "msgq-2"},
-		found:   true,
-	}
-	router, err := msgq.NewSessionRouter("project-mailbox", rpcSessionDirectory(t, "msgq-2"), store, 128)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := router.ResolveSession(context.Background(), 99); !errors.Is(err, msgq.ErrSessionOffline) {
-		t.Fatalf("mismatched session: %v", err)
-	}
-	if !slices.Equal(store.operations, []string{"Find"}) {
-		t.Fatalf("store operations = %#v", store.operations)
-	}
-}
 
 func TestMsgQRedisSessionStoreUsesSessionHashTagAndConditionalOperations(t *testing.T) {
 	client := &sessionRedisClientFake{
@@ -312,26 +212,11 @@ func TestMsgQRedisSessionStoreConcurrentRebindIntegration(t *testing.T) {
 	}
 }
 
-func rpcSessionDirectory(t *testing.T, instanceID string) *discovery.ServiceDirectory {
-	t.Helper()
-	directory := discovery.NewServiceDirectory()
-	if err := directory.Replace([]discovery.Instance{{
-		ID:       instanceID,
-		Services: []string{"project-mailbox"},
-		Endpoint: "127.0.0.1:9202",
-		Status:   discovery.StatusRunning,
-	}}); err != nil {
-		t.Fatalf("replace directory: %v", err)
-	}
-	return directory
-}
-
 type sessionStoreFake struct {
 	roleTestStore
 	operations     []string
 	binding        msgq.SessionBinding
 	found          bool
-	findErr        error
 	findSessionIDs []int64
 	refreshErr     error
 	refreshCalls   int
@@ -351,7 +236,7 @@ func (s *sessionStoreFake) Rebind(context.Context, msgq.SessionBinding, msgq.Ses
 func (s *sessionStoreFake) Find(_ context.Context, sessionID int64) (msgq.SessionBinding, bool, error) {
 	s.operations = append(s.operations, "Find")
 	s.findSessionIDs = append(s.findSessionIDs, sessionID)
-	return s.binding, s.found, s.findErr
+	return s.binding, s.found, nil
 }
 
 func (s *sessionStoreFake) Refresh(_ context.Context, binding msgq.SessionBinding) (bool, error) {

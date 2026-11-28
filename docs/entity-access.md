@@ -77,7 +77,7 @@ txgameslg/
         └── slgworld/       # World 独占执行与保存策略
 ```
 
-两组应用的产物分别位于 `txgame/server/gen/data/` 与 `txgameslg/server/gen/data/`。只有启用 `data.entityCache` 且存在未被 `@noEntityCache` 排除的持久根时，才生成包级缓存接入辅助文件。当前产物为 `txgameslg/server/gen/data/entity_access.go`，txgame 未生成此文件。生成接口复用现有类型描述和 Reader 选择，不公开逐 GD Cache/Descriptor 或手工登记清单。
+两组应用的产物分别位于 `txgame/server/gen/data/` 与 `txgameslg/server/gen/data/`。只有启用 `data.entityCache` 且存在未被 `@noEntityCache` 排除的持久根时，才生成包级缓存接入辅助文件。当前 txgame 和 txgameslg 均已生成 `server/gen/data/entity_access.go`；txgame 的 Role/Legion 使用受管访问，账号、目录与存储探针显式排除。SLG 活动示例退役仍待 S2。生成接口复用现有类型描述和 Reader 选择，不公开逐 GD Cache/Descriptor 或手工登记清单。
 
 ## 安全与性能边界
 

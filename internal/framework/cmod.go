@@ -9,7 +9,7 @@ import (
 
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/meta"
-	txactor "github.com/ngnl47/tx/modules/actor"
+
 	"github.com/ngnl47/tx/modules/discovery"
 	txrpc "github.com/ngnl47/tx/modules/rpc"
 	"github.com/ngnl47/tx/modules/txn"
@@ -182,6 +182,20 @@ type CModValidator interface {
 	Validate(CModContext) error
 }
 
+// CModOpener 在所有服务完成绑定后开放共享通信入口。
+// Start 负责准备能力，Open 成功后才执行服务的 Start 钩子。
+type CModOpener interface {
+	Open(context.Context) error
+}
+
+// CModQuiescer 先关闭新工作准入；不在此等待依赖业务服务才能结束的工作。
+// 已开始工作由 WaitQuiesced 等待，存储由 Stop 最后释放。
+type CModQuiescer interface {
+	Quiesce(context.Context) error
+	// WaitQuiesced 等待准入关闭前已开始的工作和关闭 Hook，返回后才能写回。
+	WaitQuiesced(context.Context) error
+}
+
 // CModDrainer 在根生命周期仍有效时停止入口或冲刷状态。
 type CModDrainer interface {
 	Drain(context.Context) error
@@ -192,6 +206,11 @@ type CModDrainer interface {
 // 实际未完成时用 component.ErrStopDeferred 标记保留依赖重试；其他错误作为最终关闭结果。
 type CModStopper interface {
 	Stop(context.Context) error
+}
+
+// CModShutdownReporter 只读组件已记录的第三方关闭错误，不触发额外生命周期工作。
+type CModShutdownReporter interface {
+	ShutdownError() error
 }
 
 // CModContext 向能力模组提供只读运行时能力，不暴露 Server 所有权。
@@ -205,10 +224,9 @@ type CModContext interface {
 	ReportFatal(error)
 	Storage() Storage
 	StorageFor(meta.StorageMode) ModeStorage
-	RPC() txrpc.Access
+	RPC() txrpc.Registrar
 	Directory() discovery.Directory
-	Actor() txactor.Runtime
-	DirectActor() txactor.Teller
+
 	Transaction() txn.Executor
 	SessionIDs() sessionid.Allocator
 	BindTransactionCommitParticipant(txn.CommitParticipant) error

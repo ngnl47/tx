@@ -1,26 +1,18 @@
 package framework
 
 import (
-	"context"
 	"maps"
 	"sync"
 	"sync/atomic"
 
-	"github.com/ngnl47/tx/internal/actorhost"
 	"github.com/ngnl47/tx/lifecycle"
-	txactor "github.com/ngnl47/tx/modules/actor"
+
 	"github.com/ngnl47/tx/modules/discovery"
 	"github.com/ngnl47/tx/modules/entitycache"
 	txrpc "github.com/ngnl47/tx/modules/rpc"
 	"github.com/ngnl47/tx/modules/txn"
 	"github.com/ngnl47/tx/sessionid"
 )
-
-// actorTransport 是框架持有的实体传输收尾能力，不向业务开放连接所有权。
-type actorTransport interface {
-	Flush(context.Context) error
-	Close()
-}
 
 type runtime struct {
 	// 启动装配与服务能力绑定，运行期不重新配置。
@@ -35,18 +27,8 @@ type runtime struct {
 	transaction       *txn.Runtime
 	commitParticipant txn.CommitParticipant
 
-	rpc              *txrpc.Host
-	actor            txactor.Runtime
-	actorDirect      txactor.Teller
-	rpcSender        *txrpc.Sender
-	entities         *actorhost.Runtime
-	actorRPC         actorTransport
-	actorTypes       []txactor.Type
-	actorCatalog     map[string]actorTypeSpec
-	placement        *actorPlacement
-	directory        *discovery.ServiceDirectory
-	slots            discovery.SlotReader
-	localAssignments discovery.LocalAssignments
+	rpc       *txrpc.Host
+	directory *discovery.ServiceDirectory
 
 	accessClosed atomic.Bool
 

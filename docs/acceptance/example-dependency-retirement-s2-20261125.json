@@ -1,0 +1,408 @@
+{
+  "case": "budget",
+  "containers": {
+    "redis": {
+      "id": "33be3f55cc1887efda0cbec5e9e42002b8d66a03f9966a26cc91fa8a1f61f5cb",
+      "image": "redis:8.8",
+      "stopped": true
+    },
+    "mongo": {
+      "id": "588000c43039a4f8de6eee14d69d0b9bed2cc3103402c3132d7bda44d6700928",
+      "image": "mongo:8.0",
+      "stopped": true
+    },
+    "nats": {
+      "id": "2d12ff79e1cc206c89dc8c9b6c54b2b3c62f14edc6021d2f7131a275d684bca8",
+      "image": "nats:2.14.6-alpine",
+      "stopped": true
+    },
+    "etcd": {
+      "id": "7ce643ce8aedfb0c3fcb77a1964c1f33387868c8453087a5e0cd995aa39fc8bd",
+      "image": "quay.io/coreos/etcd:v3.5.15",
+      "stopped": true
+    }
+  },
+  "processes": {
+    "game": {
+      "pid": 73937,
+      "command": [
+        "/private/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txgame-due-dual-0ub8zcxq/server",
+        "--services",
+        "game",
+        "--env",
+        "debug",
+        "--assets-root",
+        "/private/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txgame-due-dual-0ub8zcxq/assets-a"
+      ],
+      "member": {
+        "id": "txgame-6495fc33-df72-453d-b434-bf46bb35096b",
+        "services": [
+          "game"
+        ],
+        "endpoint": "127.0.0.1:53864",
+        "status": "running"
+      },
+      "exitCode": 0
+    },
+    "gate-a": {
+      "pid": 73938,
+      "command": [
+        "/private/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txgame-due-dual-0ub8zcxq/server",
+        "--services",
+        "gate",
+        "--env",
+        "debug",
+        "--assets-root",
+        "/private/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txgame-due-dual-0ub8zcxq/assets-a"
+      ],
+      "member": {
+        "id": "txgame-f152782e-92a8-4f11-830d-f15976a6baea",
+        "services": [
+          "gate"
+        ],
+        "endpoint": "127.0.0.1:53866",
+        "endpoints": {
+          "gate.tcp": "127.0.0.1:53870",
+          "gate.websocket": "127.0.0.1:53872"
+        },
+        "status": "running"
+      },
+      "exitCode": 0
+    },
+    "gate-b": {
+      "pid": 73939,
+      "command": [
+        "/private/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txgame-due-dual-0ub8zcxq/server",
+        "--services",
+        "gate",
+        "--env",
+        "debug",
+        "--assets-root",
+        "/private/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txgame-due-dual-0ub8zcxq/assets-b"
+      ],
+      "member": {
+        "id": "txgame-1ae9b8bc-d4a3-4e12-b80c-bdf35d09ee3c",
+        "services": [
+          "gate"
+        ],
+        "endpoint": "127.0.0.1:53867",
+        "endpoints": {
+          "gate.tcp": "127.0.0.1:53871",
+          "gate.websocket": "127.0.0.1:53873"
+        },
+        "status": "running"
+      },
+      "exitCode": 0
+    },
+    "login": {
+      "pid": 73940,
+      "command": [
+        "/private/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txgame-due-dual-0ub8zcxq/server",
+        "--services",
+        "login",
+        "--env",
+        "debug",
+        "--assets-root",
+        "/private/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txgame-due-dual-0ub8zcxq/assets-a"
+      ],
+      "member": {
+        "id": "txgame-18e96a75-4ff8-4b94-801a-97741c1ca936",
+        "services": [
+          "login"
+        ],
+        "endpoint": "127.0.0.1:53868",
+        "status": "running"
+      },
+      "exitCode": 0
+    }
+  },
+  "bindings": {
+    "detached-victim": {
+      "session": {
+        "roleId": 1,
+        "sessionId": 18,
+        "connectionId": 1,
+        "instanceId": "txgame-f152782e-92a8-4f11-830d-f15976a6baea"
+      },
+      "role": {
+        "roleId": 1,
+        "instanceId": "txgame-f152782e-92a8-4f11-830d-f15976a6baea",
+        "generation": "3d246e1b-8d55-4326-a4af-ac10a35245e1"
+      }
+    },
+    "online-peer": {
+      "session": {
+        "roleId": 2,
+        "sessionId": 23,
+        "connectionId": 2,
+        "instanceId": "txgame-f152782e-92a8-4f11-830d-f15976a6baea"
+      },
+      "role": {
+        "roleId": 2,
+        "instanceId": "txgame-f152782e-92a8-4f11-830d-f15976a6baea",
+        "generation": "b85d702a-f72f-42aa-b96a-22ebfa71458b"
+      }
+    },
+    "recovered-victim": {
+      "session": {
+        "roleId": 1,
+        "sessionId": 25,
+        "connectionId": 1,
+        "instanceId": "txgame-1ae9b8bc-d4a3-4e12-b80c-bdf35d09ee3c"
+      },
+      "role": {
+        "roleId": 1,
+        "instanceId": "txgame-1ae9b8bc-d4a3-4e12-b80c-bdf35d09ee3c",
+        "generation": "6ce64aee-02c7-46e7-9b83-2a08649b2150"
+      }
+    },
+    "uninterrupted-peer": {
+      "session": {
+        "roleId": 2,
+        "sessionId": 23,
+        "connectionId": 2,
+        "instanceId": "txgame-f152782e-92a8-4f11-830d-f15976a6baea"
+      },
+      "role": {
+        "roleId": 2,
+        "instanceId": "txgame-f152782e-92a8-4f11-830d-f15976a6baea",
+        "generation": "b85d702a-f72f-42aa-b96a-22ebfa71458b"
+      }
+    }
+  },
+  "staleAck": [],
+  "serverSHA256": "b9b46860d3877a98c5a5a2e89c86a083799c29b18edab40b52da18f96792a889",
+  "addresses": {
+    "game": "127.0.0.1:53864",
+    "fightroom": "127.0.0.1:53865",
+    "gate-a": "127.0.0.1:53866",
+    "gate-b": "127.0.0.1:53867",
+    "login": "127.0.0.1:53868",
+    "http": "127.0.0.1:53869",
+    "tcp-a": "127.0.0.1:53870",
+    "tcp-b": "127.0.0.1:53871",
+    "ws-a": "127.0.0.1:53872",
+    "ws-b": "127.0.0.1:53873",
+    "metrics-a": "127.0.0.1:53875",
+    "metrics-b": "127.0.0.1:53876",
+    "login-b": "127.0.0.1:53877",
+    "http-b": "127.0.0.1:53878",
+    "game-b": "127.0.0.1:53879"
+  },
+  "actorRPCMembers": [
+    {
+      "id": "txgame-6495fc33-df72-453d-b434-bf46bb35096b.Z2FtZQ",
+      "name": "mesh",
+      "kind": "mesh",
+      "alias": "game",
+      "state": "work",
+      "services": [
+        "tx.actor.v1.ActorRPC"
+      ],
+      "endpoint": "grpc://192.168.50.136:53891?is_secure=false",
+      "weight": 1
+    }
+  ],
+  "initialMembers": [
+    {
+      "id": "txgame-18e96a75-4ff8-4b94-801a-97741c1ca936",
+      "services": [
+        "login"
+      ],
+      "endpoint": "127.0.0.1:53868",
+      "status": "running"
+    },
+    {
+      "id": "txgame-1ae9b8bc-d4a3-4e12-b80c-bdf35d09ee3c",
+      "services": [
+        "gate"
+      ],
+      "endpoint": "127.0.0.1:53867",
+      "endpoints": {
+        "gate.tcp": "127.0.0.1:53871",
+        "gate.websocket": "127.0.0.1:53873"
+      },
+      "status": "running"
+    },
+    {
+      "id": "txgame-6495fc33-df72-453d-b434-bf46bb35096b",
+      "services": [
+        "game"
+      ],
+      "endpoint": "127.0.0.1:53864",
+      "status": "running"
+    },
+    {
+      "id": "txgame-f152782e-92a8-4f11-830d-f15976a6baea",
+      "services": [
+        "gate"
+      ],
+      "endpoint": "127.0.0.1:53866",
+      "endpoints": {
+        "gate.tcp": "127.0.0.1:53870",
+        "gate.websocket": "127.0.0.1:53872"
+      },
+      "status": "running"
+    }
+  ],
+  "clientExitCode": 0,
+  "client": {
+    "old": {
+      "roleID": 1,
+      "sessionID": 18
+    },
+    "fresh": {
+      "roleID": 1,
+      "sessionID": 25
+    },
+    "healthy": {
+      "roleID": 2,
+      "sessionID": 23
+    },
+    "rejection": "SessionEndedError",
+    "empty": {
+      "sessions": 2,
+      "messages": 0,
+      "bytes": 0,
+      "charged": 0,
+      "reclaimed": 0
+    },
+    "pending": {
+      "sessions": 2,
+      "messages": 2,
+      "bytes": 3036,
+      "charged": 3164,
+      "reclaimed": 0
+    },
+    "reclaimed": {
+      "sessions": 1,
+      "messages": 2,
+      "bytes": 1613,
+      "charged": 1741,
+      "reclaimed": 1
+    },
+    "finalA": {
+      "sessions": 1,
+      "messages": 0,
+      "bytes": 0,
+      "charged": 0,
+      "reclaimed": 1
+    },
+    "finalB": {
+      "sessions": 1,
+      "messages": 0,
+      "bytes": 0,
+      "charged": 0,
+      "reclaimed": 0
+    },
+    "healthyConsumed": [
+      {
+        "seq": 4,
+        "command": "System_SubscribeNotifyResp"
+      },
+      {
+        "seq": 5,
+        "command": "System_PublishNotifyResp"
+      },
+      {
+        "seq": 6,
+        "command": "System_PublishNotifyResp"
+      },
+      {
+        "seq": 7,
+        "command": "GlobalNotify"
+      },
+      {
+        "seq": 8,
+        "command": "System_PublishNotifyResp"
+      },
+      {
+        "seq": 9,
+        "command": "System_PublishNotifyResp"
+      },
+      {
+        "seq": 10,
+        "command": "GlobalNotify"
+      },
+      {
+        "seq": 11,
+        "command": "System_PublishNotifyResp"
+      }
+    ],
+    "baseline": {},
+    "first": {
+      "itemId": 2,
+      "quantity": 1
+    },
+    "missed": {
+      "itemId": 2,
+      "quantity": 1
+    },
+    "covered": {
+      "itemId": 2,
+      "quantity": 1
+    },
+    "snapshot": {
+      "2": 3
+    },
+    "incremental": {
+      "itemId": 2,
+      "quantity": 1
+    },
+    "view": {
+      "2": 4
+    },
+    "readback": {
+      "2": 4
+    },
+    "freshConsumed": [
+      {
+        "seq": 4,
+        "command": "Bag_ClaimResp"
+      },
+      {
+        "seq": 5,
+        "command": "System_PublishNotifyResp"
+      },
+      {
+        "seq": 6,
+        "command": "System_SubscribeNotifyResp"
+      },
+      {
+        "seq": 7,
+        "command": "Bag_ClaimResp"
+      },
+      {
+        "seq": 8,
+        "command": "GlobalNotify"
+      },
+      {
+        "seq": 9,
+        "command": "System_PublishNotifyResp"
+      },
+      {
+        "seq": 10,
+        "command": "Bag_GetResp"
+      },
+      {
+        "seq": 11,
+        "command": "Bag_ClaimResp"
+      },
+      {
+        "seq": 12,
+        "command": "GlobalNotify"
+      },
+      {
+        "seq": 13,
+        "command": "System_PublishNotifyResp"
+      },
+      {
+        "seq": 14,
+        "command": "Bag_GetResp"
+      }
+    ]
+  },
+  "remainingMembers": [],
+  "remainingDueMembers": [],
+  "status": "passed"
+}

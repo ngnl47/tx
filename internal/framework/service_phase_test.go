@@ -171,21 +171,3 @@ func TestDrainTimeoutRetainsServicePhaseAndResources(t *testing.T) {
 		t.Fatalf("status=%v stopped=%v", state, stopped)
 	}
 }
-
-func TestFailedStartupDrainDoesNotOpenActorAdmission(t *testing.T) {
-	phase := &servicePhase{}
-	runtime := &runtime{servicePhases: map[string]*servicePhase{"world": phase}, actorCatalog: map[string]actorTypeSpec{"world": {service: "world"}}}
-	phase.set(lifecycle.ServiceStarting, nil)
-	if err := runtime.actorAdmission("world", true); err != nil {
-		t.Fatal(err)
-	}
-	phase.set(lifecycle.ServiceDraining, errors.New("load failed"))
-	if err := runtime.actorAdmission("world", false); !errors.Is(err, lifecycle.ErrNotReady) {
-		t.Fatal("启动失败清理期间开放了业务", err)
-	}
-	phase.set(lifecycle.ServiceRunning, nil)
-	phase.set(lifecycle.ServiceDraining, nil)
-	if err := runtime.actorAdmission("world", false); err != nil {
-		t.Fatal("正常排水提前阻断已领取任务", err)
-	}
-}

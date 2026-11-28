@@ -1,4 +1,4 @@
-// Package taskqueue 将 JetStream 任务分派到正式 Actor，负责续期、确认和消费排水。
+// Package taskqueue 将 JetStream 任务交给应用处理函数，负责续期、确认和消费排水。
 package taskqueue
 
 import (
@@ -10,37 +10,29 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/ngnl47/tx/modules/actor"
+	"github.com/ngnl47/tx/modules/tasks"
 )
 
-// Task 保存业务身份与消息，不携带实例地址或另一份实体归属。
-type Task struct {
-	Identity actor.Identity
-	Delivery actor.Delivery
-}
-
-// Processor 复用已建立的流与 Actor 入口，不负责部署资源或业务补偿。
+// Processor 复用已建立的流与业务处理入口，不负责部署资源或业务补偿。
 type Processor struct {
-	Actor      actor.Caller
+	Handle     tasks.Handler
 	JetStream  jetstream.JetStream
 	DeadLetter string
 	Timeout    time.Duration
 }
 
-// Process 在调用期间续期；失败不确认，永久加载拒绝先转存死信再确认。
+// Process 在调用期间续期；失败不确认，业务永久拒绝先转存死信再确认。
 // interval 来自消费者 AckWait；续期不能提供幂等或故障下的唯一执行保证。
 func (p Processor) Process(parent context.Context, msg jetstream.Msg, interval time.Duration) error {
 	ctx, cancel := context.WithTimeout(parent, p.Timeout)
 	defer cancel()
-	var task Task
+	var task tasks.Message
 	if err := json.Unmarshal(msg.Data(), &task); err != nil {
 		return err
 	}
-	// 任务来源由消费入口设置，忽略发布者携带的来源和消息名称。
-	task.Delivery.Origin = actor.OriginTask
 	result := make(chan error, 1)
 	go func() {
-		_, err := p.Actor.Call(ctx, task.Identity, task.Delivery)
+		err := p.Handle(ctx, task)
 		result <- err
 	}()
 	ticker := time.NewTicker(interval)
@@ -55,11 +47,11 @@ func (p Processor) Process(parent context.Context, msg jetstream.Msg, interval t
 			}
 		case err := <-result:
 			if err != nil {
-				if !errors.Is(err, actor.ErrActivationDenied) {
+				if !errors.Is(err, tasks.ErrRejected) {
 					return err
 				}
 				dead := &nats.Msg{Subject: p.DeadLetter, Data: msg.Data(), Header: nats.Header{}}
-				dead.Header.Set("Task-Failure", actor.ErrActivationDenied.Error())
+				dead.Header.Set("Task-Failure", tasks.ErrRejected.Error())
 				dead.Header.Set("Task-Source", msg.Subject())
 				if _, err = p.JetStream.PublishMsg(ctx, dead); err != nil {
 					return err

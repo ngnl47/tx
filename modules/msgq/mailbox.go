@@ -23,6 +23,7 @@ const (
 // Server 在本进程维护客户端会话与未确认下行消息。
 // Redis 保存角色归属租约和精确会话归属，不保存下行编码载荷。
 type Server struct {
+	budget                       replayBudget
 	startupAdmission             lifecycle.Admission
 	instanceID                   string
 	store                        SessionStore
@@ -34,11 +35,13 @@ type Server struct {
 	// beforeRestoreSessionLock 仅供包内测试观察 Restore 即将等待会话锁的阶段。
 	beforeRestoreSessionLock func()
 
-	startupOpened           atomic.Bool
-	terminatingDeadSessions atomic.Bool
-	stopped                 atomic.Bool
+	startupOpened atomic.Bool
+	taskMu        sync.Mutex
+	stopTasks     context.CancelFunc
+	tasksDone     chan struct{}
+	stopped       atomic.Bool
 
-	// 流接入控制独立于邮箱初始化锁，等待远端关闭不占用分片锁。
+	// 接入控制独立于邮箱初始化锁，等待旧 CID 解绑期间分片锁可供其他操作使用。
 	admissionMu    sync.Mutex
 	admissions     map[int64]*roleAdmission
 	admissionUsers int
@@ -69,6 +72,11 @@ type ServerOptions struct {
 	MaxBacklogMessages int
 	// MaxBacklogBytes 限制每个会话中尚未确认编码载荷的总字节数。零值使用安全默认值。
 	MaxBacklogBytes int
+	// MaxTotalBacklogBytes 是本实例未确认队列的软预算，每条按载荷加 64 字节计费。
+	// 零值关闭。总量尚低于预算时允许一条消息跨线。
+	MaxTotalBacklogBytes int64
+	// ReplayReclaimWatermark 是主动回收水位；零值关闭，正值必须小于实例预算。
+	ReplayReclaimWatermark int64
 	// OfflineTimeout 为会话无活动或未确认下行积压的过期期限；零值使用默认值，不接受负值。
 	OfflineTimeout time.Duration
 	// TerminateDeadSessionInterval 为过期会话清理间隔；零值使用默认值，不接受负值。
@@ -168,7 +176,7 @@ func NewServer(options ServerOptions) (*Server, error) {
 	if options.MaxBacklogBytes == 0 {
 		options.MaxBacklogBytes = defaultMaxBacklogBytes
 	}
-	if options.MaxBacklogBytes < 0 {
+	if options.MaxBacklogBytes < 0 || options.MaxTotalBacklogBytes < 0 {
 		return nil, ErrInvalidServer
 	}
 	if options.TerminateDeadSessionInterval == 0 {
@@ -181,7 +189,15 @@ func NewServer(options ServerOptions) (*Server, error) {
 	if provider, ok := options.Store.(interface{ leaseRefreshInterval() time.Duration }); ok {
 		leaseRefreshInterval = provider.leaseRefreshInterval()
 	}
+	var wake chan struct{}
+	if watermark := options.ReplayReclaimWatermark; watermark != 0 {
+		if watermark < 0 || watermark >= options.MaxTotalBacklogBytes {
+			return nil, ErrInvalidServer
+		}
+		wake = make(chan struct{}, 1)
+	}
 	return &Server{
+		budget:                       replayBudget{limit: options.MaxTotalBacklogBytes, watermark: options.ReplayReclaimWatermark, wake: wake},
 		startupAdmission:             options.StartupAdmission,
 		instanceID:                   options.InstanceID,
 		store:                        options.Store,
@@ -221,7 +237,7 @@ func (s *Server) initMailbox(ctx context.Context, request InitRequest) error {
 	if s.stopped.Load() {
 		return ErrSessionOffline
 	}
-	if err := s.ensureRole(ctx, request.Header.RoleID); err != nil {
+	if err := s.ensureRole(ctx, request); err != nil {
 		return err
 	}
 	if request.Restore {
@@ -319,7 +335,7 @@ func (s *Server) initMailbox(ctx context.Context, request InitRequest) error {
 	}
 	if request.Restore {
 		session.downMsgs.resetSent()
-		if err := session.downMsgs.confirm(request.Ack); err != nil {
+		if err := s.confirmLocked(&session.downMsgs, request.Ack); err != nil {
 			session.mu.Unlock()
 			return err
 		}
@@ -377,13 +393,13 @@ func (s *Server) PubSession(ctx context.Context, sessionID int64, payload []byte
 		session.mu.Unlock()
 		return PubResult{}, ErrSessionOffline
 	}
-	if session.downMsgs.exceeds(s.maxBacklogMessages, s.maxBacklogBytes, payload) {
+	seq, accepted := s.enqueueLocked(session, payload)
+	if !accepted {
 		header := session.header()
 		session.mu.Unlock()
-		s.evict(ctx, session, header)
+		s.finishOverflow(ctx, header)
 		return PubResult{}, ErrDownMsgOverflow
 	}
-	seq := session.downMsgs.enqueue(payload)
 	pending := session.downMsgs.len()
 	pendingBytes := session.downMsgs.bytes
 	header := session.header()
@@ -483,7 +499,7 @@ func (s *Server) Confirm(ctx context.Context, request ConfirmRequest) error {
 		s.logStaleConnection(ctx, request.Header, current, err)
 		return err
 	}
-	if err := session.downMsgs.confirm(request.Ack); err != nil {
+	if err := s.confirmLocked(&session.downMsgs, request.Ack); err != nil {
 		session.mu.Unlock()
 		return err
 	}
@@ -601,7 +617,12 @@ func (s *Server) BroadcastTopic(ctx context.Context, request BroadcastTopicReque
 
 func (s *Server) broadcastSessions(ctx context.Context, sessions []*mailboxSession, payload []byte) (BroadcastResult, error) {
 	result := BroadcastResult{Attempted: len(sessions)}
-	overflowed := make([]*mailboxSession, 0)
+	var overflowed []SessionHeader
+	defer func() {
+		for _, header := range overflowed {
+			s.finishOverflow(ctx, header)
+		}
+	}()
 	for _, session := range sessions {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -617,25 +638,15 @@ func (s *Server) broadcastSessions(ctx context.Context, sessions []*mailboxSessi
 			session.mu.Unlock()
 			continue
 		}
-		if session.downMsgs.exceeds(s.maxBacklogMessages, s.maxBacklogBytes, payload) {
+		if _, accepted := s.enqueueLocked(session, payload); !accepted {
 			result.Overflowed++
-			overflowed = append(overflowed, session)
+			overflowed = append(overflowed, session.header())
 			session.mu.Unlock()
 			continue
 		}
-		session.downMsgs.enqueue(payload)
 		session.signal()
 		result.Delivered++
 		session.mu.Unlock()
-	}
-	for _, session := range overflowed {
-		session.mu.Lock()
-		active := session.active
-		header := session.header()
-		session.mu.Unlock()
-		if active {
-			s.evict(ctx, session, header)
-		}
 	}
 	if result.Overflowed > 0 {
 		return result, ErrDownMsgOverflow
@@ -765,19 +776,46 @@ func (s *Server) TerminateDeadSessions(ctx context.Context, now time.Time) (int,
 	return removed, errors.Join(errs...)
 }
 
-// Start 将失活会话终止循环绑定到服务的 WaitGroupContext。
-func (s *Server) Start(ctx waitGroupContext) error {
+// Start 登记会话维护任务。启用水位时，独立回收协程与租约维护共用关闭屏障。
+func (s *Server) Start(tasks waitGroupContext) error {
 	if s == nil {
 		return ErrServerNil
 	}
-	if ctx == nil {
+	if tasks == nil {
 		return ErrLifecycleNil
 	}
-	if !s.terminatingDeadSessions.CompareAndSwap(false, true) {
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
+	if s.stopped.Load() {
+		return ErrSessionOffline
+	}
+	if s.tasksDone != nil {
 		return ErrDeadSessionTerminatorRunning
 	}
-	return ctx.Go(func(context.Context) {
-		defer s.terminatingDeadSessions.Store(false)
+	done := make(chan struct{})
+	err := tasks.Go(func(taskCtx context.Context) {
+		defer func() {
+			s.taskMu.Lock()
+			defer s.taskMu.Unlock()
+			close(done)
+			s.tasksDone = nil
+			s.stopTasks = nil
+		}()
+		ctx, cancel := context.WithCancel(taskCtx)
+		s.taskMu.Lock()
+		s.stopTasks = cancel
+		if s.stopped.Load() {
+			cancel()
+		}
+		s.taskMu.Unlock()
+		var workers sync.WaitGroup
+		defer func() {
+			cancel()
+			workers.Wait()
+		}()
+		if s.budget.wake != nil {
+			workers.Go(func() { s.runReplayReclaimer(ctx) })
+		}
 		ticker := time.NewTicker(s.terminateDeadSessionInterval)
 		defer ticker.Stop()
 		for {
@@ -791,6 +829,11 @@ func (s *Server) Start(ctx waitGroupContext) error {
 			}
 		}
 	})
+	if err != nil {
+		return err
+	}
+	s.tasksDone = done
+	return nil
 }
 
 // reserveFresh 在返回成功时保持新 session.mu 锁定，直到 Init 完成或回滚。
@@ -821,6 +864,22 @@ func (s *Server) lookup(sessionID int64) (*mailboxSession, bool) {
 	return session, found
 }
 
+// LocalSessionHeaders 返回本实例有效逻辑会话的身份快照，包含短断但未终止的 SID。
+// 不查询远端归属，不续期；快照不授予接入权限，发布和订阅变更仍校验具体 SID/CID。
+// 用于 Gate 本地批量选择收件人，不允许把旧 UID 再解析成另一个新 SID 后投递。
+func (s *Server) LocalSessionHeaders() []SessionHeader {
+	sessions := s.sessionSnapshot()
+	headers := make([]SessionHeader, 0, len(sessions))
+	for _, session := range sessions {
+		session.mu.Lock()
+		if session.active && s.roleCurrent(session.roleID, time.Now()) {
+			headers = append(headers, session.header())
+		}
+		session.mu.Unlock()
+	}
+	return headers
+}
+
 func (s *Server) sessionSnapshot() []*mailboxSession {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -844,7 +903,14 @@ func (s *Server) removeLocked(session *mailboxSession) {
 	}
 	s.mu.Unlock()
 	session.active = false
+	charge := session.downMsgs.charge()
+	session.downMsgs = downMsgQueue{}
+	s.releaseCharge(charge)
 	s.removeSessionTopicsLocked(session)
+	if session.ended != nil {
+		close(session.ended)
+		session.ended = nil
+	}
 	session.signal()
 }
 
@@ -853,41 +919,6 @@ func (s *Server) terminateSessionLocked(ctx context.Context, session *mailboxSes
 	removed, err := s.store.Unbind(ctx, binding)
 	s.removeLocked(session)
 	return removed, err
-}
-
-func (s *Server) evict(ctx context.Context, session *mailboxSession, header SessionHeader) {
-	session.mu.Lock()
-	if !session.active || session.sessionID != header.SessionID || session.connectionID != header.ConnectionID {
-		session.mu.Unlock()
-		return
-	}
-	removed, err := s.terminateSessionLocked(ctx, session, SessionBinding{
-		RoleID: header.RoleID, SessionID: header.SessionID, ConnectionID: header.ConnectionID, InstanceID: s.instanceID,
-	})
-	session.mu.Unlock()
-	txlog.WarnContext(ctx, "msgq session evicted",
-		"roleID", header.RoleID,
-		"sessionID", header.SessionID,
-		"connectionID", header.ConnectionID,
-		"instanceID", s.instanceID,
-		"reason", "backlog_overflow",
-	)
-	if err != nil {
-		txlog.ErrorContext(ctx, "msgq evict session unbind failed",
-			"roleID", header.RoleID,
-			"sessionID", header.SessionID,
-			"connectionID", header.ConnectionID,
-			"instanceID", s.instanceID,
-			"err", err,
-		)
-	} else if !removed {
-		txlog.ErrorContext(ctx, "msgq evict session binding changed",
-			"roleID", header.RoleID,
-			"sessionID", header.SessionID,
-			"connectionID", header.ConnectionID,
-			"instanceID", s.instanceID,
-		)
-	}
 }
 
 func (s *Server) addTopicLocked(session *mailboxSession, topic string) {
@@ -1048,6 +1079,7 @@ type mailboxSession struct {
 	mu               sync.Mutex
 	connectionID     int64
 	active           bool
+	ended            chan struct{} // 按需创建；本地邮箱移除后关闭，短断和换 CID 不改变。
 	lastActivity     time.Time
 	nextLeaseRefresh time.Time
 	renewal          chan struct{} // 关闭后唤醒等待续期的活动。

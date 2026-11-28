@@ -6,21 +6,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ngnl47/tx/ant"
 	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/txn"
 	"github.com/ngnl47/tx/modules/writeback"
 	txruntime "github.com/ngnl47/tx/runtime"
+	txserver "github.com/ngnl47/tx/server"
 	"github.com/ngnl47/tx/storage"
 )
 
 type createWriteBackComponent struct{ manager *writeback.Manager }
 
-func (createWriteBackComponent) ComponentSpec() ant.ComponentSpec {
-	return ant.ComponentSpec{Role: "writeback", Name: "create-test"}
+func (createWriteBackComponent) ComponentSpec() txserver.ComponentSpec {
+	return txserver.ComponentSpec{Role: "writeback", Name: "create-test"}
 }
-func (createWriteBackComponent) Validate(ant.CModProcedureContext) error { return nil }
-func (c createWriteBackComponent) Start(ctx ant.CModProcedureContext) error {
+func (createWriteBackComponent) Validate(txserver.CModProcedureContext) error { return nil }
+func (c createWriteBackComponent) Start(ctx txserver.CModProcedureContext) error {
 	if err := ctx.BindCommitParticipant(c.manager); err != nil {
 		return err
 	}
@@ -41,21 +41,21 @@ func TestRuntimeFirstCreateInitializesEntityCache(t *testing.T) {
 			manager := writeback.NewManager(writeback.Dependencies{Writer: writer}, writeback.Config{
 				FlushInterval: time.Hour, ShutdownFlushTimeout: time.Second,
 			})
-			mod, err := ant.NewCModProcedureBuilder().WriteBack(createWriteBackComponent{manager}).Build()
+			mod, err := txserver.NewCModProcedureBuilder().WriteBack(createWriteBackComponent{manager}).Build()
 			if err != nil {
 				t.Fatal(err)
 			}
 			var serviceCtx context.Context
-			app, err := ant.New(ant.Config{AppID: "first-create"}).CMods(mod).Services(ant.ServiceRegistration{
-				Spec: ant.ServiceSpec{Name: "game", Requires: []ant.CModID{ant.CModProcedure}},
-				Factory: func(ant.Context) (ant.Service, error) {
+			app, err := txserver.New(txserver.Config{AppID: "first-create"}).CMods(mod).Services(txserver.ServiceRegistration{
+				Spec: txserver.ServiceSpec{Name: "game", Requires: []txserver.CModID{txserver.CModProcedure}},
+				Factory: func(txserver.Context) (txserver.Service, error) {
 					return createService(func(ctx context.Context) error { serviceCtx = ctx; return nil }), nil
 				},
 			}).Build()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := app.Start(t.Context(), ant.RunOptions{Services: []string{"game"}}); err != nil {
+			if err := app.Start(t.Context(), txserver.RunOptions{Services: []string{"game"}}); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {

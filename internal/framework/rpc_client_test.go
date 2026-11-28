@@ -8,14 +8,14 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/modules/discovery"
-	"github.com/ngnl47/tx/modules/rpc"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
 // 进程级协议只需 RPC 和 Discovery，不借用 Actor 初始化或业务存储。
-func TestGeneratedRPCClientWithoutActor(t *testing.T) {
+func TestRegisteredControlEndpointWithoutActor(t *testing.T) {
 	endpoint := os.Getenv("TX_ETCD_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("设置 TX_ETCD_ENDPOINT 验证普通进程 RPC 装配")
@@ -45,7 +45,7 @@ func TestGeneratedRPCClientWithoutActor(t *testing.T) {
 	if err := app.Start(ctx, RunOptions{Services: []string{"query"}, RPCListen: "127.0.0.1:0"}); err != nil {
 		t.Fatal(err)
 	}
-	if app.runtime.actor != nil || app.Context().Storage() != nil {
+	if app.Context().Storage() != nil {
 		t.Fatal("普通 RPC 不应创建 Actor 或存储")
 	}
 	for len(app.Context().Directory().RunningInstances("query")) == 0 {
@@ -55,7 +55,16 @@ func TestGeneratedRPCClientWithoutActor(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	client := healthpb.NewHealthClient(app.Context().RPC().Client(rpc.ServiceRoute("query")))
+	instance, ok := app.Context().Directory().NextInstance("query")
+	if !ok {
+		t.Fatal("缺少已就绪的控制端点")
+	}
+	conn, err := grpc.NewClient(instance.Endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	client := healthpb.NewHealthClient(conn)
 	if _, err := client.Check(ctx, &healthpb.HealthCheckRequest{}); err != nil {
 		t.Fatal(err)
 	}

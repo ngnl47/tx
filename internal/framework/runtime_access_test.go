@@ -3,7 +3,7 @@ package framework
 import (
 	"context"
 	"github.com/ngnl47/tx/lifecycle"
-	txactor "github.com/ngnl47/tx/modules/actor"
+
 	"github.com/ngnl47/tx/modules/txn"
 	txruntime "github.com/ngnl47/tx/runtime"
 	"testing"
@@ -35,10 +35,10 @@ func TestProcedureAccessDoesNotExposeOwner(t *testing.T) {
 }
 
 func TestServiceAccessIsolationAndLifetime(t *testing.T) {
-	a := &runtime{config: Config{AppID: "app-a"}, selectedCMods: map[CModID]struct{}{CModActor: {}}}
-	b := &runtime{config: Config{AppID: "app-b"}, selectedCMods: map[CModID]struct{}{CModActor: {}}}
-	pa := newRuntimeAccess(a, Spec{Name: "game", Requires: []CModID{CModActor}})
-	pb := newRuntimeAccess(b, Spec{Name: "game", Requires: []CModID{CModActor}})
+	a := &runtime{config: Config{AppID: "app-a"}, selectedCMods: map[CModID]struct{}{CModProcedure: {}}}
+	b := &runtime{config: Config{AppID: "app-b"}, selectedCMods: map[CModID]struct{}{CModProcedure: {}}}
+	pa := newRuntimeAccess(a, Spec{Name: "game", Requires: []CModID{CModProcedure}})
+	pb := newRuntimeAccess(b, Spec{Name: "game", Requires: []CModID{CModProcedure}})
 	ca := txruntime.Bind(context.Background(), pa)
 	cb := txruntime.Bind(context.Background(), pb)
 	if txruntime.AppID(ca) != "app-a" || txruntime.AppID(cb) != "app-b" {
@@ -59,7 +59,7 @@ func TestServiceAccessIsolationAndLifetime(t *testing.T) {
 	assertPanic(func() { txruntime.MongoReader(ca) })
 	assertPanic(func() { _, _ = txruntime.MongoDatabase(ca, "world", 1) })
 	a.accessClosed.Store(true)
-	assertPanic(func() { txruntime.Actor(ca) })
+	assertPanic(func() { txruntime.Procedure(ca) })
 	assertPanic(func() { txruntime.AppID(ca) })
 	assertPanic(func() { _, _ = txruntime.MongoDatabase(ca, "world", 1) })
 }
@@ -109,25 +109,13 @@ func TestServiceShutdownKeepsAccess(t *testing.T) {
 	}
 }
 
-func BenchmarkBoundActorAccess(b *testing.B) {
-	r := &runtime{selectedCMods: map[CModID]struct{}{CModActor: {}}}
-	ctx := txruntime.Bind(context.Background(), newRuntimeAccess(r, Spec{Name: "game", Requires: []CModID{CModActor}}))
-	b.ReportAllocs()
-	for b.Loop() {
-		_ = txruntime.Actor(ctx)
-	}
-}
-
-// 启动绑定共享本次进程能力；服务绑定仍检查声明，关闭后全部失效。
-type boundActorRuntime struct{ txactor.Runtime }
-
 func TestStartupRuntimeBinding(t *testing.T) {
-	r := &runtime{config: Config{AppID: "bound"}, actor: &boundActorRuntime{}, selectedCMods: map[CModID]struct{}{CModActor: {}}}
+	r := &runtime{config: Config{AppID: "bound"}, transaction: txn.NewRuntime(), selectedCMods: map[CModID]struct{}{CModProcedure: {}}}
 	kernel := newServiceContext(r, nil)
 	setup := kernel.RuntimeAccess("setup", nil)
-	declared := kernel.RuntimeAccess("game", []CModID{CModActor})
+	declared := kernel.RuntimeAccess("game", []CModID{CModProcedure})
 	restricted := kernel.RuntimeAccess("login", []CModID{})
-	if setup.AppID() != "bound" || setup.Actor() != declared.Actor() {
+	if setup.AppID() != "bound" || setup.Procedure() != declared.Procedure() {
 		t.Fatal("绑定未复用同一进程")
 	}
 	reject := func(fn func()) {
@@ -139,11 +127,11 @@ func TestStartupRuntimeBinding(t *testing.T) {
 		}()
 		fn()
 	}
-	reject(func() { restricted.Actor() })
+	reject(func() { restricted.Procedure() })
 	reject(func() { setup.MongoBackfiller() })
 	r.accessClosed.Store(true)
 	reject(func() { setup.AppID() })
-	reject(func() { declared.Actor() })
+	reject(func() { declared.Procedure() })
 }
 
 func TestEntityCacheSharedAcrossServicesAndIsolatedAcrossApplications(t *testing.T) {

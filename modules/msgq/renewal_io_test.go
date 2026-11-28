@@ -51,7 +51,7 @@ func TestSlowRenewalKeepsOtherMailboxesUsable(t *testing.T) {
 	go func() {
 		result, err := server.broadcastSessions(ctx, []*mailboxSession{first, peer}, []byte("shared"))
 		if err == nil && result.Delivered != 2 {
-			err = ErrInvalidMailboxResponse
+			err = errors.New("共享下行未接纳全部目标")
 		}
 		sharedDone <- err
 	}()

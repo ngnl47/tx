@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	txactor "github.com/ngnl47/tx/modules/actor"
 )
 
 func TestResolveCModGraphReturnsStableDependencyOrder(t *testing.T) {
@@ -180,44 +178,6 @@ func TestResolveCModGraphEvaluatesConditionalRequirementsForSelectedServices(t *
 	}
 	if agent.calls != 1 {
 		t.Fatalf("selected conditional calls = %d, want 1", agent.calls)
-	}
-}
-
-func TestResolveCModGraphAddsActorForDeclaredKinds(t *testing.T) {
-	roomKind := txactor.MustType("room", func(txactor.Context) (*txactor.Behavior, error) {
-		return &txactor.Behavior{Receive: func(txactor.Context, any) (any, error) { return nil, nil }}, nil
-	})
-	selected := []Service{cmodServiceFake{spec: Spec{Name: "room", ActorTypes: []txactor.Type{roomKind}}}}
-	cmods := []CMod{
-		cmodGraphFake{id: CModActor},
-	}
-
-	graph, err := resolveCModGraph(cmods, selected)
-	if err != nil {
-		t.Fatalf("resolve CMod graph: %v", err)
-	}
-	if want := []CModID{CModActor}; !slices.Equal(graph.IDs(), want) {
-		t.Fatalf("CMod order = %v, want %v", graph.IDs(), want)
-	}
-	kinds, err := collectActorTypes(selected)
-	if err != nil {
-		t.Fatalf("collect Actor types: %v", err)
-	}
-	if len(kinds) != 1 || kinds["room"].actorType.Name() != "room" {
-		t.Fatalf("Actor types = %#v", kinds)
-	}
-}
-
-func TestCollectActorTypesRejectsDuplicateNames(t *testing.T) {
-	kind := txactor.MustType("room", func(txactor.Context) (*txactor.Behavior, error) {
-		return &txactor.Behavior{Receive: func(txactor.Context, any) (any, error) { return nil, nil }}, nil
-	})
-	services := []Service{
-		cmodServiceFake{spec: Spec{Name: "room-a", ActorTypes: []txactor.Type{kind}}},
-		cmodServiceFake{spec: Spec{Name: "room-b", ActorTypes: []txactor.Type{kind}}},
-	}
-	if _, err := collectActorTypes(services); err == nil || !strings.Contains(err.Error(), "duplicate Actor type") {
-		t.Fatalf("collect Actor types error = %v", err)
 	}
 }
 

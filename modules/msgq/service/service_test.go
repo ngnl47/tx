@@ -30,7 +30,7 @@ func TestServiceStartsWithExplicitDependencies(t *testing.T) {
 	}
 	service, err := New(Options{
 		Store:              newMemoryStore(),
-		MaxBacklogMessages: 4,
+		MaxBacklogMessages: 4, MaxTotalBacklogBytes: 128, ReplayReclaimWatermark: 96,
 	}, Dependencies{
 		StartupAdmission: lifecycle.AdmissionFunc(func() (func(), error) {
 			if !ready.Load() {
@@ -68,8 +68,8 @@ func TestServiceStartsWithExplicitDependencies(t *testing.T) {
 	}
 	response := httptest.NewRecorder()
 	txmetrics.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
-	if !strings.Contains(response.Body.String(), "tx_msgq_backlog_messages 1") {
-		t.Fatal("started mailbox backlog is absent from metrics")
+	if !strings.Contains(response.Body.String(), "tx_msgq_backlog_messages 1") || !strings.Contains(response.Body.String(), "tx_msgq_replay_budget_bytes 68") {
+		t.Fatal("运行中的邮箱应有一条消息并计费 68 字节")
 	}
 	if err := service.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop returned error: %v", err)

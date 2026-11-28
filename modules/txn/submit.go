@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/ngnl47/tx/lifecycle"
 	"runtime/debug"
 	"time"
 
+	"github.com/ngnl47/tx/lifecycle"
 	txlog "github.com/ngnl47/tx/log"
 )
 

@@ -11,6 +11,7 @@ import (
 )
 
 type cmodHost struct {
+	mods           []CMod
 	host           *component.Host
 	resolveErr     error
 	cleanupTimeout time.Duration
@@ -32,7 +33,22 @@ func newCModHost(startup context.Context, runtime CModContext, graph cmodGraph) 
 	if current, ok := runtime.(*cmodContext); ok && current.runtime != nil {
 		timeout = current.runtime.config.Runtime.Lifecycle.DrainTimeout
 	}
-	return &cmodHost{host: component.NewHost(cmodRootLifecycle(runtime), resolved), cleanupTimeout: effectiveDrainTimeout(timeout)}
+	return &cmodHost{host: component.NewHost(cmodRootLifecycle(runtime), resolved), mods: graph.ordered, cleanupTimeout: effectiveDrainTimeout(timeout)}
+}
+
+// open 等待全部服务绑定完成，再按既有依赖顺序开放通信入口。
+func (host *cmodHost) open(ctx context.Context) error {
+	for _, mod := range host.mods {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+		if opener, ok := mod.(CModOpener); ok {
+			if err := opener.Open(ctx); err != nil {
+				return fmt.Errorf("framework: open CMod %q: %w", mod.Spec().ID, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (host *cmodHost) start() error {
@@ -45,6 +61,36 @@ func (host *cmodHost) start() error {
 	ctx, cancel := context.WithTimeout(context.Background(), host.cleanupTimeout)
 	defer cancel()
 	return host.host.Start(ctx)
+}
+
+func (host *cmodHost) quiesce(ctx context.Context) error {
+	if host == nil {
+		return nil
+	}
+	var errs []error
+	for i := len(host.mods) - 1; i >= 0; i-- {
+		if closer, ok := host.mods[i].(CModQuiescer); ok {
+			if err := closer.Quiesce(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("framework: quiesce CMod %q: %w", host.mods[i].Spec().ID, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (host *cmodHost) waitQuiesced(ctx context.Context) error {
+	if host == nil {
+		return nil
+	}
+	var errs []error
+	for i := len(host.mods) - 1; i >= 0; i-- {
+		if closer, ok := host.mods[i].(CModQuiescer); ok {
+			if err := closer.WaitQuiesced(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("framework: wait CMod %q: %w", host.mods[i].Spec().ID, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (host *cmodHost) drain(ctx context.Context) error {
@@ -65,6 +111,22 @@ type cmodLifecycleComponent struct {
 	startup context.Context
 	mod     CMod
 	runtime CModContext
+}
+
+// shutdownError 在关闭返回前汇总旁路结果；不因读取结果跳过排水或释放依赖。
+func (host *cmodHost) shutdownError() error {
+	if host == nil {
+		return nil
+	}
+	var errs []error
+	for _, mod := range host.mods {
+		if reporter, ok := mod.(CModShutdownReporter); ok {
+			if err := reporter.ShutdownError(); err != nil {
+				errs = append(errs, fmt.Errorf("framework: CMod %q shutdown: %w", mod.Spec().ID, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (current *cmodLifecycleComponent) Spec() component.Spec {
@@ -120,4 +182,19 @@ func cmodRootLifecycle(runtime CModContext) *lifecycle.WaitGroupContext {
 		return nil
 	}
 	return current.runtime.lifecycle
+}
+
+// confirmExit 在整个进程的正常排水和业务收尾成功后执行，早于依赖释放。
+func (h *cmodHost) confirmExit(ctx context.Context) error {
+	if h == nil {
+		return nil
+	}
+	for _, mod := range h.mods {
+		if confirmer, ok := mod.(interface{ ConfirmExit(context.Context) error }); ok {
+			if err := confirmer.ConfirmExit(ctx); err != nil {
+				return fmt.Errorf("确认 %s 正常退出: %w", mod.Spec().ID, err)
+			}
+		}
+	}
+	return nil
 }

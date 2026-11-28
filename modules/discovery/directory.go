@@ -1,8 +1,6 @@
 // Package discovery 管理服务成员目录与 Actor 逻辑槽位归属，两者不等同于业务对象生命周期。
 //
-// Runtime 维护成员注册及 Watch 视图；SlotResolver 读取可调用目标，SlotOwnership 负责
-// 首次分配和正常交接，LocalAssignments 只管理本实例认领。调用方不因缓存失效自行改派，
-// 归属变化仍通过权威存储的条件写入完成；业务对象的加载和持久化由宿主与应用负责。
+// Runtime 维护成员注册及 Watch 视图；Due Registry 与 Locator 承担 Node 路由和 UID 绑定。
 package discovery
 
 import (
@@ -26,14 +24,12 @@ const (
 )
 
 type Instance struct {
-	// MaxSlotAssignments 限制本次启动身份持有的稳定归属总数；零值不限制，生命周期内不修改。
-	MaxSlotAssignments int               `json:"maxSlotAssignments,omitempty"`
-	ID                 string            `json:"id"`
-	Services           []string          `json:"services"`
-	Endpoint           string            `json:"endpoint"`
-	Endpoints          map[string]string `json:"endpoints,omitempty"`
-	Version            string            `json:"version,omitempty"`
-	Status             Status            `json:"status"`
+	ID        string            `json:"id"`
+	Services  []string          `json:"services"`
+	Endpoint  string            `json:"endpoint"`
+	Endpoints map[string]string `json:"endpoints,omitempty"`
+	Version   string            `json:"version,omitempty"`
+	Status    Status            `json:"status"`
 }
 
 // RouteInstance 是消息路由所需的只读实例视图。它刻意不携带 Services 切片和
@@ -46,7 +42,7 @@ type RouteInstance struct {
 }
 
 func (i Instance) Validate() error {
-	if i.MaxSlotAssignments < 0 || i.ID == "" || i.ID != strings.TrimSpace(i.ID) ||
+	if i.ID == "" || i.ID != strings.TrimSpace(i.ID) ||
 		i.Endpoint == "" || i.Endpoint != strings.TrimSpace(i.Endpoint) ||
 		!i.Status.Valid() {
 		return ErrInvalidInstance
@@ -94,7 +90,7 @@ type Directory interface {
 }
 
 // RouteDirectory 是内置目录提供的高频只读路由扩展。自定义 Directory 可以不实现，
-// SlotResolver 会回退到普通 LookupInstance 契约。
+// 调用方也可使用普通 LookupInstance 契约。
 type RouteDirectory interface {
 	LookupRouteInstance(id string) (RouteInstance, bool)
 }

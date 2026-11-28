@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"github.com/ngnl47/tx/change"
 	"github.com/ngnl47/tx/meta"
-	txactor "github.com/ngnl47/tx/modules/actor"
+
 	"github.com/ngnl47/tx/modules/txn"
 	txruntime "github.com/ngnl47/tx/runtime"
 	"github.com/ngnl47/tx/storage"
@@ -15,12 +15,13 @@ import (
 
 type runtimeAccess struct {
 	runtime  *runtime
-	service  string
+	service  string // 逻辑服务身份，用于选择所属 Node。
+	owner    string // 装配边界名称，仅用于错误说明。
 	requires map[CModID]bool
 }
 
 func newRuntimeAccess(r *runtime, spec Spec) *runtimeAccess {
-	p := &runtimeAccess{runtime: r, service: spec.Name, requires: map[CModID]bool{}}
+	p := &runtimeAccess{runtime: r, service: spec.Name, owner: spec.Name, requires: map[CModID]bool{}}
 	for _, id := range spec.Requires {
 		p.requires[id] = true
 	}
@@ -28,17 +29,17 @@ func newRuntimeAccess(r *runtime, spec Spec) *runtimeAccess {
 }
 func (p *runtimeAccess) requireOpen() {
 	if p.runtime.accessClosed.Load() {
-		panic(CapabilityError{Err: fmt.Errorf("service %q runtime is closed", p.service)})
+		panic(CapabilityError{Err: fmt.Errorf("service %q runtime is closed", p.owner)})
 	}
 }
 func (p *runtimeAccess) AppID() string { p.requireOpen(); return p.runtime.config.AppID }
 func (p *runtimeAccess) require(id CModID) {
 	p.requireOpen()
 	if (p.requires != nil && !p.requires[id]) || !p.runtime.hasCMod(id) {
-		panic(CapabilityError{Err: fmt.Errorf("service %q requires declared CMod %q", p.service, id)})
+		panic(CapabilityError{Err: fmt.Errorf("service %q requires declared CMod %q", p.owner, id)})
 	}
 }
-func (p *runtimeAccess) Actor() txactor.Runtime { p.require(CModActor); return p.runtime.actor }
+
 func storageCMod(mode meta.StorageMode) CModID {
 	switch mode {
 	case meta.StorageModeRedis:
@@ -78,7 +79,8 @@ func (p *runtimeAccess) MongoBackfiller() storage.DocumentBackfiller {
 
 // RuntimeAccess 只在启动时绑定能力，不创建连接，也不保存任何请求上下文。
 func (c *serviceContext) RuntimeAccess(owner string, ids []CModID) txruntime.Provider {
-	p := newRuntimeAccess(c.runtime, Spec{Name: owner, Requires: ids})
+	p := newRuntimeAccess(c.runtime, Spec{Name: c.service, Requires: ids})
+	p.owner = owner
 	if ids == nil {
 		p.requires = nil
 	}

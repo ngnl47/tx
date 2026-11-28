@@ -1,6 +1,9 @@
 package agent
 
-import "testing"
+import (
+	"net/http/httptest"
+	"testing"
+)
 
 func TestValidateWebSocketOptionsAcceptsExactOrigins(t *testing.T) {
 	t.Parallel()
@@ -32,5 +35,25 @@ func TestValidateWebSocketOptionsRejectsWildcardAndIncompleteOrigins(t *testing.
 				t.Fatalf("expected origin %q to be rejected", origin)
 			}
 		})
+	}
+}
+
+func TestWebSocketOriginCheck(t *testing.T) {
+	check, err := (WebSocketOptions{AllowedOrigins: []string{"https://[::1]:8443"}}).OriginCheck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		origin  string
+		allowed bool
+	}{
+		{"", true}, {"https://GAME.example", true}, {"https://[::1]:8443", true},
+		{"http://[::1]:8443", false}, {"https://game.example:8080", false}, {"https://game.example/forged", false},
+	} {
+		r := httptest.NewRequest("GET", "https://game.example/", nil)
+		r.Header.Set("Origin", tc.origin)
+		if got := check(r); got != tc.allowed {
+			t.Errorf("Origin %q = %v, want %v", tc.origin, got, tc.allowed)
+		}
 	}
 }

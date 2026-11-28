@@ -109,7 +109,7 @@ TXGAMESLG_SHUTDOWN_TEST=1
  GOMAXPROCS=4 GOGC=100 GOMEMLIMIT=off go test ./tests -run '^$' -bench '^BenchmarkEntityAccess$' -benchmem -benchtime=1s -count=5
 # txgame/server
  go test -race -count=1 ./internal/db ./services/game/...
- TX_ETCD_ENDPOINT=127.0.0.1:2379 go test -count=1 ./services/internal/actorcmd
+ TX_ETCD_ENDPOINT=127.0.0.1:2379 go test -count=1 ./services/tests/duegame
 ```
 
 ## 审查与后续

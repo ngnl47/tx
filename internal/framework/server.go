@@ -7,11 +7,10 @@ import (
 	"maps"
 	"strings"
 	"sync"
-	"time"
 
 	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/meta"
-	txactor "github.com/ngnl47/tx/modules/actor"
+
 	"github.com/ngnl47/tx/modules/discovery"
 )
 
@@ -84,26 +83,23 @@ type Server struct {
 	setups         []func(Context) (func(), error)
 
 	// mu 协调启动、关闭和交接尝试，禁止生命周期阶段并行执行。
-	mu             sync.Mutex
-	starting       bool
-	started        bool
-	stopping       bool
-	startDone      chan struct{}
-	startCancel    context.CancelCauseFunc
-	runtime        *runtime
-	host           *serviceHost
-	cmodHost       *cmodHost
-	discovery      *discoveryRuntime
-	control        *controlServer
-	stopDone       chan struct{}
-	stopErr        error
-	stopAttempt    *drainAttempt
-	prepareAttempt *drainAttempt
-	prepared       bool
-	finalizing     bool
-	slotsReleased  bool
-	finalizeErr    error
-	fatalErr       error
+	mu          sync.Mutex
+	starting    bool
+	started     bool
+	stopping    bool
+	startDone   chan struct{}
+	startCancel context.CancelCauseFunc
+	runtime     *runtime
+	host        *serviceHost
+	cmodHost    *cmodHost
+	discovery   *discoveryRuntime
+	control     *controlServer
+	stopDone    chan struct{}
+	stopErr     error
+	stopAttempt *drainAttempt
+	finalizing  bool
+	finalizeErr error
+	fatalErr    error
 
 	// 由上述生命周期阶段串行维护，不在执行清理回调时持有 mu。
 	cleanups    []func()
@@ -132,8 +128,9 @@ func New(config Config, options ...Option) (*Server, error) {
 	return server, nil
 }
 
-// Run 启动服务并等待退出信号。关闭失败后间隔一秒重试三次，仍失败则返回错误，
-// 由进程入口记录并非零退出；不会把未完成的持久化视为成功。
+// Run 启动服务并等待退出，然后由 due Container 关闭整个有序资源组。
+// 入口不重试整轮关闭；待写数据的所有者在同一总期限内有限重试。
+// 最终错误返回入口，由入口记录并非零退出。
 func (server *Server) Run(ctx context.Context, options RunOptions) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -151,18 +148,7 @@ func (server *Server) Run(ctx context.Context, options RunOptions) error {
 		case <-runtime.lifecycle.Done():
 		}
 	}
-	for attempt := 0; ; attempt++ {
-		err := server.Stop(context.Background())
-		if !errors.Is(err, errStopDeferred) {
-			return errors.Join(startErr, err)
-		}
-		txlog.Error("server shutdown failed", "app", server.config.AppID, "attempt", attempt+1, "error", err)
-		if attempt == 3 {
-			txlog.Error("server shutdown retries exhausted; process must exit with failure; unflushed data may be lost", "app", server.config.AppID, "error", err)
-			return errors.Join(startErr, fmt.Errorf("framework: shutdown failed after three retries: %w", err))
-		}
-		time.Sleep(time.Second)
-	}
+	return errors.Join(startErr, server.closeWithContainer())
 }
 
 // Start 装配框架资源并启动选中的服务；启动钩子遵守调用方的取消信号。
@@ -242,10 +228,6 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 	if err != nil {
 		return err
 	}
-	var actorTypes []txactor.Type
-	for _, service := range selected {
-		actorTypes = append(actorTypes, service.Spec().ActorTypes...)
-	}
 	allCMods := append(server.builtInCMods(options), server.cmods...)
 	graph, err = resolveCModGraph(allCMods, selected)
 	if err != nil {
@@ -278,8 +260,6 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 		config:        server.config,
 		lifecycle:     root,
 		selectedCMods: newCModSelection(graph.IDs()...).ids,
-		actorTypes:    actorTypes,
-		actorCatalog:  registry.actorCatalog,
 		instance: discovery.Instance{
 			Endpoint:  strings.TrimSpace(options.InstanceEndpoint),
 			Endpoints: maps.Clone(options.InstanceEndpoints),
@@ -322,14 +302,12 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 			server.cleanups = append(server.cleanups, cleanup)
 		}
 	}
-	if runtime.placement != nil {
-		if err := runtime.placement.initialize(runtime, selected); err != nil {
-			return err
-		}
-	}
 	host := newServiceHost(registry, runtime)
 	server.host = host
 	if err := host.initServices(ctx, selected); err != nil {
+		return err
+	}
+	if err := cmodHost.open(ctx); err != nil {
 		return err
 	}
 	if runtime.rpc != nil {

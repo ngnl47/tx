@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ngnl47/tx/modules/discovery"
 	"github.com/ngnl47/tx/storage/redis/goredis"
 	redis "github.com/redis/go-redis/v9"
 )
@@ -88,28 +87,9 @@ func TestRoleMailboxRedisOwnershipLifecycle(t *testing.T) {
 		}
 	}
 	// 真实 Redis 客户端统计命令，不使用全局 MONITOR 或扫描；续期窗口内的热链路不得回源。
-	directory := discovery.NewServiceDirectory()
-	if err := directory.Replace([]discovery.Instance{{ID: "msgq-a", Endpoint: "localhost:9001", Services: []string{"msgq"}, Status: discovery.StatusRunning}}); err != nil {
-		t.Fatal(err)
-	}
-	router, err := NewRoleRouter("msgq", directory, store.FindRole, 128)
-	if err != nil {
-		t.Fatal(err)
-	}
 	before := commands.count.Load()
-	if _, err := router.Resolve(ctx, 47); err != nil {
-		t.Fatal(err)
-	}
-	if delta := commands.count.Load() - before; delta != 1 {
-		t.Fatalf("角色冷查询 Redis 命令数 = %d，期望 1", delta)
-	}
-	before = commands.count.Load()
 	for seq := int64(1); seq <= 100; seq++ {
-		target, err := router.Resolve(ctx, 47)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result, err := a.PubRole(ctx, target.Binding, []byte("hot")); err != nil || result.Delivered != 2 {
+		if result, err := a.PubRole(ctx, owner, []byte("hot")); err != nil || result.Delivered != 2 {
 			t.Fatalf("热链路分发 = %+v, %v", result, err)
 		}
 		for _, item := range []struct {
@@ -130,7 +110,7 @@ func TestRoleMailboxRedisOwnershipLifecycle(t *testing.T) {
 	if delta := commands.count.Load() - before; delta != 0 {
 		t.Fatalf("100 次角色下行及双邮箱 Fetch/Rec/Confirm 产生 %d 次 Redis 命令", delta)
 	}
-	t.Log("真实 Redis：角色冷查询 1 次；100 次热角色下行及双邮箱 Fetch/Rec/Confirm 额外命令 0 次")
+	t.Log("真实 Redis：100 次热角色下行及双邮箱 Fetch/Rec/Confirm 额外命令 0 次")
 	// 推进本地续期时间而不等待墙钟，验证续期仍然有效且不会退化为逐消息写入。
 	mailbox, _ := a.lookup(first.SessionID)
 	mailbox.mu.Lock()

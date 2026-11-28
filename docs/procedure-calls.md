@@ -26,4 +26,4 @@ Handler → txruntime.Call → 登记一项根工作
 
 2026-10-29 同步调用批次完成 tx、txgen、txgame/server、txgameslg/server 全量 Go 回归及后续调用、提交后异常、Runtime 与排水定向 race。覆盖独立锁与事务身份、同 Runtime 写回、后续失败保留原提交、savepoint 撤销、死锁重试不重复续接、排水超时保留工作及最终写回顺序；没有将默认跳过的外部依赖测试计为通过。
 
-当前整合版本的 [2026-10-30 正式包滚动验收](procedure-rollout-acceptance.md)覆盖两组工程，不能将同步角色流量结果解释为异步 Submit 队列验收。独立异步契约与证据见 [Submit](procedure-submit.md)，业务检查入口见 [工程约定](engineering-conventions.md#ec-06)。
+同步角色流量不证明异步 Submit 队列的排水能力。独立异步契约与证据见 [Submit](procedure-submit.md)，业务检查入口见 [工程约定](engineering-conventions.md#ec-06)。

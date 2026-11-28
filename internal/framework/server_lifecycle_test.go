@@ -2,21 +2,15 @@ package framework
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	txagent "github.com/ngnl47/tx/modules/agent"
-	agentservice "github.com/ngnl47/tx/modules/agent/service"
-	txmsgq "github.com/ngnl47/tx/modules/msgq"
-	"github.com/ngnl47/tx/protocol"
-	"google.golang.org/grpc"
+	"github.com/ngnl47/tx/component"
 )
 
 func TestFatalDiscoveryLossDrainsAndStopsServer(t *testing.T) {
@@ -81,58 +75,40 @@ func TestServiceFatalReportStopsRunningServer(t *testing.T) {
 	}
 }
 
-func TestAgentStartupRollbackRetainsRouterUntilConnectionExits(t *testing.T) {
+func TestStartupRollbackRetainsResourceUntilTaskExits(t *testing.T) {
 	for _, failurePhase := range []string{"init", "start"} {
 		t.Run(failurePhase, func(t *testing.T) {
 			entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			var releaseOnce sync.Once
-			unblock := func() { releaseOnce.Do(func() { close(release) }) }
-			router := &rollbackAgentRouter{}
-			var agent *agentservice.Service
+			unblock := sync.OnceFunc(func() { close(release) })
+			var closed atomic.Bool
+			exited := make(chan struct{})
 			first := testService{
-				spec: Spec{Name: "agent"},
+				spec: Spec{Name: "gate"},
 				start: func(ctx Context) error {
-					var err error
-					agent, err = agentservice.New(agentservice.Options{
-						TCPListen: "127.0.0.1:0", MaxFrameBytes: 1024, Sessions: router,
-						Identity: txagent.IdentityResolverFunc(func(ctx context.Context, _ txagent.AuthRequest) (txagent.AuthResult, error) {
-							close(entered)
-							<-ctx.Done()
-							close(canceled)
-							<-release
-							return txagent.AuthResult{SessionPrincipal: protocol.SessionPrincipal{}}, ctx.Err()
-						}),
-						Dispatcher: txagent.DispatchFunc(func(context.Context, txagent.DispatchRequest) error { return nil }),
-					}, agentservice.Dependencies{Tasks: ctx.Tasks(), Admission: ctx.Admission(), ReportFatal: ctx.ReportFatal, RPC: rollbackAgentRPC{grpc.NewServer()}})
-					if err != nil {
-						return err
-					}
-					return agent.Init(ctx.Tasks())
+					return ctx.Tasks().Go(func(ctx context.Context) {
+						defer close(exited)
+						close(entered)
+						<-ctx.Done()
+						close(canceled)
+						<-release
+					})
 				},
-				drain: func(ctx context.Context) error { return agent.Drain(ctx) },
-				stop:  func(ctx context.Context) error { return agent.Stop(ctx) },
+				stop: func(ctx context.Context) error {
+					select {
+					case <-exited:
+						closed.Store(true)
+						return nil
+					case <-ctx.Done():
+						return errors.Join(component.ErrStopDeferred, ctx.Err())
+					}
+				},
 			}
-			want := errors.New("later service initialization failed")
+			want := errors.New("later service failed")
 			later := testService{spec: Spec{Name: "later"}, start: func(Context) error {
-				connection, err := net.Dial("tcp", agent.TCPAddress())
-				if err != nil {
-					return err
-				}
-				t.Cleanup(func() { _ = connection.Close() })
-				frame, err := txagent.EncodeFrame(txagent.Frame{Kind: txagent.FrameHandshake}, 1024)
-				if err != nil {
-					return err
-				}
-				packet := make([]byte, 4+len(frame))
-				binary.BigEndian.PutUint32(packet[:4], uint32(len(frame)))
-				copy(packet[4:], frame)
-				if _, err := connection.Write(packet); err != nil {
-					return err
-				}
 				select {
 				case <-entered:
 				case <-time.After(time.Second):
-					return errors.New("agent did not enter identity callback")
+					return errors.New("gate did not enter identity callback")
 				}
 				return want
 			}}
@@ -140,50 +116,37 @@ func TestAgentStartupRollbackRetainsRouterUntilConnectionExits(t *testing.T) {
 			if failurePhase == "start" {
 				failing = phasedService{testService: testService{spec: later.spec}, initHook: func(Context) error { return nil }, startHook: func(context.Context) error { return later.start(nil) }}
 			}
-			app, err := New(Config{AppID: "agent-startup-rollback", Runtime: RuntimeConfig{Lifecycle: LifecycleConfig{DrainTimeout: 20 * time.Millisecond}}}, WithService(first, failing))
+			app, err := New(Config{AppID: "gate-startup-rollback", Runtime: RuntimeConfig{Lifecycle: LifecycleConfig{DrainTimeout: 20 * time.Millisecond}}}, WithService(first, failing))
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { unblock(); _ = app.Stop(context.Background()) })
-			err = app.Start(context.Background(), RunOptions{Services: []string{"agent", "later"}})
+			err = app.Start(context.Background(), RunOptions{Services: []string{"gate", "later"}})
 			if !errors.Is(err, want) || !errors.Is(err, errStopDeferred) {
 				t.Fatalf("Start = %v", err)
 			}
 			select {
 			case <-canceled:
-			default:
+			case <-time.After(time.Second):
 				t.Fatal("rollback did not cancel connection setup")
 			}
-			if router.closed.Load() || app.runtime == nil {
+			if closed.Load() || app.runtime == nil {
 				t.Fatal("rollback released resources while connection callback was running")
 			}
 			if app.Context() != nil {
 				t.Fatal("failed startup exposed a running context")
 			}
 			unblock()
+			waitClosed(t, exited)
 			if err := app.Stop(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if !router.closed.Load() {
+			if !closed.Load() {
 				t.Fatal("Stop retry did not release router")
 			}
 		})
 	}
 }
-
-type rollbackAgentRouter struct{ closed atomic.Bool }
-
-func (*rollbackAgentRouter) Acquire(context.Context, txmsgq.AcquireSessionRequest) (txmsgq.SessionClient, error) {
-	return nil, errors.New("unexpected acquire")
-}
-func (router *rollbackAgentRouter) Close() error { router.closed.Store(true); return nil }
-
-type rollbackAgentRPC struct{ server *grpc.Server }
-
-func (rpc rollbackAgentRPC) Register(register func(grpc.ServiceRegistrar) error) error {
-	return register(rpc.server)
-}
-func (rollbackAgentRPC) Endpoint() string { return "127.0.0.1:0" }
 
 func TestFatalDiscoveryLossDuringDeferredStopStillTerminates(t *testing.T) {
 	entered := make(chan struct{})
@@ -398,8 +361,8 @@ func TestStopRetainsResourcesUntilDrainAndPersistenceSucceed(t *testing.T) {
 	}
 }
 
-func TestRunRetriesFailedPersistenceBeforeReturning(t *testing.T) {
-	for _, recoverOn := range []int{3, 0} {
+func TestRunDoesNotRetryWholeShutdown(t *testing.T) {
+	for _, recoverOn := range []int{1, 0} {
 		t.Run(fmt.Sprint(recoverOn), func(t *testing.T) {
 			attempts := 0
 			want := errors.New("database unavailable")
@@ -420,7 +383,7 @@ func TestRunRetriesFailedPersistenceBeforeReturning(t *testing.T) {
 			defer cancel()
 			result := make(chan error, 1)
 			go func() { result <- app.Run(ctx, RunOptions{Services: []string{"game"}}) }()
-			// 本用例验正常关闭重试；不能用已经取消的 ctx 跳过启动。
+			// 入口只关闭一次；数据所有者自行决定可安全重试的写入。
 			deadline := time.NewTimer(time.Second)
 			defer deadline.Stop()
 			for app.Context() == nil {
@@ -435,11 +398,11 @@ func TestRunRetriesFailedPersistenceBeforeReturning(t *testing.T) {
 			cancel()
 			err = <-result
 			if recoverOn != 0 {
-				if err != nil || attempts != 3 || !mod.stopped {
+				if err != nil || attempts != 1 || !mod.stopped {
 					t.Fatalf("Run = %v, attempts=%d, stopped=%v", err, attempts, mod.stopped)
 				}
 			} else {
-				if !errors.Is(err, want) || attempts != 4 || mod.stopped {
+				if !errors.Is(err, want) || attempts != 1 || mod.stopped {
 					t.Fatalf("Run = %v, attempts=%d, stopped=%v", err, attempts, mod.stopped)
 				}
 				// 测试进程不退出，恢复依赖后释放本用例资源。
@@ -554,8 +517,4 @@ func (mod *blockingStartCMod) Stop(context.Context) error {
 		close(mod.stopped)
 	}
 	return nil
-}
-
-func (*rollbackAgentRouter) TerminateLogicalSession(context.Context, int64, int64) error {
-	return errors.New("unexpected terminate")
 }

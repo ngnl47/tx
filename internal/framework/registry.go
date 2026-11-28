@@ -7,8 +7,7 @@ import (
 )
 
 type registry struct {
-	byName       map[string]Service
-	actorCatalog map[string]actorTypeSpec
+	byName map[string]Service
 }
 
 func newRegistry(services ...Service) (*registry, error) {
@@ -30,11 +29,6 @@ func newRegistry(services ...Service) (*registry, error) {
 		}
 		result.byName[name] = service
 	}
-	catalog, err := collectActorTypes(services)
-	if err != nil {
-		return nil, err
-	}
-	result.actorCatalog = catalog
 	return result, nil
 }
 

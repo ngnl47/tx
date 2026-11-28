@@ -40,6 +40,7 @@ var (
 	agentDownSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name: "tx_agent_downlink_write_seconds", Help: "Agent 向客户端连接写入下行帧的耗时。", Buckets: buckets,
 	})
+	msgqReclaimed = prometheus.NewCounter(prometheus.CounterOpts{Name: "tx_msgq_replay_reclaimed_sessions_total", Help: "实例水位回收的逻辑会话总数。"})
 	msgqPublished = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "tx_msgq_downlink_published_total", Help: "MsgQ 成功入队的下行消息数。",
 	}, []string{"kind"})
@@ -70,9 +71,7 @@ var (
 	rpcStreamSendSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name: "tx_rpc_stream_send_seconds", Help: "单向流消息调用 gRPC Send 的耗时，每 64 条抽样一条。", Buckets: buckets,
 	})
-	mailboxSendSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name: "tx_msgq_mailbox_send_seconds", Help: "MsgQ 下行消息调用 gRPC Send 的耗时，每 64 条抽样一条。", Buckets: buckets,
-	})
+
 	actorMailboxWaitSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name: "tx_actor_mailbox_wait_seconds", Help: "Actor 消息入邮箱后到开始执行的等待耗时，每 64 条抽样一条。", Buckets: buckets,
 	})
@@ -100,7 +99,8 @@ var (
 )
 
 type snapshotSource struct {
-	read func() (sessions, messages, bytes int)
+	charge func() int64
+	read   func() (sessions, messages, bytes int)
 }
 
 func init() {
@@ -108,9 +108,8 @@ func init() {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		agentUplink, agentUplinkSeconds, agentDownSent, agentDownErrors, agentDownSeconds,
-		msgqPublished, msgqPublishErrors, msgqPublishSeconds, rpcSubmit, rpcSubmitSeconds,
+		msgqReclaimed, msgqPublished, msgqPublishErrors, msgqPublishSeconds, rpcSubmit, rpcSubmitSeconds,
 		actorTellMailboxFull, rpcTellQueueFull, publishQueueFull, rpcStreamSendLockSeconds, rpcStreamSendSeconds,
-		mailboxSendSeconds,
 		actorMailboxWaitSeconds, publishStreamQueueSeconds, publishStreamSendSeconds, publishStreamErrors,
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tx_msgq_sessions", Help: "本进程 MsgQ 会话数。"}, func() float64 {
 			if source := mailboxSnapshot.Load(); source != nil {
@@ -123,6 +122,12 @@ func init() {
 			if source := mailboxSnapshot.Load(); source != nil {
 				_, messages, _ := source.read()
 				return float64(messages)
+			}
+			return 0
+		}),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "tx_msgq_replay_budget_bytes", Help: "实例回放预算已计费字节数。"}, func() float64 {
+			if source := mailboxSnapshot.Load(); source != nil && source.charge != nil {
+				return float64(source.charge())
 			}
 			return 0
 		}),
@@ -144,7 +149,12 @@ func Handler() http.Handler { return promhttp.HandlerFor(registry, promhttp.Hand
 // 返回函数只在当前来源仍是本次登记时解除它，不会移除后续登记的来源。
 // 解除登记不等待已开始的采集回调退出，不能把它当作被观察资源的关闭屏障。
 func RegisterMailboxSnapshot(read func() (sessions, messages, bytes int)) func() {
-	source := &snapshotSource{read: read}
+	return RegisterMailboxMetrics(read, nil)
+}
+
+// RegisterMailboxMetrics 同时登记邮箱积压和预算读取函数，生命周期同 RegisterMailboxSnapshot。
+func RegisterMailboxMetrics(read func() (sessions, messages, bytes int), charge func() int64) func() {
+	source := &snapshotSource{read: read, charge: charge}
 	mailboxSnapshot.Store(source)
 	return func() { mailboxSnapshot.CompareAndSwap(source, nil) }
 }
@@ -168,6 +178,9 @@ func RecordAgentDownlink(frames int, duration time.Duration, err error) {
 	}
 	agentDownSeconds.Observe(duration.Seconds())
 }
+
+// RecordReplayReclaim 记录一个因超过实例回收水位而结束的 SID。
+func RecordReplayReclaim() { msgqReclaimed.Inc() }
 
 // RecordMsgQPublish 统计实际入队数量；部分成功的广播也保留已入队数。
 func RecordMsgQPublish(kind PublishKind, delivered int, duration time.Duration, err error) {
@@ -213,11 +226,6 @@ func RecordPublishQueueFull() { publishQueueFull.Inc() }
 func RecordRPCStreamSend(lockWait, send time.Duration) {
 	rpcStreamSendLockSeconds.Observe(lockWait.Seconds())
 	rpcStreamSendSeconds.Observe(send.Seconds())
-}
-
-// RecordMailboxSend 记录 MsgQ 独立下行流的抽样发送耗时，包含传输背压等待。
-func RecordMailboxSend(send time.Duration) {
-	mailboxSendSeconds.Observe(send.Seconds())
 }
 
 // RecordActorMailboxWait 记录 Actor 邮箱的抽样等待耗时。

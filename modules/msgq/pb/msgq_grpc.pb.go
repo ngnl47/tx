@@ -19,555 +19,145 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	MailboxService_InspectSession_FullMethodName          = "/tx.msgq.v1.MailboxService/InspectSession"
-	MailboxService_TerminateLogicalSession_FullMethodName = "/tx.msgq.v1.MailboxService/TerminateLogicalSession"
-	MailboxService_Init_FullMethodName                    = "/tx.msgq.v1.MailboxService/Init"
-	MailboxService_PubSession_FullMethodName              = "/tx.msgq.v1.MailboxService/PubSession"
-	MailboxService_PubRole_FullMethodName                 = "/tx.msgq.v1.MailboxService/PubRole"
-	MailboxService_MailboxStream_FullMethodName           = "/tx.msgq.v1.MailboxService/MailboxStream"
-	MailboxService_Downlink_FullMethodName                = "/tx.msgq.v1.MailboxService/Downlink"
-	MailboxService_PublishBatchStream_FullMethodName      = "/tx.msgq.v1.MailboxService/PublishBatchStream"
-	MailboxService_JoinTopics_FullMethodName              = "/tx.msgq.v1.MailboxService/JoinTopics"
-	MailboxService_LeaveTopics_FullMethodName             = "/tx.msgq.v1.MailboxService/LeaveTopics"
-	MailboxService_Topics_FullMethodName                  = "/tx.msgq.v1.MailboxService/Topics"
-	MailboxService_BroadcastTopic_FullMethodName          = "/tx.msgq.v1.MailboxService/BroadcastTopic"
-	MailboxService_TerminateSession_FullMethodName        = "/tx.msgq.v1.MailboxService/TerminateSession"
+	SessionControlService_InspectSession_FullMethodName          = "/tx.msgq.v1.SessionControlService/InspectSession"
+	SessionControlService_TerminateLogicalSession_FullMethodName = "/tx.msgq.v1.SessionControlService/TerminateLogicalSession"
 )
 
-// MailboxServiceClient is the client API for MailboxService service.
+// SessionControlServiceClient is the client API for SessionControlService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// MailboxService 是 msgq 专用传输服务，Payload 字节保持为 BON 数据。
-type MailboxServiceClient interface {
+// SessionControlService 仅撤销或检查已有会话，不传输业务下行。
+type SessionControlServiceClient interface {
 	InspectSession(ctx context.Context, in *InspectSessionRequest, opts ...grpc.CallOption) (*AdmissionRecord, error)
 	TerminateLogicalSession(ctx context.Context, in *LogicalSessionRequest, opts ...grpc.CallOption) (*Empty, error)
-	Init(ctx context.Context, in *InitRequest, opts ...grpc.CallOption) (*InitResponse, error)
-	PubSession(ctx context.Context, in *PubSessionRequest, opts ...grpc.CallOption) (*PubSessionResponse, error)
-	PubRole(ctx context.Context, in *PubRoleRequest, opts ...grpc.CallOption) (*BroadcastResponse, error)
-	MailboxStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[MailboxStreamRequest, MailboxStreamResponse], error)
-	Downlink(ctx context.Context, in *SessionHeader, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DownlinkResponse], error)
-	PublishBatchStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[PublishFrame, PublishRoleRejection], error)
-	JoinTopics(ctx context.Context, in *TopicRequest, opts ...grpc.CallOption) (*Empty, error)
-	LeaveTopics(ctx context.Context, in *TopicRequest, opts ...grpc.CallOption) (*Empty, error)
-	Topics(ctx context.Context, in *TopicRequest, opts ...grpc.CallOption) (*TopicsResponse, error)
-	BroadcastTopic(ctx context.Context, in *BroadcastTopicRequest, opts ...grpc.CallOption) (*BroadcastResponse, error)
-	TerminateSession(ctx context.Context, in *TerminateSessionRequest, opts ...grpc.CallOption) (*Empty, error)
 }
 
-type mailboxServiceClient struct {
+type sessionControlServiceClient struct {
 	cc grpc.ClientConnInterface
 }
 
-func NewMailboxServiceClient(cc grpc.ClientConnInterface) MailboxServiceClient {
-	return &mailboxServiceClient{cc}
+func NewSessionControlServiceClient(cc grpc.ClientConnInterface) SessionControlServiceClient {
+	return &sessionControlServiceClient{cc}
 }
 
-func (c *mailboxServiceClient) InspectSession(ctx context.Context, in *InspectSessionRequest, opts ...grpc.CallOption) (*AdmissionRecord, error) {
+func (c *sessionControlServiceClient) InspectSession(ctx context.Context, in *InspectSessionRequest, opts ...grpc.CallOption) (*AdmissionRecord, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AdmissionRecord)
-	err := c.cc.Invoke(ctx, MailboxService_InspectSession_FullMethodName, in, out, cOpts...)
+	err := c.cc.Invoke(ctx, SessionControlService_InspectSession_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *mailboxServiceClient) TerminateLogicalSession(ctx context.Context, in *LogicalSessionRequest, opts ...grpc.CallOption) (*Empty, error) {
+func (c *sessionControlServiceClient) TerminateLogicalSession(ctx context.Context, in *LogicalSessionRequest, opts ...grpc.CallOption) (*Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Empty)
-	err := c.cc.Invoke(ctx, MailboxService_TerminateLogicalSession_FullMethodName, in, out, cOpts...)
+	err := c.cc.Invoke(ctx, SessionControlService_TerminateLogicalSession_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *mailboxServiceClient) Init(ctx context.Context, in *InitRequest, opts ...grpc.CallOption) (*InitResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(InitResponse)
-	err := c.cc.Invoke(ctx, MailboxService_Init_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *mailboxServiceClient) PubSession(ctx context.Context, in *PubSessionRequest, opts ...grpc.CallOption) (*PubSessionResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(PubSessionResponse)
-	err := c.cc.Invoke(ctx, MailboxService_PubSession_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *mailboxServiceClient) PubRole(ctx context.Context, in *PubRoleRequest, opts ...grpc.CallOption) (*BroadcastResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BroadcastResponse)
-	err := c.cc.Invoke(ctx, MailboxService_PubRole_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *mailboxServiceClient) MailboxStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[MailboxStreamRequest, MailboxStreamResponse], error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &MailboxService_ServiceDesc.Streams[0], MailboxService_MailboxStream_FullMethodName, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	x := &grpc.GenericClientStream[MailboxStreamRequest, MailboxStreamResponse]{ClientStream: stream}
-	return x, nil
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type MailboxService_MailboxStreamClient = grpc.BidiStreamingClient[MailboxStreamRequest, MailboxStreamResponse]
-
-func (c *mailboxServiceClient) Downlink(ctx context.Context, in *SessionHeader, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DownlinkResponse], error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &MailboxService_ServiceDesc.Streams[1], MailboxService_Downlink_FullMethodName, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	x := &grpc.GenericClientStream[SessionHeader, DownlinkResponse]{ClientStream: stream}
-	if err := x.ClientStream.SendMsg(in); err != nil {
-		return nil, err
-	}
-	if err := x.ClientStream.CloseSend(); err != nil {
-		return nil, err
-	}
-	return x, nil
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type MailboxService_DownlinkClient = grpc.ServerStreamingClient[DownlinkResponse]
-
-func (c *mailboxServiceClient) PublishBatchStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[PublishFrame, PublishRoleRejection], error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &MailboxService_ServiceDesc.Streams[2], MailboxService_PublishBatchStream_FullMethodName, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	x := &grpc.GenericClientStream[PublishFrame, PublishRoleRejection]{ClientStream: stream}
-	return x, nil
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type MailboxService_PublishBatchStreamClient = grpc.BidiStreamingClient[PublishFrame, PublishRoleRejection]
-
-func (c *mailboxServiceClient) JoinTopics(ctx context.Context, in *TopicRequest, opts ...grpc.CallOption) (*Empty, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(Empty)
-	err := c.cc.Invoke(ctx, MailboxService_JoinTopics_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *mailboxServiceClient) LeaveTopics(ctx context.Context, in *TopicRequest, opts ...grpc.CallOption) (*Empty, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(Empty)
-	err := c.cc.Invoke(ctx, MailboxService_LeaveTopics_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *mailboxServiceClient) Topics(ctx context.Context, in *TopicRequest, opts ...grpc.CallOption) (*TopicsResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(TopicsResponse)
-	err := c.cc.Invoke(ctx, MailboxService_Topics_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *mailboxServiceClient) BroadcastTopic(ctx context.Context, in *BroadcastTopicRequest, opts ...grpc.CallOption) (*BroadcastResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BroadcastResponse)
-	err := c.cc.Invoke(ctx, MailboxService_BroadcastTopic_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *mailboxServiceClient) TerminateSession(ctx context.Context, in *TerminateSessionRequest, opts ...grpc.CallOption) (*Empty, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(Empty)
-	err := c.cc.Invoke(ctx, MailboxService_TerminateSession_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// MailboxServiceServer is the server API for MailboxService service.
-// All implementations must embed UnimplementedMailboxServiceServer
+// SessionControlServiceServer is the server API for SessionControlService service.
+// All implementations must embed UnimplementedSessionControlServiceServer
 // for forward compatibility.
 //
-// MailboxService 是 msgq 专用传输服务，Payload 字节保持为 BON 数据。
-type MailboxServiceServer interface {
+// SessionControlService 仅撤销或检查已有会话，不传输业务下行。
+type SessionControlServiceServer interface {
 	InspectSession(context.Context, *InspectSessionRequest) (*AdmissionRecord, error)
 	TerminateLogicalSession(context.Context, *LogicalSessionRequest) (*Empty, error)
-	Init(context.Context, *InitRequest) (*InitResponse, error)
-	PubSession(context.Context, *PubSessionRequest) (*PubSessionResponse, error)
-	PubRole(context.Context, *PubRoleRequest) (*BroadcastResponse, error)
-	MailboxStream(grpc.BidiStreamingServer[MailboxStreamRequest, MailboxStreamResponse]) error
-	Downlink(*SessionHeader, grpc.ServerStreamingServer[DownlinkResponse]) error
-	PublishBatchStream(grpc.BidiStreamingServer[PublishFrame, PublishRoleRejection]) error
-	JoinTopics(context.Context, *TopicRequest) (*Empty, error)
-	LeaveTopics(context.Context, *TopicRequest) (*Empty, error)
-	Topics(context.Context, *TopicRequest) (*TopicsResponse, error)
-	BroadcastTopic(context.Context, *BroadcastTopicRequest) (*BroadcastResponse, error)
-	TerminateSession(context.Context, *TerminateSessionRequest) (*Empty, error)
-	mustEmbedUnimplementedMailboxServiceServer()
+	mustEmbedUnimplementedSessionControlServiceServer()
 }
 
-// UnimplementedMailboxServiceServer must be embedded to have
+// UnimplementedSessionControlServiceServer must be embedded to have
 // forward compatible implementations.
 //
 // NOTE: this should be embedded by value instead of pointer to avoid a nil
 // pointer dereference when methods are called.
-type UnimplementedMailboxServiceServer struct{}
+type UnimplementedSessionControlServiceServer struct{}
 
-func (UnimplementedMailboxServiceServer) InspectSession(context.Context, *InspectSessionRequest) (*AdmissionRecord, error) {
+func (UnimplementedSessionControlServiceServer) InspectSession(context.Context, *InspectSessionRequest) (*AdmissionRecord, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method InspectSession not implemented")
 }
-func (UnimplementedMailboxServiceServer) TerminateLogicalSession(context.Context, *LogicalSessionRequest) (*Empty, error) {
+func (UnimplementedSessionControlServiceServer) TerminateLogicalSession(context.Context, *LogicalSessionRequest) (*Empty, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method TerminateLogicalSession not implemented")
 }
-func (UnimplementedMailboxServiceServer) Init(context.Context, *InitRequest) (*InitResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method Init not implemented")
-}
-func (UnimplementedMailboxServiceServer) PubSession(context.Context, *PubSessionRequest) (*PubSessionResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method PubSession not implemented")
-}
-func (UnimplementedMailboxServiceServer) PubRole(context.Context, *PubRoleRequest) (*BroadcastResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method PubRole not implemented")
-}
-func (UnimplementedMailboxServiceServer) MailboxStream(grpc.BidiStreamingServer[MailboxStreamRequest, MailboxStreamResponse]) error {
-	return status.Errorf(codes.Unimplemented, "method MailboxStream not implemented")
-}
-func (UnimplementedMailboxServiceServer) Downlink(*SessionHeader, grpc.ServerStreamingServer[DownlinkResponse]) error {
-	return status.Errorf(codes.Unimplemented, "method Downlink not implemented")
-}
-func (UnimplementedMailboxServiceServer) PublishBatchStream(grpc.BidiStreamingServer[PublishFrame, PublishRoleRejection]) error {
-	return status.Errorf(codes.Unimplemented, "method PublishBatchStream not implemented")
-}
-func (UnimplementedMailboxServiceServer) JoinTopics(context.Context, *TopicRequest) (*Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method JoinTopics not implemented")
-}
-func (UnimplementedMailboxServiceServer) LeaveTopics(context.Context, *TopicRequest) (*Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method LeaveTopics not implemented")
-}
-func (UnimplementedMailboxServiceServer) Topics(context.Context, *TopicRequest) (*TopicsResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method Topics not implemented")
-}
-func (UnimplementedMailboxServiceServer) BroadcastTopic(context.Context, *BroadcastTopicRequest) (*BroadcastResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method BroadcastTopic not implemented")
-}
-func (UnimplementedMailboxServiceServer) TerminateSession(context.Context, *TerminateSessionRequest) (*Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method TerminateSession not implemented")
-}
-func (UnimplementedMailboxServiceServer) mustEmbedUnimplementedMailboxServiceServer() {}
-func (UnimplementedMailboxServiceServer) testEmbeddedByValue()                        {}
+func (UnimplementedSessionControlServiceServer) mustEmbedUnimplementedSessionControlServiceServer() {}
+func (UnimplementedSessionControlServiceServer) testEmbeddedByValue()                               {}
 
-// UnsafeMailboxServiceServer may be embedded to opt out of forward compatibility for this service.
-// Use of this interface is not recommended, as added methods to MailboxServiceServer will
+// UnsafeSessionControlServiceServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to SessionControlServiceServer will
 // result in compilation errors.
-type UnsafeMailboxServiceServer interface {
-	mustEmbedUnimplementedMailboxServiceServer()
+type UnsafeSessionControlServiceServer interface {
+	mustEmbedUnimplementedSessionControlServiceServer()
 }
 
-func RegisterMailboxServiceServer(s grpc.ServiceRegistrar, srv MailboxServiceServer) {
-	// If the following call pancis, it indicates UnimplementedMailboxServiceServer was
+func RegisterSessionControlServiceServer(s grpc.ServiceRegistrar, srv SessionControlServiceServer) {
+	// If the following call pancis, it indicates UnimplementedSessionControlServiceServer was
 	// embedded by pointer and is nil.  This will cause panics if an
 	// unimplemented method is ever invoked, so we test this at initialization
 	// time to prevent it from happening at runtime later due to I/O.
 	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
 		t.testEmbeddedByValue()
 	}
-	s.RegisterService(&MailboxService_ServiceDesc, srv)
+	s.RegisterService(&SessionControlService_ServiceDesc, srv)
 }
 
-func _MailboxService_InspectSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+func _SessionControlService_InspectSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(InspectSessionRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(MailboxServiceServer).InspectSession(ctx, in)
+		return srv.(SessionControlServiceServer).InspectSession(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: MailboxService_InspectSession_FullMethodName,
+		FullMethod: SessionControlService_InspectSession_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MailboxServiceServer).InspectSession(ctx, req.(*InspectSessionRequest))
+		return srv.(SessionControlServiceServer).InspectSession(ctx, req.(*InspectSessionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _MailboxService_TerminateLogicalSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+func _SessionControlService_TerminateLogicalSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(LogicalSessionRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(MailboxServiceServer).TerminateLogicalSession(ctx, in)
+		return srv.(SessionControlServiceServer).TerminateLogicalSession(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: MailboxService_TerminateLogicalSession_FullMethodName,
+		FullMethod: SessionControlService_TerminateLogicalSession_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MailboxServiceServer).TerminateLogicalSession(ctx, req.(*LogicalSessionRequest))
+		return srv.(SessionControlServiceServer).TerminateLogicalSession(ctx, req.(*LogicalSessionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _MailboxService_Init_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(InitRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(MailboxServiceServer).Init(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: MailboxService_Init_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MailboxServiceServer).Init(ctx, req.(*InitRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _MailboxService_PubSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(PubSessionRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(MailboxServiceServer).PubSession(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: MailboxService_PubSession_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MailboxServiceServer).PubSession(ctx, req.(*PubSessionRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _MailboxService_PubRole_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(PubRoleRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(MailboxServiceServer).PubRole(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: MailboxService_PubRole_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MailboxServiceServer).PubRole(ctx, req.(*PubRoleRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _MailboxService_MailboxStream_Handler(srv interface{}, stream grpc.ServerStream) error {
-	return srv.(MailboxServiceServer).MailboxStream(&grpc.GenericServerStream[MailboxStreamRequest, MailboxStreamResponse]{ServerStream: stream})
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type MailboxService_MailboxStreamServer = grpc.BidiStreamingServer[MailboxStreamRequest, MailboxStreamResponse]
-
-func _MailboxService_Downlink_Handler(srv interface{}, stream grpc.ServerStream) error {
-	m := new(SessionHeader)
-	if err := stream.RecvMsg(m); err != nil {
-		return err
-	}
-	return srv.(MailboxServiceServer).Downlink(m, &grpc.GenericServerStream[SessionHeader, DownlinkResponse]{ServerStream: stream})
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type MailboxService_DownlinkServer = grpc.ServerStreamingServer[DownlinkResponse]
-
-func _MailboxService_PublishBatchStream_Handler(srv interface{}, stream grpc.ServerStream) error {
-	return srv.(MailboxServiceServer).PublishBatchStream(&grpc.GenericServerStream[PublishFrame, PublishRoleRejection]{ServerStream: stream})
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type MailboxService_PublishBatchStreamServer = grpc.BidiStreamingServer[PublishFrame, PublishRoleRejection]
-
-func _MailboxService_JoinTopics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(TopicRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(MailboxServiceServer).JoinTopics(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: MailboxService_JoinTopics_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MailboxServiceServer).JoinTopics(ctx, req.(*TopicRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _MailboxService_LeaveTopics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(TopicRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(MailboxServiceServer).LeaveTopics(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: MailboxService_LeaveTopics_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MailboxServiceServer).LeaveTopics(ctx, req.(*TopicRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _MailboxService_Topics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(TopicRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(MailboxServiceServer).Topics(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: MailboxService_Topics_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MailboxServiceServer).Topics(ctx, req.(*TopicRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _MailboxService_BroadcastTopic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BroadcastTopicRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(MailboxServiceServer).BroadcastTopic(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: MailboxService_BroadcastTopic_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MailboxServiceServer).BroadcastTopic(ctx, req.(*BroadcastTopicRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _MailboxService_TerminateSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(TerminateSessionRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(MailboxServiceServer).TerminateSession(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: MailboxService_TerminateSession_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MailboxServiceServer).TerminateSession(ctx, req.(*TerminateSessionRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-// MailboxService_ServiceDesc is the grpc.ServiceDesc for MailboxService service.
+// SessionControlService_ServiceDesc is the grpc.ServiceDesc for SessionControlService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
-var MailboxService_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "tx.msgq.v1.MailboxService",
-	HandlerType: (*MailboxServiceServer)(nil),
+var SessionControlService_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "tx.msgq.v1.SessionControlService",
+	HandlerType: (*SessionControlServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
 			MethodName: "InspectSession",
-			Handler:    _MailboxService_InspectSession_Handler,
+			Handler:    _SessionControlService_InspectSession_Handler,
 		},
 		{
 			MethodName: "TerminateLogicalSession",
-			Handler:    _MailboxService_TerminateLogicalSession_Handler,
-		},
-		{
-			MethodName: "Init",
-			Handler:    _MailboxService_Init_Handler,
-		},
-		{
-			MethodName: "PubSession",
-			Handler:    _MailboxService_PubSession_Handler,
-		},
-		{
-			MethodName: "PubRole",
-			Handler:    _MailboxService_PubRole_Handler,
-		},
-		{
-			MethodName: "JoinTopics",
-			Handler:    _MailboxService_JoinTopics_Handler,
-		},
-		{
-			MethodName: "LeaveTopics",
-			Handler:    _MailboxService_LeaveTopics_Handler,
-		},
-		{
-			MethodName: "Topics",
-			Handler:    _MailboxService_Topics_Handler,
-		},
-		{
-			MethodName: "BroadcastTopic",
-			Handler:    _MailboxService_BroadcastTopic_Handler,
-		},
-		{
-			MethodName: "TerminateSession",
-			Handler:    _MailboxService_TerminateSession_Handler,
+			Handler:    _SessionControlService_TerminateLogicalSession_Handler,
 		},
 	},
-	Streams: []grpc.StreamDesc{
-		{
-			StreamName:    "MailboxStream",
-			Handler:       _MailboxService_MailboxStream_Handler,
-			ServerStreams: true,
-			ClientStreams: true,
-		},
-		{
-			StreamName:    "Downlink",
-			Handler:       _MailboxService_Downlink_Handler,
-			ServerStreams: true,
-		},
-		{
-			StreamName:    "PublishBatchStream",
-			Handler:       _MailboxService_PublishBatchStream_Handler,
-			ServerStreams: true,
-			ClientStreams: true,
-		},
-	},
+	Streams:  []grpc.StreamDesc{},
 	Metadata: "modules/msgq/proto/msgq.proto",
 }

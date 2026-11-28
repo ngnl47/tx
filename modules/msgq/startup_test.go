@@ -8,9 +8,6 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/lifecycle"
-	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 func TestMailboxStartupAdmission(t *testing.T) {
@@ -51,24 +48,6 @@ func TestMailboxStartupAdmission(t *testing.T) {
 			}
 		})
 	}
-	remote := startMailboxTestGRPC(t, s).client
-	mailboxStream, err := remote.MailboxStream(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = mailboxStream.Recv(); status.Code(err) != codes.Unavailable {
-		t.Errorf("启动前邮箱流 = %v", err)
-	}
-	publishStream, err := remote.PublishBatchStream(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = publishStream.Recv(); status.Code(err) != codes.Unavailable {
-		t.Errorf("启动前发布流 = %v", err)
-	}
-	if _, err := remote.Init(ctx, &msgqpb.InitRequest{Header: &msgqpb.SessionHeader{RoleId: 1, SessionId: 2, ConnectionId: 3}}); status.Code(err) != codes.Unavailable {
-		t.Errorf("远端启动前应返回 Unavailable: %v", err)
-	}
 	if s.SessionCount() != 0 {
 		t.Fatal("启动失败清理前已经创建会话")
 	}
@@ -81,7 +60,7 @@ func TestMailboxStartupAdmission(t *testing.T) {
 	}
 	// 开放后保持现有邮箱收尾语义；启动检查不能在排水时切断已有下行。
 	ready.Store(false)
-	if _, err := remote.PubSession(ctx, &msgqpb.PubSessionRequest{SessionId: 2, Payload: []byte("down")}); err != nil {
+	if _, err := s.PubSession(ctx, 2, []byte("down")); err != nil {
 		t.Fatal(err)
 	}
 	msg, err := s.Fetch(ctx, FetchRequest{Header: header})

@@ -1,0 +1,147 @@
+{
+  "txgame": {
+    "status": "passed",
+    "processExitCodes": {
+      "game": 0,
+      "game-b": 0,
+      "gate-a": 0,
+      "gate-b": 0,
+      "login": 0
+    },
+    "containersStopped": {
+      "redis": true,
+      "mongo": true,
+      "nats": true,
+      "etcd": true
+    },
+    "actorRPCMembers": [
+      {
+        "id": "txgame-24ee48d3-4ce9-4b8b-b7ea-74b9be6a7561",
+        "name": "mesh",
+        "kind": "mesh",
+        "alias": "txgame",
+        "state": "work",
+        "services": [
+          "tx.actor.v1.ActorRPC"
+        ],
+        "endpoint": "grpc://127.0.0.1:55656?is_secure=false",
+        "weight": 1
+      },
+      {
+        "id": "txgame-f12abb93-7c64-45e2-b1e0-8b78309a14de",
+        "name": "mesh",
+        "kind": "mesh",
+        "alias": "txgame",
+        "state": "work",
+        "services": [
+          "tx.actor.v1.ActorRPC"
+        ],
+        "endpoint": "grpc://127.0.0.1:55643?is_secure=false",
+        "weight": 1
+      }
+    ],
+    "remainingMembers": [],
+    "source": "/private/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txgame-due-dual-b8ffkveg/evidence.json",
+    "serverSHA256": "9d765ff4d10e341aa34760da01e8044aff5f6b70c6bbd05e92c2f9054489a79f",
+    "accountAccess": {
+      "creation": {
+        "accountID": 1,
+        "roleID": 1,
+        "sessionID": 21,
+        "createRequests": 1,
+        "roleLoginRequests": 1
+      },
+      "accountSlot": {
+        "slotId": "actor-v1.YWNjb3VudA.p359",
+        "runtimeInstanceId": "txgame-f12abb93-7c64-45e2-b1e0-8b78309a14de",
+        "generation": 1
+      },
+      "roleSlot": {
+        "slotId": "actor-v1.cm9sZQ.p359",
+        "runtimeInstanceId": "txgame-24ee48d3-4ce9-4b8b-b7ea-74b9be6a7561",
+        "generation": 1
+      },
+      "borrow": {
+        "nonForceRejected": true,
+        "forcedTakeover": true,
+        "playerReturned": true,
+        "oldRecoveryRejected": true,
+        "oldAccountRejected": true,
+        "gmRestored": true,
+        "logoutRejected": true,
+        "sessionIDs": [
+          25,
+          27,
+          30
+        ],
+        "agentInstanceIDs": [
+          "txgame-b4054c6f-70d7-4959-83fd-3bce147ed8ee",
+          "txgame-c8ff40fc-20ba-4b55-818c-f2325d8c0ba1"
+        ]
+      },
+      "attempts": 1
+    },
+    "remainingDueMembers": []
+  },
+  "txgameslg": {
+    "status": "passed",
+    "processExitCodes": {
+      "slggame-a": 0,
+      "slgworld": 0,
+      "gate-a": 0,
+      "login": 0,
+      "login-b": 0,
+      "login-restarted": 0,
+      "login-b-restarted": 0,
+      "gate-restarted": 0
+    },
+    "containersStopped": {
+      "redis": true,
+      "mongo": true,
+      "nats": true,
+      "etcd": true
+    },
+    "actorRPCMembers": [
+      {
+        "id": "txgameslg-test-64a0502c-9628-4c3b-ac16-b5134b642c08",
+        "name": "mesh",
+        "kind": "mesh",
+        "alias": "slg",
+        "state": "work",
+        "services": [
+          "tx.actor.v1.ActorRPC"
+        ],
+        "endpoint": "grpc://127.0.0.1:55719?is_secure=false",
+        "weight": 1
+      },
+      {
+        "id": "txgameslg-test-7c114a2d-2424-4cf3-9118-f922570d902a",
+        "name": "mesh",
+        "kind": "mesh",
+        "alias": "slg",
+        "state": "work",
+        "services": [
+          "tx.actor.v1.ActorRPC"
+        ],
+        "endpoint": "grpc://127.0.0.1:55730?is_secure=false",
+        "weight": 1
+      }
+    ],
+    "remainingMembers": [],
+    "source": "/private/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txgameslg-due-world-snq55j6h/evidence.json",
+    "package": {
+      "environment": "test",
+      "edition": "beijing",
+      "timeZone": "Asia/Shanghai",
+      "dataVersion": "60cdd211c47425a82c6d5b5386be5325be1bde055d45452d35960889114d06a9",
+      "diagnostics": false,
+      "binarySHA256": "24ad70f3946ff6f72ed1052ca87be5a9e3199bb0f06188424bb06a97bf897e0d"
+    },
+    "releasedWorld": {
+      "slotId": "slgworld-1",
+      "runtimeInstanceId": "",
+      "generation": 2
+    },
+    "clientExitCode": 0
+  }
+}

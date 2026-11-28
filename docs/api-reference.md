@@ -32,7 +32,7 @@ Procedure、共享实体与执行上下文分别以 [调用契约](procedure-cal
 
 ## 子服务初始化与启动
 
-Bee/Ant 的 `Service` 实现 `Init(ctx)`，用于模块、Handler 和资源装配。只有需要通信就绪后执行必备加载的服务才额外实现 `ServiceStarter.Start(ctx)`；无需额外工作的服务不必添加空方法。
+`server.Service` 实现 `Init(ctx)`，用于模块、Handler 和资源装配。只有需要通信就绪后执行必备加载的服务才额外实现 `ServiceStarter.Start(ctx)`；无需额外工作的服务不必添加空方法。
 
 ```go
 func (s *Service) Init(ctx context.Context) error {
@@ -59,7 +59,7 @@ func (s *Service) Start(ctx context.Context) error {
 - 追踪字段级变更。
 - 将生成 Store 的同步变更遍历结果落地到 Redis、Mongo 或 Fusion 策略。
 - 提供 Redis 延迟任务 backend 和 Fusion 后台回写所需组件。
-- 通过 Bee 或 Ant 统一装配 Storage、共享 gRPC Host、Discovery、Actor、健康探针、后台 worker 与服务生命周期；Ant 额外提供 CModProcedure、缓存运行时 和逻辑槽位。
+- 通过 `server` 装配 Storage、共享 gRPC Host、Discovery、Actor、健康探针、后台 worker 与服务生命周期；按需提供 CModProcedure、缓存运行时和服务级 Due Node。
 
 生成代码依赖 `tx`，`tx` 不依赖生成器工程。
 
@@ -68,27 +68,27 @@ func (s *Service) Start(ctx context.Context) error {
 业务工程通常按下面顺序接入运行时：
 
 1. 由生成工程输出 `server/gen/data` 和 `server/gen/cmd`。
-2. 项目读取本地 yml，严格解析后转换为只含 Go 值的 `bee.Config` 或 `ant.Config`；tx 不读取 yml、环境变量或命令行。
+2. 项目读取本地 yml，严格解析后转换为只含 Go 值的 `server.Config`；tx 不读取 yml、环境变量或命令行。
 3. 项目注册生成数据元数据和子服务；项目在 Setup 统一绑定基础设施，执行时显式传递当前操作或事务 ctx。
-4. 项目先决定本进程服务及启动顺序，再通过 `bee.RunOptions` 或 `ant.RunOptions` 传入明确名称清单，并提供版本、监听和发布地址；选择 Discovery 的节点由运行时自动取得实例身份。
-5. Bee/Ant Server 解析所选服务的 CMod 依赖闭包，只创建本进程实际需要的外部连接、共享 Host 和后台任务。
+4. 项目先决定本进程服务及启动顺序，再通过 `server.RunOptions` 传入明确名称清单，并提供版本、监听和发布地址；选择 Discovery 的节点由运行时自动取得实例身份。
+5. `server.Server` 解析所选服务的 CMod 依赖闭包，只创建本进程实际需要的外部连接、共享 Host 和后台任务。
 6. handler 使用 `db.Save(ctx, role)` 或项目事务 facade，不直接装配 writer/client。
 
-`RunOptions.Services` 不解析 `*`、`!name` 或命令行语法；这些部署选择由项目负责。完整注册清单保留远端 Actor Type 目录，本地只启动选定的服务。项目选择同进程 Agent/MsgQ 时显式注入 `agent.Options.LocalMsgQ` 并先启动 MsgQ；框架不再根据实例服务标签猜测部署关系。
+`RunOptions.Services` 不解析 `*`、`!name` 或命令行语法；这些部署选择由项目负责。完整注册清单保留远端 Actor Type 目录，本地只启动选定的服务。两组示例在项目的 `gate.Registration` 内装配本地邮箱和 due 监听器。
 
 一个简化的项目组合根如下：
 
 ```go
-func NewApplication(config bee.Config, services ...bee.ServiceRegistration) (*bee.Server, error) {
-	return bee.New(config).
+func NewApplication(config server.Config, services ...server.ServiceRegistration) (*server.Server, error) {
+	return server.New(config).
 		GeneratedData(data.DefaultTypeRegistry()).
 		Services(services...).
 		Build()
 }
 
-func Run(ctx context.Context, app *bee.Server) error {
-	return app.Run(ctx, bee.RunOptions{
-		Services:          []string{"msgq", "game", "agent"},
+func Run(ctx context.Context, app *server.Server) error {
+	return app.Run(ctx, server.RunOptions{
+		Services:          []string{"game", "gate"},
 		InstanceVersion:   "20260823.1",
 		InstanceEndpoint:  "10.0.1.21:9000",
 		InstanceEndpoints: map[string]string{"agent.tcp": "203.0.113.21:30000"},
@@ -99,23 +99,23 @@ func Run(ctx context.Context, app *bee.Server) error {
 
 `RunOptions` 不接受人工 `InstanceID`。声明 `CModDiscovery` 的节点会在 Service Factory 运行前生成
 `<AppID>-<UUID>` 形式的本次启动身份并注册成员租约；同进程组合子服务共用该身份，业务不得解析它。
-未选择 Discovery 的纯单机进程允许 `runtime.Instance().ID` 为空。`SlotAssignment` 维护独立的稳定业务归属，不随实例重启改名。
+未选择 Discovery 的纯单机进程允许 `runtime.Instance().ID` 为空。实体归属由 Due Locator 保存，独立于进程成员租约。
 `InstanceEndpoint` 只发布内部业务 gRPC 地址；`InstanceEndpoints` 由项目用稳定名称发布客户端或其他项目地址，框架不解释其中的名称。
 
 `Setup` 是项目组合根使用的装配扩展点，适合安装 `db` facade。回调拿到的是受控
-`bee.Context` 或 `ant.Context`：可以读取当前注册单元已经声明的能力，但不能取消根生命周期、关闭共享 gRPC Host、停止 Actor/Procedure，
+`server.Context`：可以读取当前注册单元已经声明的能力，但不能取消根生命周期、关闭共享 gRPC Host、停止 Actor/Procedure，
 或替换 discovery 快照。普通 Handler 不保存装配 Context；操作与事务使用的 context.Context 仍须显式传递；若只需要单独使用某个底层存储 adapter，
 后文仍提供手动装配接口。
 
 可选服务也使用同一能力门面：
 
 ```go
-game := bee.ServiceRegistration{
-	Spec: bee.ServiceSpec{
+game := server.ServiceRegistration{
+	Spec: server.ServiceSpec{
 		Name:     "game",
-		Requires: []bee.CModID{bee.CModRPC, bee.CModFusionStorage},
+		Requires: []server.CModID{server.CModRPC, server.CModFusionStorage},
 	},
-	Factory: func(runtime bee.Context) (bee.Service, error) {
+	Factory: func(runtime server.Context) (server.Service, error) {
 		rpc := runtime.CModRPC()
 		return newGameService(rpc), nil
 	},
@@ -128,14 +128,10 @@ Service 构造/启动、Setup、CMod Validate/Start 的同步回调边界把该�
 Context 仅在装配回调内取得依赖，不应保存到 Handler 或传入后台 goroutine；绕过框架直接调用 Factory 时，能力错误会直接 panic。
 配置、I/O、业务构造继续返回并处理 error。工厂在返回前创建但尚未交给框架的私有资源，仍须用 defer 在失败时释放；框架无法清理未交接的对象。
 
-`runtime.CModActor()` 直接返回已声明的 Actor 能力。
-Ant 常规槽位路由使用 `runtime.CModSlotResolver()`，指定宿主使用 `runtime.CModLocalAssignments().Claim(ctx, slotID, previousOwner)` 认领本实例。底层 `SlotReader`、`NewSlotResolver` 和高级 `SlotStore/SlotRouter` 保留。
-知道目标服务时使用 `ResolveServiceSlot(ctx, service, slotID)`，同时检查 owner 在线且承载该服务；不匹配返回 `ErrSlotRuntimeUnavailable`，不自动改派。`ResolveSlot` 保留仅按槽位查询的高级入口。内置目录在本地快照内完成检查，自定义 Directory 无需实现额外接口。
-
-常规服务通过 `Tasks/Admission/CModRedisStorage/CModMongoStorage/CModFusionStorage/CModRPC/CModDiscovery/CModSessionID/CModActor`
+常规服务通过 `Tasks/Admission/CModRedisStorage/CModMongoStorage/CModFusionStorage/CModRPC/CModDiscovery/CModSessionID/CModNode`
 等最小契约取得已经声明的能力；项目组合根才使用通用 `Storage()` 安装 `db.Save` facade。
-`Context.ReportFatal(error)` 只报告不可恢复的服务错误，由 Server 决定终止和清理；不能在报告回调内同步等待服务关闭，也不会自动恢复。Agent 已用于 TCP/WebSocket 监听异常传播。
-Ant 在同一基础 API 上增加 `CModProcedure/CModSlots/CModLocalAssignments`。`CModSlots` 只读，`CModLocalAssignments` 仅允许认领当前实例，不能指定任意目标或 generation。这些能力视图都不授予连接关闭、runtime shutdown 或 discovery 快照写权限。
+`Context.ReportFatal(error)` 只报告不可恢复的服务错误，由 Server 决定终止和清理；不能在报告回调内同步等待服务关闭，也不会自动恢复。
+服务按需声明 `CModProcedure`；Actor 服务通过 NodeSpec 装配服务级 `CModNode`，不再开放旧 Slot 管理能力。
 
 `CModSessionID` 保留对 Discovery 的依赖，由框架核对发号准入与运行身份有效性，并借用进程共享 etcd 客户端。
 Login 签票时取准入代际，Agent 选角成功后取 SessionID，分别声明该能力并调用 `AllocateSessionID(ctx) (int64, error)`。
@@ -212,9 +208,9 @@ if err := storage.Save(ctx, fusionStore, role.Store()); err != nil {
 
 ## 能力模组与服务装配
 
-Bee 和 Ant 使用能力模组（Capability Module，简称 CMod）组合运行时。CMod 是带稳定身份、依赖关系和生命周期的装配单位，
+统一服务入口 使用能力模组（Capability Module，简称 CMod）组合运行时。CMod 是带稳定身份、依赖关系和生命周期的装配单位，
 固定表示进程级 L3 能力门面。Transaction Runtime、WriteBack Runtime 和 Delay Scheduler
-都是门面内部的强类型组件，不拥有独立 `CModID`，也不单独参与全局生命周期。`agent/msgq/game` 等 L4 服务只选择所需
+都是门面内部的强类型组件，不拥有独立 `CModID`，也不单独参与全局生命周期。`gate/game` 等 L4 服务只选择所需
 CMod，框架递归展开 `Requires` 依赖；`After` 仅调整已经选中门面的启动顺序，不会暗中启用能力。
 
 ### CMod 依赖与服务能力声明
@@ -226,13 +222,11 @@ CMod，框架递归展开 `Requires` 依赖；`After` 仅调整已经选中门�
 | `CModSpec.Requires` | 该能力运行所必需的前置 CMod，自动递归启用并先启动 | 内置 CMod 由 tx 维护；自定义 CMod 由其实现方维护 |
 | `ServiceSpec.Requires` | 服务直接依赖、需要在构造或启动时取得的能力，也是依赖闭包的入口 | 项目的服务 Registration |
 
-以下是 Bee/Ant 共有的内置 CMod 关系。实线箭头从依赖方指向前置能力，表示 `Requires`；虚线表示仅影响顺序的 `After`：
+以下是统一服务入口的内置 CMod 关系。实线箭头从依赖方指向前置能力，表示 `Requires`；虚线表示仅影响顺序的 `After`：
 
 ```mermaid
 flowchart LR
-    task[TaskQueue] --> actor[Actor]
-    actor --> rpc[RPC]
-    actor --> discovery[Discovery]
+    task[TaskQueue] --> handler[应用消费回调]
     session[SessionID] --> discovery
     fusion[FusionStorage] --> redis[RedisStorage]
     fusion --> mongo[MongoStorage]
@@ -244,16 +238,16 @@ RPC、RedisStorage、MongoStorage 没有前置 CMod；Discovery 没有强依赖�
 **自动启用间接依赖，不会扩大服务的直接访问范围。** 例如：
 
 ```go
-// 服务只调用 runtime.CModActor()：框架自动启用 RPC、Discovery、Actor。
-Requires: []bee.CModID{bee.CModActor}
+// 服务只使用 Fusion：框架自动启用 Redis、Mongo。
+Requires: []server.CModID{server.CModFusionStorage}
 
-// 服务还要自行查询目录 runtime.CModDiscovery()：显式声明这项直接依赖。
-Requires: []bee.CModID{bee.CModActor, bee.CModDiscovery}
+// 同时直接使用 Redis 时，显式声明其访问权。
+Requires: []server.CModID{server.CModFusionStorage, server.CModRedisStorage}
 ```
 
 同样，只使用 `CModFusionStorage()` 的服务不必再列 Redis/Mongo；如果还要通过 `CModRedisStorage()` 取得具名 Redis 命令客户端，则必须显式声明 RedisStorage。不能因为同进程另一个服务启用了某项能力，就直接读取它。
 
-`ActorTypes` 会自动将 Actor 纳入启动闭包，但不会自动授予服务 `CModActor()` 的访问能力；服务自身需要发送 Actor 消息时仍须在 `Requires` 中声明 Actor。`CModActorDirect()` 也使用 Actor 的声明，不是另一个 CMod。
+服务级 Node 由 `ServiceRegistration.Node` 和 `Requires: CModNode` 显式装配。
 
 启动时对选中服务的依赖取并集、递归展开并按 CModID 去重；同一进程只启动一份共享能力。列表书写顺序不是启动顺序，框架按依赖拓扑先启动前置能力，再执行服务 Factory/Start。缺失依赖、重复 CModID 或依赖环会报错。正常关闭先收尾服务，再反向排水和关闭 CMod，避免先释放仍被依赖的资源。
 
@@ -267,10 +261,8 @@ tx/
 │   └── cmod_builtin_test.go  # 内置 CMod 依赖契约测试
 ├── component/
 │   └── graph.go              # 依赖闭包选择与拓扑排序
-├── bee/
-│   └── context.go            # Bee 门面检查直接能力声明
-└── ant/
-    └── context.go            # Ant 门面检查直接能力声明
+└── server/
+    └── context.go            # 统一服务视图检查直接能力声明
 ```
 
 修改内置关系时应同步本图与 `tx/internal/framework/cmod_builtin_test.go` 中的依赖契约。
@@ -279,7 +271,7 @@ tx/
 
 | 服务 | 直接 CMod | 展开后的主要资源 |
 | --- | --- | --- |
-| Bee 标准 `agent` | RPC、Redis、Discovery、Actor | 玩家 TCP/WebSocket 入口、共享 RPC、会话绑定与 Actor 直连分派 |
+| 两组示例的 `gate` | RPC、Redis、Discovery、Actor、SessionID | due TCP/WebSocket 监听、角色会话、内嵌邮箱和定向上行 |
 | `msgq` | RPC、Redis、Discovery | 共享 RPC 上的 MailboxService、精确会话/角色归属索引与独立进程 endpoint 注册 |
 | `txgame` 无状态 `game` | Redis、Discovery、Fusion、Actor；按任务配置增加 TaskQueue | Actor 自动启用共享 RPC；MsgQ 下行路由及显式保存；Fusion 内部组合 Redis、Mongo 和 Delay Scheduler |
 | `txgameslg` 有状态 `slggame` | RPC、Fusion、CModProcedure | Procedure 提交后由 CModProcedure 的 WriteBack 组件分帧写 Fusion |
@@ -288,14 +280,14 @@ tx/
 有状态组合由 Builder 显式表达，项目可以为不同服务选择不同 Writer，并替换 `CModProcedureWriteBack` SPI：
 
 ```go
-procedure, err := ant.NewCModProcedureBuilder().
+procedure, err := server.NewCModProcedureBuilder().
 	WriteBack(writeBackComponent).
 	Build()
 if err != nil {
 	return err
 }
 
-app, err := ant.New(config).
+app, err := server.New(config).
 	CMods(procedure).
 	Services(slgGameService, slgWorldService).
 	Build()
@@ -313,10 +305,10 @@ if err != nil {
 	return nil, err
 }
 
-return bee.New(base).
+return server.New(base).
 	ConfigProvider(config.Framework).
 	GeneratedData(data.DefaultTypeRegistry()).
-	Services(gameService, msgqService, agentService).
+	Services(gameService, gateService).
 	Build()
 ```
 
@@ -330,7 +322,7 @@ handler 不使用装配选择，只从项目 facade 取得所需业务能力。
 例如 Mongo client 已建立但索引初始化失败时，Mongo CMod 会先关闭自身连接，随后才回滚其前置能力；启动错误和清理错误
 会一起返回，不会把资源泄漏隐藏在最初的失败之后。
 
-Context 只在项目 Setup 和已声明依赖的 Service/CMod Factory 中短期提供。Bee/Ant Server 不提供全局能力定位器，
+Context 只在项目 Setup 和已声明依赖的 Service/CMod Factory 中短期提供。`server.Server` 不提供全局能力定位器，
 因此启动中、启动失败和停止后的业务代码都无法取得半装配或已关闭的能力视图。并发调用 `Stop` 会等待正在进行的
 `Start` 完成，再执行一次完整逆序关闭。
 
@@ -344,7 +336,7 @@ Discovery 每次注册生成新的 `<AppID>-<UUID>`，以只创建、不覆盖�
 实例先以 `starting` 注册，框架在共享通信和目录就绪后发布 `running`，再执行 Service.Start；发号仍等待全部启动钩子成功。
 滚动发布的排水阶段先切 `draining`，此时普通服务路由不再选择该实例，
 但已有会话、固定归属 Actor 等精确路由仍可抵达它；排水完成后切 `stopping`。正常关闭立即删除实例键并停止续租，
-通过 Revoke 撤销成员租约；启动失败同样清理已取得的注册和租约。下面仅演示底层成员注册，Bee/Ant 的服务启动、发号准入和排水由框架统一编排：
+通过 Revoke 撤销成员租约；启动失败同样清理已取得的注册和租约。下面仅演示底层成员注册，统一服务入口 的服务启动、发号准入和排水由框架统一编排：
 
 ```go
 registry, err := discovery.NewEtcdRegistry(appCtx, discovery.EtcdConfig{
@@ -387,13 +379,13 @@ return registration.Close(context.Background())
 ```
 
 `Prefix` 会规范化为以 `/instances` 结尾的目录；例如 `/txgame/local` 最终写入
-`/txgame/local/instances/<instance-id>`。Actor assignment 仍在同一根的 `/slots` 下持久保存，不挂成员租约。
+`/txgame/local/instances/<instance-id>`。Actor 归属使用 Due Locator，不再写入 `/slots`。
 `LeaseTTL` 必须是至少一秒的整数秒。租约 keepalive 中断后 `registration.Done()` 会关闭，
 `registration.Err()` 返回 `ErrEtcdLeaseLost`；宿主应把该状态视为当前实例已被摘除并停止接受新请求。
 
 `discovery.NewRuntime(ctx, config, appID, descriptor)` 创建并持有客户端，`Close` 注销成员、撤销租约并关闭该连接。
 `discovery.NewRuntimeWithClient(ctx, client, config, appID, descriptor)` 借用 `*etcd.Client`，正常关闭和构造失败清理均不关闭借用连接；调用方负责在所有借用者停止后关闭它。
-Bee/Ant 由 `internal/framework` 装配点持有一个进程级客户端，Discovery 和 SessionID 共用，业务能力视图不取得连接关闭权。
+统一服务入口 由 `internal/framework` 装配点持有一个进程级客户端，Discovery 和 SessionID 共用，业务能力视图不取得连接关闭权。
 
 `etcd.Client.PutRevision(ctx, key, value, leaseID) (int64, error)` 返回一次成功 Put 的响应 revision，错误时返回 0；原 `Put` 保持签名并复用写入实现。
 `sessionid.NewEtcdAllocator(writer, key)` 接收只要求 `PutRevision` 的 `RevisionWriter`，不管理连接或租约，也不暴露 Close。
@@ -402,7 +394,7 @@ Bee/Ant 由 `internal/framework` 装配点持有一个进程级客户端，Disco
 
 发号键由现有配置派生：规范化 Discovery 根 `R = TrimSuffix(Prefix, "/instances")`，键为 `R + "-session-ids/issuer"`。
 例如 `/txgame/local/instances` 对应 `/txgame/local-session-ids/issuer`，同环境全部 Login 共用这个键，不挂成员租约、不为每个 Session 新建键。
-它位于 `/txgame/local/` 的成员/槽位 Watch 和容量 CAS 域之外，发号不会使目录刷新或槽位比较失效；不新增业务配置项。
+它位于 `/txgame/local/` 的成员 Watch 前缀之外，发号不会触发成员目录刷新；不新增业务配置项。
 
 `CModSessionID` 在启动期只发布尚未启用的分配器句柄；框架在实例进入 `running`、全部 Service.Start 成功并检查启动错误后开放发号。
 Server.Drain 关闭服务准入时即取消在途发号，再等待已接纳请求退出；身份失效同样取消发号。调用方取消、写入错误、结果未知、revision 越界或返回前身份失效都返回 0 与错误，允许已写入但未返回的编号成为空号。
@@ -431,7 +423,7 @@ go func() {
 battle, ok := directory.NextInstance("battle")
 
 // 业务需要自定义首次分配策略时，取得稳定排序的 running 候选快照。
-// 仅用于自定义普通服务请求；Actor 房间使用 Type/Slot 的稳定归属，不使用此候选列表重算位置。
+// 仅用于自定义普通服务请求；Actor 房间使用 Due Locator 的实体归属，不使用此候选列表重算位置。
 candidates := directory.RunningInstances("room")
 if len(candidates) == 0 {
     return errors.New("no running room service")
@@ -442,15 +434,9 @@ roomOwner := candidates[uint64(roomID)%uint64(len(candidates))]
 msgq, ok := directory.LookupInstance(binding.InstanceID)
 ```
 
-`Instance.Endpoint` 是普通 RPC 和实体直连共用的 gRPC 地址，
-`Instance.Endpoints` 是项目按稳定名称声明的其他公开地址。`ServiceDirectory` 会复制地址表，调用方不能通过修改输入值或
-查询结果改变目录快照；高频消息路由使用的 `RouteInstance` 不携带该地址表。
+`Instance.Endpoint` 是普通 RPC 与业务下行发布使用的 gRPC 地址；`Instance.Endpoints` 保存应用声明的公开端点。服务级 Due Node 的端点、状态和路由由 Due Registry/Linker 维护，不从此目录重新构造 Actor 地址。
 
-`NextInstance` 是健康服务副本的轮转选择；`RunningInstances` 返回稳定排序、与目录内部隔离的健康实例
-快照，供业务实现随机、哈希或负载策略；`LookupInstance` 是已知实例的精确路由。`SessionID -> msgq 实例` 的精确会话
-绑定、`RoleID -> (InstanceID, Generation)` 角色归属、消息 Seq/Ack 和有界下行邮箱属于 `msgq`；Actor 的 `(type, id)` 经 Type 映射得到稳定槽位，再由 L2 Discovery 解析归属。
-
-Actor 与普通 gRPC 共用 Discovery 实例身份，不另建 Actor Provider 租约。
+`NextInstance` 轮转选择可用服务副本；`RunningInstances` 返回隔离、稳定排序的副本快照，`LookupInstance` 查询指定实例。会话 SID、归属 Gate、Seq/Ack 和有界回放由内嵌邮箱维护；实体 UID + 服务名归属由 Due Locator 维护。实例、会话和实体是不同身份。
 
 本机或 CI 已启动 etcd 时，可显式执行真实 lease/watch 回归；未设置环境变量时该集成用例会跳过，
 不会要求所有开发机安装 etcd：
@@ -490,11 +476,11 @@ auto-compaction-retention: "1h"
   → 完成该轮初始化后恢复目录可用性 → 继续处理变化
 ```
 
-Bee/Ant 使用 Discovery Runtime 管理上述恢复；直接使用底层 Registry/SlotStore Watch 的调用方需自行处理返回错误。恢复目录不等于重新分配 Actor，也不授权接管失联 owner。
+统一服务入口 使用 Discovery Runtime 管理上述恢复；直接使用底层 Registry Watch 的调用方需自行处理返回错误。恢复目录不等于重新分配 Actor，也不授权接管失联 owner。
 
 容量维护需要区分两件事：compaction 清理旧版本，让空间可被 etcd 后续写入复用；defrag 整理后端文件，才将空闲空间归还文件系统。删除测试键不能代替历史压缩。监控后端实际使用量、文件总大小、配额余量及写入延迟；不能只观察有效 key 数量。在线 defrag 会阻塞被整理成员的读写，由运维按成员和维护窗口安排，不放入 Login 或业务定时任务。[官方维护说明](https://etcd.io/docs/v3.5/op-guide/maintenance/)
 
-历史压缩后的目录恢复与发号递增已通过 [独立本地 etcd 验收](session-id-allocation-acceptance.md#etcd-历史压缩恢复补验2026-11-02)，未修改共享 etcd 的压缩或碎片整理配置。短测数据库增量不代表压缩后的长期稳定占用，生产保留窗口和稳态容量需在实际部署条件下核验。压缩不等于备份恢复，恢复旧快照时仍须满足上述 revision 不回退到已发编号范围的要求。
+短测数据库增量不代表压缩后的长期稳定占用，生产保留窗口和稳态容量需在实际部署条件下核验。压缩不等于备份恢复，恢复旧快照时仍须满足上述 revision 不回退到已发编号范围的要求。
 
 ## msgq 会话绑定
 
@@ -502,99 +488,31 @@ Bee/Ant 使用 Discovery Runtime 管理上述恢复；直接使用底层 Registr
 验收构建的 `Runtime.IOStats()` 提供累计驱动快照，按固定 Redis/Mongo 操作类别统计调用数、命令数、失败数和耗时，
 Redis 单次调用计一次 Calls，Pipeline 计一次 Calls 和其中的命令数；Mongo 按驱动完成事件统计，二者不能直接比较。最大耗时是累计值，不能作差当作窗口最大值；这些指标不是业务请求数，也不记录 key 或业务数据。开启控制端口后，可通过 `StorageIOService.Snapshot` 或 `txctl storage-io` 读取；应用侧采样与统计口径见 [集群存储 I/O 说明](https://github.com/ngnl47/txgame/blob/master/server/cmd/internal/clusterkit/STORAGE_IO.md)。
 
-`modules/msgq` 以 `SessionID` 作为精确邮箱主键，负责
-`SessionID -> (RoleID, SessionID, ConnectionID, InstanceID)` 的短期 binding 与 owner 解析；同时维护
-`RoleID -> (InstanceID, Generation)` 角色归属，授权的多个 Session 共享归属并独立维护生命周期。
+`modules/msgq.Server` 是 Gate 内嵌的 SID 邮箱，负责未确认下行、序号、Ack 裁剪、订阅及接入撤销。Due 负责节点间业务下行，tx 不再维护独立 Sender、RoleRouter、SessionRouter 或发布流。
 
-这一能力称为“多个 Session 操作同一业务身份”，不定义主、副 Session。Borrow（授权账号操作目标账号角色）和旁路挂机
-（外部服务驱动角色行为，玩家可同时在线观察或操作）只是应用场景，不是两套会话流程。角色请求按 RoleID 汇聚到同一
-Game/Actor；世界请求仍按经业务校验的世界路由键选择 WorldActor。
-业务 Handler 通过 `ctx.Principal` 获取 RoleID、SessionID、ConnectionID 和项目认证的 Claims；账号、借号及权限由项目身份类型解释。SessionID 区分会话，但不自动表示真人、管理员或挂机服务；这些来源权限由项目认证与授权策略确定。
-下行可使用 `PubRole` 共享到角色邮箱，或 `PubSession` 精确投递。两套示例的自动响应适配层默认共享成功业务响应、精确投递请求错误；
-若业务需要其他策略，应在项目适配层明确实现，避免自动响应与手动下行重复发送。
-同一 RoleID 的多个邮箱可以并存，各自维护队列；`Sender.PubRole` 定向投递到角色归属 MsgQ，由其向该角色全部邮箱分发。
-`Server` 在本进程管理 Session、下行队列和 Seq/Ack。
-`NewSessionRouter`、`NewRoleRouter`、`NewSessionClientRouter` 的首个参数均为项目定义的目标邮箱服务名，必须与注册名称一致；下面的 `"msgq"` 只是示例取值。Agent 远端路由通过 `Options.MsgQService` 接收同一名称。
-`NewSessionRouter` 还要求显式设置邮箱归属缓存容量；`ResolveMailbox` 只缓存 MsgQ InstanceID，供 `PubSession` 使用，热路径不查询 Redis。
-`ResolveSession` 始终读取当前完整绑定，Topic 操作沿用该边界以获取当前 ConnectionID 和有效会话锚点。
-精确下行遇到明确邮箱失效时清缓存，遇到传输超时不自动重发；MsgQ 丢失邮箱后须建立新 Session，不能把旧 Session 迁往另一实例。
-
-Redis 精确 binding key 固定为 `<prefix>:session:v2:{SessionID}`，值保存完整
-`RoleID/SessionID/ConnectionID/InstanceID`；角色归属 key 固定为 `<prefix>:role:{RoleID}`，值保存 `InstanceID/Generation`。两个索引共用配置指定的 Redis 存储，花括号中的身份用于 Redis Hash Tag，不承诺跨 key 事务。下行编码载荷始终只保存在
-msgq 实例内存，实例崩溃时未确认消息允许丢失：
+Redis 的 `<prefix>:session:v2:{SessionID}` 保存完整 RoleID/SID/CID/InstanceID；`<prefix>:role:{RoleID}` 保存 Gate 与代次；准入记录维护票据水位及独占接入。它们不保存下行载荷。Gate 重启或邮箱溢出后旧 SID 不恢复，客户端重新登录并按业务快照恢复；只有原 Gate 仍有原 SID 时才支持短断回放。
 
 ```go
-import (
-    "time"
-
-    "github.com/ngnl47/tx/modules/msgq"
-    "github.com/ngnl47/tx/storage/redis/goredis"
-    redis "github.com/redis/go-redis/v9"
-)
-
-rawRedis := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
-bindings, err := msgq.NewRedisSessionStore(goredis.NewClient(rawRedis), msgq.SessionRedisOptions{
-    Prefix: "txgame:local",
-    TTL:    48 * time.Hour,
+bindings, err := msgq.NewRedisSessionStore(redisCommands, msgq.SessionRedisOptions{
+    Prefix: "txgame:local", TTL: time.Hour,
 })
-if err != nil {
-    return err
-}
-sessions, err := msgq.NewSessionRouter("msgq", directory, bindings, 65536)
-if err != nil {
-    return err
-}
-
-localInstance := serviceContext.Instance()
+if err != nil { return err }
 mailbox, err := msgq.NewServer(msgq.ServerOptions{
-    InstanceID:             localInstance.ID,
-    Store:                  bindings,
-    MaxBacklogMessages:      1024,    // 未确认下行条数上限。
-    MaxBacklogBytes: 8 << 20, // 未确认编码载荷总字节数上限；零值使用 64 MiB 默认值。
+    InstanceID: instance.ID, Store: bindings,
+    MaxBacklogMessages: 1024, MaxBacklogBytes: 1 << 20,
 })
-if err != nil {
-    return err
-}
-
-header := msgq.SessionHeader{RoleID: 470001, SessionID: 99, ConnectionID: 7}
-_, err = mailbox.Init(ctx, msgq.InitRequest{Header: header})
-if err != nil {
-    return err
-}
-
-// 精确投递按 SessionID；角色通知通过 RoleRouter 解析角色归属。
-target, err := sessions.ResolveSession(ctx, 99)
-if err != nil {
-    return err // 离线或 owner 不可用均显式返回错误。
-}
-_ = target.Instance.Endpoint
-
-roles, err := msgq.NewRoleRouter("msgq", directory, bindings.FindRole, 65536)
-if err != nil {
-    return err
-}
-role, err := roles.Resolve(ctx, 470001)
-if err != nil {
-    return err
-}
-_ = role.Binding.Generation
+if err != nil { return err }
+local, err := msgq.NewLocalSessionClient(mailbox)
+if err != nil { return err }
+// local 交给 Gate 接入；业务通过 Due Response/Push/频道发送。
+_ = local
 ```
 
-干净登录复用 RoleID 的 MsgQ 归属；首次归属在运行中的 MsgQ 间轮转提名并通过 Redis 原子确认，再以 `Create` 的 Redis `SET NX PX` 创建 SessionID binding；现存
-SessionID 会明确冲突，不能覆盖旧邮箱。恢复只按 SessionID 找回原来的 running owner，用完整旧 binding 条件执行
-`Rebind` 并换成新的 ConnectionID；owner 不可用或条件不匹配时直接失败，不会迁移到其他实例。同 SessionID 恢复保留
-Seq/Ack 和未确认队列，新 SessionID 的干净登录始终从空队列开始。
-
-`SessionRouter.ResolveSession` 和 `RoleRouter.Resolve` 都是只读解析，不刷新任何 TTL。只有经过当前 ConnectionID 校验的 owner 侧
-连接活动才会条件续期精确 binding。binding 比较完整
-`(roleID, sessionID, connectionID, instanceID)`，所以旧连接不能续期、解绑、确认或管理新连接的 Topic。实例已摘除时
-Router 不会删除 Redis binding，也不会随机退化到其他 MsgQ 副本。
+会话归属与 Actor 的 UID→Node 绑定相互独立。接入 Gate 用条件写建立/恢复 SID，换 CID 不替换未确认队列；旧 CID 不得续期、解绑或裁剪新接入。跨 Gate 顶号按旧角色/SID 撤销，不靠广播寻找连接。
 
 ### 进程内会话邮箱
 
-`Server` 是单个 msgq 实例的本地邮箱，并按 SessionID 隔离同一角色的多个逻辑会话。跨实例业务发送前先通过
-`SessionRouter.ResolveSession` 或 `RoleRouter.Resolve` 找到 owner，再调用其 `Instance.Endpoint` 上的独立
-`MailboxService`；不要把 `Server` 当作全局消息队列。
+`Server` 是 Gate 本地邮箱。Due 的单播/批量下行委托调用本地 PubSession、BroadcastRole 或 BroadcastTopic；客户端累计 Ack 驱动裁剪。不要从业务 Node 直接调用这些本地接口或自行创建第二条远端发布通道。
 
 ```go
 // MsgQ 只接收客户端确认的下行 Ack；上行序号不离开 Agent。
@@ -619,7 +537,7 @@ writeProtocolPacket(downMsg.Seq, downMsg.Payload)
 
 // 同一 SessionID 重连：重置发送游标并丢弃已经 Ack 的前缀，未确认消息会重发。
 nextHeader := msgq.SessionHeader{RoleID: 470001, SessionID: 99, ConnectionID: 8}
-_, err = mailbox.Init(ctx, msgq.InitRequest{Header: nextHeader, Restore: true, Ack: 41})
+err = mailbox.Init(ctx, msgq.InitRequest{Header: nextHeader, Restore: true, Ack: 41})
 if err != nil {
     return err
 }
@@ -651,13 +569,9 @@ gRPC 错误通过状态详情保留服务端投递统计；发送方不能因错
 角色索引只在 Session 初始化成功后加入；重连沿用邮箱，终止、溢出和失活清理移除订阅，最后一个邮箱移除后删除空索引。
 新 Session 不复制已有邮箱的历史消息，已有 Session 恢复只重放自己的未确认消息。
 
-`Server.PubRole(ctx, binding, payload)` 与 `Connection.PubRole` 提供带完整 `RoleBinding` 的定向角色投递。
-远程请求携带 RoleID、InstanceID 和 Generation；接收端在同一个本地读锁内核对有效租期、完整版本并取得邮箱快照，
-不访问 Redis。缺失或过期归属、错误实例、旧版本返回 `ErrSessionChanged`，不会投递到后续换代的新邮箱。
-两个远程分发入口共用 `BroadcastResponse`，返回各邮箱入队统计而不是共同 Seq；错误响应也保留可获得的部分统计。
+`Server.PubRole(ctx, binding, payload)` 是本地版本校验入口：在同一个本地读锁内核对有效租期、RoleID、InstanceID、Generation 并取得邮箱快照，不访问 Redis。缺失或过期归属、错误实例、旧版本返回 `ErrSessionChanged`，不会投递到后续换代的新邮箱。
 
-Agent 的集中选址、归属续期及 `Sender.PubRole` 已接入版本化角色投递。两套示例分别装配有界角色缓存，
-`System_PublishNotifyResp` 返回分发统计；普通请求响应经 MsgQ 下行邮箱发送。运行验证的范围与版本见当前实施计划链接的验收报告。
+正式业务通过 Due Response、Push、Multicast/Broadcast/Publish 发送，由 Gate 委托写入本地 SID 邮箱；不再有 `msgq.Sender` 或独立业务发布 RPC。`System_PublishNotifyResp` 仅返回 InstanceId 和 Delivered，Delivered 表示成功接纳，不表示客户端收到；完整统计留在 Gate 本地验收。
 
 `FetchSome` 与 `Fetch` 的确认语义完全相同：批量读取只前进发送游标，不会删除队列内容；客户端 Ack 后必须调用
 `Confirm`，消息才会从重连恢复队列释放。
@@ -683,10 +597,7 @@ if err := mailbox.Confirm(ctx, msgq.ConfirmRequest{Header: header, Ack: batch.Me
 Topic 是 **单个 msgq 实例的内存索引**，适合该实例已经承载的会话分组，例如同一个在线军团分片。它不是 Redis
 Pub/Sub，也不自动跨 msgq 实例传播；全服或跨实例广播必须先由业务分发到各实例，再在各实例调用本地广播。
 
-独立业务进程可使用 `Sender.JoinTopics(ctx, ownerSessionID, topics...)` 管理当前连接的本地订阅，并用
-`Sender.BroadcastTopic(ctx, ownerSessionID, request)` 选择该 Session 所在的单个 MsgQ 实例执行广播。
-`ownerSessionID` 只是实例路由锚点，不会把本地 Topic 提升为全局广播；需要覆盖多个 MsgQ 实例时，业务必须先枚举
-目标实例或分片，并为每个实例选择一个当前 SessionID 分别调用。
+跨进程订阅与频道分发使用 Due 原生 Subscribe/Unsubscribe/Publish；Gate 的订阅与批量下行委托映射到本地 SID/topic 索引。有效短断 SID 保留订阅，会话结束后清理，新 SID 不继承旧订阅。这里的本地 Topic API 不再提供单独的远端代理。
 
 ```go
 import "errors"
@@ -731,7 +642,7 @@ Redis I/O。
 
 标准项目通过 YAML 的 `services.msgq.offlineTimeout` 配置该时长。TCP 与 WebSocket 客户端必须主动发送心跳；建议
 相邻两次 `System_Ping` 不超过 `15s`，使默认 `180s` 清理窗口能够容忍电梯等短时弱网和少量心跳丢失。`System_Ping`
-仍是普通 UpMsg，携带的下行 Ack 会通过 `MailboxStream` 刷新会话活动时间；服务端不会在没有客户端消息时替客户端续期。
+仍是普通 UpMsg，携带的下行 Ack 由 Gate 本地会话句柄确认并刷新活动时间；服务端不会在没有客户端消息时替客户端续期。
 
 ```go
 mailbox, err := msgq.NewServer(msgq.ServerOptions{
@@ -755,527 +666,69 @@ if err := mailbox.Start(appContext); err != nil { // appContext 是 lifecycle.Wa
 binding、释放本地邮箱和 Topic 关系，最后一个邮箱退出后由维护循环协调释放角色归属。Redis 暂时不可用时该方法返回错误并记录日志，但仍
 删除本机失活会话；精确 binding 由 Redis TTL 兜底过期。
 
-### msgq gRPC 传输
+### 跨 Gate 会话控制
 
-标准 MsgQ 服务正常停止时调用 `Server.Stop(ctx)`：先阻止新建与恢复，经既有 MailboxStream 撤销有效接入并等待精确关闭确认，再使本地邮箱及未确认队列失效，
-按 `RoleID/InstanceID/Generation` 条件释放本地持有的角色归属。流断开不代表撤销完成；未确认时返回错误并保留必要状态，不提前释放 owner。只遍历本地记录，不扫描 Redis。
-因此新 Session 可以重新申请归属，旧 Session 不能在新实例恢复。进程强制终止或 Redis 释放失败时，
-归属仍由原 TTL 兜底；服务发现暂时缺失不会触发抢占。
-角色缓存命中已不可用实例时，`RoleRouter` 在发送前至多重新读取一次权威归属；若新归属已建立即可直接寻址。
-该操作不分配归属，也不重试已发送的业务消息；稳定热路径仍不访问 Redis。
-
-`modules/msgq` 提供独立的 protobuf/gRPC `MailboxService`，不复用通用的 `modules/rpc`。Agent 通过 `OpenMailboxStream(ctx, InitRequest, onRevoke)` 建立或恢复会话；它把 Init、可撤销端点和独立数据流绑定合为一次接入，等远端 OPENED 及 Downlink 绑定 Header 后才返回。每个 Agent 与每个 MsgQ 实例复用一条承载多 Session 控制消息的 `MailboxStream`；Ack、Renew 沿控制流单向发送。每个已接纳接入另建 `Downlink(SessionHeader)` 接收下行，共用同一 gRPC 连接。业务下行使用 `PublishStream`，Topic 和 `TerminateSession` 是独立控制操作；显式等待发布结果的 `PubSession`/`PubRole` 仍保留独立语义，不在高频业务链路使用。所有 `payload` 均为已编码 BON 字节。
+`SessionControlService` 仅开放 `InspectSession` 和 `TerminateLogicalSession`，没有流、发布、订阅或远端开邮箱接口。标准内嵌邮箱服务在进程共享的 gRPC Host 上登记该服务，不为业务下行另开 listener。
 
 ```go
-grpcServer := grpc.NewServer()
-if err := msgq.RegisterMailboxService(grpcServer, mailbox); err != nil {
+if err := msgq.RegisterSessionControlService(registrar, mailbox); err != nil {
     return err
 }
-go grpcServer.Serve(listener)
-
-conn, err := grpc.NewClient(target.Instance.Endpoint,
-    grpc.WithTransportCredentials(insecure.NewCredentials()), // 仅可信私网示例。
-)
-if err != nil {
-    return err
-}
-defer conn.Close()
-
-client := msgqpb.NewMailboxServiceClient(conn)
-_, err = client.PubSession(ctx, &msgqpb.PubSessionRequest{
-    SessionId: target.Binding.SessionID,
-    Payload:   bonBody,
-})
-if err != nil {
-    return err
-}
+dialer, err := msgq.NewGRPCSessionControlDialer(insecure.NewCredentials()) // 可信私网示例。
+if err != nil { return err }
+control, err := msgq.NewSessionControlRouter("gate", directory, bindings, dialer)
+if err != nil { return err }
+defer control.Close()
+err = control.TerminateLogicalSession(ctx, roleID, oldSID)
 ```
 
-上面的 `grpc.NewServer/Serve` 只展示独立嵌入的最小闭环。模块化项目应直接使用 `modules/rpc.Host` 复用
-进程级普通 gRPC endpoint，不再为 msgq 或其他服务分别创建 listener/server：
+路由器只定位已有 Gate 会话，不创建新邮箱。每个目标复用控制连接；目录替换身份时退役旧连接。控制成功表示旧 SID 接入已撤销；调用取消或错误不能被当作成功。业务下行、频道与组播通过 Due，接入与短断回放通过本地句柄，二者不共用旧 Sender 发布队列。
 
-```go
-rpcHost, err := rpc.NewHost("127.0.0.1:9000")
-if err != nil {
-    return err
-}
-if err := rpcHost.Register(func(registrar grpc.ServiceRegistrar) error {
-    return msgq.RegisterMailboxService(registrar, mailbox)
-}); err != nil {
-    return err
-}
-if err := rpcHost.Start(rootWaitGroupContext); err != nil {
-    return err
-}
-defer rpcHost.Stop(context.Background())
-```
+`Server.Stop` 阻止新建和恢复，撤销接入并等待实际解除，随后条件释放会话归属；失败保留未完成资源供有限重试。客户端 Ack 仍是裁剪依据，网络发送成功不等于客户端确认。
 
-MsgQ 的逻辑邮箱保留每个 Session 独立的下行确认、未确认下行和恢复状态。低层 `Init` 不返回上行序号；正式 Agent 接入必须使用 `OpenMailboxStream` 等待初始化、撤销端点及独立数据流绑定完成，不能把 OPEN 放入本地发送队列当成远端已接纳。数据流按完整 RoleID/SID/CID 单次绑定，旧连接或失效会话被拒绝。Agent 直接读取该流并写客户端，不另建 Session 接收队列或发送 CREDIT；传输流控不代替客户端 Ack。`SendRole/SendSession` 按目标 RoleID 选连接，共享每目标 256 项待发额度，各连接独立排队。遇满按 FIFO 等待本地腾位，等待到期返回可由 `errors.Is` 识别的 `msgq.ErrPublishQueueFull` 和 `context.DeadlineExceeded`，主动取消则返回取消错误。每条连接的写协程顺序发布；旧角色归属拒绝仅条件失效缓存，下一条新消息重新寻址。普通下行丢弃或结果未知均不补投。
-
-`rpc.Host` 直接接入全局 `lifecycle.WaitGroupContext`。应用服务关闭时由项目宿主统一调用 `Stop`，未确认下行仍遵循
-msgq 的内存语义。
-
-业务 Actor 或其他服务不应自行读取 `SessionBinding`、拼接 endpoint 或维护每个 msgq 实例的连接。`Sender.PubSession`
-按 SessionID 精确投递；`Sender.PubRole` 通过有界 RoleRouter 缓存定位归属 MsgQ，携带完整版本调用 `PubRole` RPC。
-两种投递都按 endpoint 复用 gRPC 连接，角色热寻址不查询 Redis，也不向其他 MsgQ 广播：
-
-```go
-router, err := msgq.NewSessionRouter("msgq", directory, sessionStore, 65536)
-if err != nil {
-    return err
-}
-dialer, err := msgq.NewGRPCDialer(insecure.NewCredentials()) // 仅可信私网示例。
-if err != nil {
-    return err
-}
-roles, err := msgq.NewRoleRouter("msgq", directory, sessionStore.FindRole, 65536)
-if err != nil {
-    return err
-}
-sender, err := msgq.NewSender(router, roles, dialer)
-if err != nil {
-    return err
-}
-defer sender.Close()
-
-// 当前请求的业务响应共享给目标角色的全部逻辑会话。
-if _, err := sender.PubRole(ctx, identity.RoleID, bonResponse); err != nil {
-    return err
-}
-
-// 跨角色通知投递给角色 470001 的全部邮箱。
-if _, err := sender.PubRole(ctx, 470001, bonNotify); err != nil {
-    // 离线、owner 改变、路由不可用、队列满或传输失败均明确返回错误。
-    return err
-}
-```
-
-`SendRole/SendSession` 用于普通业务下行，返回本地接纳结果；接纳后的断流、旧归属或远端拒绝不补投。上例的显式 `PubSession/PubRole` 等待邮箱操作结果：仅 `PubRole` 在明确收到旧归属且未入邮箱时重新寻址一次，超时、断连或部分溢出均不整组重发。关闭服务时调用 `Sender.Close()` 释放自己的发布队列与连接。
-
-本机或 CI 已启动 Redis 时可执行真实回归；未设置变量时该用例会跳过：
+真实 Redis 会话条件写回归：
 
 ```bash
-cd /Users/a47/workspace/tx
-TX_REDIS_ENDPOINT=127.0.0.1:6379 \
-env GOCACHE=/private/tmp/tx-go126-build GOTMPDIR=/private/tmp \
-GOMODCACHE=/private/tmp/tx-go-modcache GOTOOLCHAIN=local \
-/Users/a47/sdk/go1.26.5/bin/go test ./tests \
-  -run '^TestMsgQRedisSessionStoreIntegration$' -count=1
+TX_REDIS_ENDPOINT=127.0.0.1:6379 go test ./modules/msgq ./tests -count=1
 ```
 
-## Agent 玩家接入
+## Gate 玩家接入
 
-`modules/agent` 是可选的玩家连接运行时，提供两种默认传输：TCP 使用 4 字节 big-endian 长度前缀加二进制帧，
-WebSocket 只接受 binary message。两种传输共用同一套 `Frame`、身份解析、Seq/Ack 和独立 `Downlink` 下行接收；业务 body
-始终是 BON bytes，不转换为 protobuf 或 JSON。
-
-Agent 不实现账号、JWT、游客登录或角色选择。项目必须在启动组合根提供 `HandlerProvider`：它接收当前
-Bee 或 Ant Context，组合身份解析器和项目 Actor 路由策略。这样项目不需要全局注册表，也不会在多测试、多 Server
-进程组合时共享可变状态。握手中的不透明数据由项目解析为 `agent.AuthResult`，包含 `protocol.SessionPrincipal` 和可选的可信 `SessionAdmission`；Agent 校验主体后自行生成正
-`ConnectionID`，构造不可变的 `protocol.SessionIdentity`。Admission 不进入业务消息头：
-
-```go
-handlers := func(runtime bee.Context) (txagent.IdentityResolver, txagent.Dispatcher, error) {
-    identity := txagent.IdentityResolverFunc(func(ctx context.Context, req txagent.AuthRequest) (txagent.AuthResult, error) {
-        // 以下值均来自项目已验签的 ticket；不接受客户端自报的 force 或票据顺序。
-        return txagent.AuthResult{
-            SessionPrincipal: txprotocol.SessionPrincipal{
-                RoleID: 470001, SessionID: 99, Claims: trustedProjectClaims,
-            },
-            Admission: &msgq.SessionAdmission{
-                Policy: authorizedPolicy, TicketOrder: ticketOrder, ExpiresAt: ticketExpiresAt,
-            },
-        }, nil
-    })
-    teller := runtime.CModActorDirect()
-    dispatcher, err := txagent.NewActorDispatcher(txagent.ActorDispatcherOptions{
-        Teller: teller,
-        Resolver:  projectActorResolver,
-    })
-    return identity, dispatcher, err
-}
-```
-
-项目 `ActorDispatchResolver` 只根据生成命令元数据选择目标 Actor、消息类型、命令哈希、路由键和载荷；通用
-`NewActorDispatcher` 在投递前以 Agent 的可信 `SessionIdentity` 覆盖 Delivery 身份字段。项目
-resolver 和客户端载荷均不能指定 `ConnectionID`，也不能伪造投递给 Actor 的身份。Agent 只负责 Frame、
-身份和 Seq/Ack，不依赖任何项目生成包。低层多 Session 模式独立维护邮箱和恢复状态，共享 RoleID 时路由到同一 Actor，并接收角色下行；txgame/txgameslg 则明确选择独占准入，同角色只有当前许可可接入。
-
-内部 Actor 调用可携带可信 `Identity`，也可省略；身份本身不决定请求来源或响应路径。Delivery 和业务调用上下文 `actor.MessageContext` 均不暴露 UpSeq。
-
-`SessionClientRouter.Acquire` 返回借用的 `SessionClient`，只提供会话操作，不包含连接关闭权。拨号器返回的 `SessionConnection` 由路由器缓存并统一关闭；单个玩家连接结束只关闭自己的 `MailboxStreamSession`。同进程客户端借用本地邮箱，不负责关闭 MsgQ 服务。
-
-一条连接的处理顺序固定如下：
-
-1. 客户端先发送 `FrameHandshake`，其中 `Payload` 交给 `IdentityResolver`，`Restore/Ack` 交给会话恢复。
-2. 项目 `IdentityResolver` 验证凭据并返回 `AuthResult{SessionPrincipal, Admission}`；Agent 只检查通用编号、生成本次物理连接的正 `ConnectionID`，再构造 `SessionIdentity`。
-3. `Restore=false` 的新建连接查询并复用角色归属；无归属时由 running MsgQ 轮转提名并原子确认，竞争失败者使用已确认归属。`Restore=true` 的恢复连接必须按 SessionID 命中原来的 running owner。同进程 msgq 时直接复用本地 `SessionClient`，但仍由邮箱初始化校验角色归属；分进程时按 Redis binding 和服务目录复用 gRPC 连接。
-4. 验票结果带 `Admission` 时，MsgQ 按角色串行执行低频接入，校验签名策略、首次接入期限和 TicketOrder。签票本身不创建许可；替换旧会话必须经旧 MailboxStream 的 Revoke/Detached 确认，之后才能建立新邮箱。恢复仅验证现有 SID 并绑定新 CID，不重新执行替换。Init 保留新建 `Create NX` 与恢复完整 binding `Rebind` 的边界；原 owner、邮箱或绑定不可用时失败，不跨 MsgQ 补建空会话。
-5. `OpenMailboxStream` 确认远端初始化、撤销端点及独立数据流绑定完成后，Agent 才发送 `FrameReady`，其 `Ack` 固定为 `0`。客户端收到它之前只能处于连接中，不能发送业务帧；恢复失败时不会出现“先成功、再被关闭”的假状态。
-6. 客户端按 socket 写入顺序发送递增的 UpMsg 序号；允许跳号，不维护未确认上行重放队列。Agent 仅在当前物理连接中忽略小于等于已消耗最大值的序号；连接结束即释放该游标。
-7. Agent 校验捎带的下行 Ack 并登记当前邮箱接入，再按连接读取顺序调用 Actor Tell；本地队列接纳后立即读取下一帧。额度等待超时或已确认目标不可用时丢弃该条普通业务帧并消耗 Seq，健康 Session 继续读取。远端累计 Ack 由共享控制流发送，同进程接入直接裁剪。
-8. Agent 从本接入的独立 `Downlink` 接收下行，写出 `FrameDownMsg`，写入完成后才继续读取；客户端在上行或独立 `FrameAck` 携带 Ack，共享 `MailboxStream` 写协程上报当前接入的最新水位，MsgQ 收到后裁剪邮箱。
-9. Game/Actor 处理上行后，直接通过 MsgQ Sender 调用 `SendRole` 向当前角色会话发布普通业务响应，调用 `SendSession` 精确投递 `System_Error`。这些是独立下行消息，不作为上行 RPC 返回值；Actor 业务处理失败不会产生客户端上行 ACK。
-
-`FrameReady` 确认的是步骤 5 的会话接入，不承诺角色业务初始化已完成，也不是 Actor 生命周期状态。`connect` 返回后，应用仍需发送自己的建角/进入角色请求，并处理通过步骤 7～9 返回的业务响应；框架不内置这些命令。当前两组客户端的初始化顺序见[会话设计](design.md#客户端协议与-agent)。`reconnect` 只恢复原邮箱和未确认下行，不自动重发上述初始化请求；收到业务响应前，不能仅凭 Ready 或 `send` 成功判定业务登录完成。
-
-客户端只维护递增的 UpSeq 与已处理的 DownSeq。上行发送失败或连接中断时不自动重放，结果可能未知；恢复原 Session 只恢复 MsgQ 中未确认的下行，不恢复上行命令。客户端后续新命令继续使用更大的 UpSeq。Agent 不接收远端邮箱逐项接纳确认，也不向客户端发送上行确认帧。
-
-Actor 已经接纳的请求级失败不应等同于连接故障。标准 txgame/txgameslg Game/Actor 适配层会把 Handler 错误
-编码为生成的 `System_Error`，直接投递到发起 Session。其中 `Code` 是供客户端多语言表使用的 `int32` 稳定错误码；连接会继续处理后续请求。业务错误码 `0` 保留为“无错误”，未分类内部错误使用
-`actor.CallErrorCodeInternal`。Handler 未注册、命令解码失败等 Actor 分派拒绝使用
-`actor.CallErrorCodeDispatch`，也会作为 `System_Error` 返回，不会关闭已经建立的客户端连接。例如：
-
-```go
-const ErrorCodeNameExists int32 = 41001
-
-return nil, txactor.NewCallError(ErrorCodeNameExists, errors.New("name already exists"))
-```
-
-Agent 核心把握手失败、非法 Frame、Seq/Ack 违约，以及本地观察到的目标解析或写流错误视为会话失败并关闭连接。远端 Actor 邮箱拒收没有逐项回执，由接收端记录错误，Agent 不能据此立即关闭连接；邮箱接纳后的业务错误通过 MsgQ 下行。损坏的协议状态不会被继续使用。
-
-Game 关闭发布流时，开始关闭之前已结束的流只记录历史 error，不阻断服务停止；本次排水中新发生的断流或超时仍返回失败。清理历史故障流不表示故障期间消息已送达，也不触发补发。
-
-UpSeq 仅用于 Agent 当前物理连接的旧号过滤，不存入 MsgQ、不传给业务、不跨连接恢复。每次上行提交及独立客户端 Ack 都经 `MailboxStream` 同步下行确认并保持连接活动；这不是上行确认。MsgQ 的 Redis 会话 TTL 与角色归属租约保持独立，不存在 Agent Rec lease。业务需要响应关联或幂等时须定义独立标识，不能用 UpSeq 或 DownSeq 代替。
-
-重新 Login 只签发账号接入票据，接入时才决定是否替换旧会话；旧游标不用于新会话。同 Session Restore 使用新 ConnectionID，沿原 owner 完成接入替换和完整 binding 校验；旧连接不能更新、裁剪或终止新连接的邮箱。独占接入等待旧 Agent 关闭准入的精确确认，不等待已经投递给 Game 的业务执行结束。低层多 Session 能力仍可独立使用，两组示例通过可信 Admission 选择独占策略。
-普通游戏操作接受这个语义；不能重复执行的命令必须由项目定义独立的业务幂等键。Frame 的静态 `CommandHash`
-只标识生成的命令类型，不能用作一次业务操作的幂等令牌。
-
-同进程装配显式提供 `LocalMsgQ` 后，它就是唯一会话来源。若本地 msgq 尚未启动或不能创建
-`SessionClient`，Agent 启动会直接返回原始错误，不会偷偷改走远端 discovery：
-
-```go
-agentService, err := agent.New(agent.Options{
-	LocalMsgQ: localMailbox,
-	// 省略监听、身份和 Dispatcher 配置。
-})
-if err != nil {
-	return err
-}
-// localMailbox.SessionClient() 失败时，Start 明确失败；只有未配置 LocalMsgQ 才使用远端 msgq。
-```
-
-`txgame` 的最小配置如下。`agent` 被 `--services` 选中时至少配置一个监听地址，`maxFrameBytes` 和
-`msgq` 的 Redis 会话 binding 参数也必须完整。浏览器跨域连接必须把完整的
-`http/https` Origin 写入 `webSocketOrigins`，不允许通配符；空列表沿用 WebSocket 同源校验。服务选择只由
-`--services` 决定，YAML 不使用 `enabled` 作为第二个启动开关：
-
-Agent 与每个 MsgQ 实例复用一条 `MailboxStream` 双向控制流承载多个 Session，独立 `Downlink` 按各自 RoleID/SID/CID 推送下行。Agent 沿控制流单向上报下行 Ack；UpSeq 不进入 MsgQ。同进程部署走本地邮箱并保持相同控制完成语义。断线恢复沿用原 SessionID 和下行 Ack。
-
-```yaml
-services:
-  agent:
-    tcpListen: 0.0.0.0:9000
-    webSocketListen: 0.0.0.0:9001
-    webSocketOrigins:
-      - http://127.0.0.1:5173
-    maxFrameBytes: 1048576
-  msgq:
-    routeType: fusion
-    prefix: txgame:msgq
-    ttl: 48h
-    maxBacklogMessages: 1024
-    maxBacklogBytes: 8388608
-    offlineTimeout: 180s
-    terminateDeadSessionInterval: 2s
-```
-
-项目如果在 `agentservice.Options` 中提供 `HTTPHandler`，同一个 `http.Server` 会固定按路径分派：根路径 `/`
-继续保留给 WebSocket Upgrade，非根路径请求在通过 admission 后交给项目 Handler；未配置 `HTTPHandler` 时返回 `404`，
-排水或停止后返回 `503`。项目 Handler 自己负责 `/api/...` 路由、method、认证、CORS、JSON/BON 编解码和错误正文；
-tx 不提供通用 HTTP Router，也不会在未配置 `WebSocketListen` 时创建“纯 HTTP” Agent 服务。
-
-同一进程同时启动时，Agent 不建立额外的 gRPC 连接：
-
-```bash
-go run ./cmd/server --services=game,msgq,agent
-```
-
-接入层与会话邮箱分开部署时，只启动 Agent；它从 `ServiceDirectory` 选择 running msgq 实例，因此必须启用 discovery，
-并使 msgq 实例以自身 gRPC endpoint 注册到目录：
-
-```bash
-go run ./cmd/server --services=agent
-```
-
-Agent 停止时先关闭 TCP/WebSocket listener，停止接收新连接，再关闭本地上行准入和物理连接；每个接入沿 MailboxStream 解除绑定并确认。普通断线不终止逻辑 Session，邮箱继续受 `OfflineTimeout` 和 Restore 管理。借用的 SessionClient 不拥有共享连接关闭权，单会话关闭不能关闭其他玩家的流。
-
-### 独占准入与流内接管
-
-Login 只签票，不调用 MsgQ，不预留会话，也不执行 HTTP 退出或 Agent 控制广播。应用验票器返回 `SessionAdmission{Policy, TicketOrder, ExpiresAt}`；框架不解释 GM 权限。当前应用由 Login 独立取得 etcd 发号值作为 TicketOrder；Agent 选角成功后另行分配 SessionID，其通用契约仍只表示身份。非强制拒绝不改变已接纳水位；较新票据接纳后，较早票据不能首次接入或抢回。恢复不能借替换策略重新建立已失效的 SID。
-
-接入和替换的参与方、等待点及消息方向见[签票、接入与业务初始化时序](design.md#签票接入与业务初始化时序)与[顶号与独占借号时序](design.md#顶号与独占借号时序)。`OpenMailboxStream` 返回成功前必须收到 OPENED 及独立 Downlink 的绑定 Header；需要撤销旧接入时，owner MsgQ 必须先收到精确 DETACHED。控制流结束取消所属数据流，单条数据流异常经控制 ERROR 取消接入并关闭客户端 socket；流结束不能替代 CLOSED/DETACHED 确认。
-
-`onRevoke` 只关闭本地上行准入和 socket，不重新向 MsgQ 发起终止。MsgQ 等到匹配 SID/CID 的 Detached 才继续；撤销回执不能使用已取消的玩家 ctx。共享流接收循环负责分派控制响应，不在其中等待另一端回执，也不持有初始化分片锁等待网络。一个角色的接入控制等待不阻塞同控制流其他角色的 Ack，也不阻塞其他角色的独立下行流。
-
-Agent 本地 `DisconnectSession` 保留逻辑邮箱；本地 `TerminateSession` 终止当前持有的逻辑会话并关闭接入。它们仍是本地管理能力，不用于跨 Agent 顶号。跨 Agent 替换只由角色 owner MsgQ 通过既有流协调。
-
-`SessionControlClient` 仅暴露 `TerminateLogicalSession` 和只读 `InspectSession`，不授予共享连接关闭权。两个 Session Router 都提供这项能力；离线退出只查询既有角色归属，不为管理请求创建 owner 或邮箱：
-
-```go
-// RoleID/SID 来自已验签的票据，不能直接信任客户端上报的编号。
-err := mailboxRouter.TerminateLogicalSession(ctx, roleID, sessionID)
-record, err := mailboxRouter.InspectSession(ctx, roleID)
-// record 是许可元数据，不是玩家在线列表；SessionID 为零时仍可保留 TicketOrder。
-```
-
-在线主动退出发送空 `FrameLogout`，Agent 关闭上行准入后调用本会话的 `MailboxStreamSession.Terminate(ctx)`；确认精确 SID 终止后才发送 `FrameLoggedOut`。离线退出在新连接第一帧携票发送 `FrameLogout`，`AuthRequest.Logout` 告知项目只验票执行退出；它不发业务握手、不创建会话、不返回 Ready。普通物理断线使用 `MailboxStreamSession.Close()` 解除接入并等待完成，保留原邮箱；操作不成功或流断开都不能当作完成确认。
-
-准入记录使用 `{RoleID}` 单键 CAS，独立于 `{SessionID}` 邮箱键；不要求跨槽事务。旧退出与迟到清理按精确 SID/CID 匹配，不影响新会话；逻辑终止不能删除 TicketOrder 水位。结果未知不自动重新投递接入或业务。替换期间保留角色 owner，正常 MsgQ Stop 经撤销和关闭确认后才释放它，不因流中断直接改派。
-
-项目验票器可返回 `agent.ErrSessionEnded` 标记永久失效。Agent 对它及 MsgQ 明确的准入失效/邮箱不存在发送 `FrameSessionEnded`。有效握手因路由不可用、占用等原因未获接纳时，尽力发送 `FrameHandshakeRejected`，仅拒绝本次接入，不宣称票据永久失效；初始化取消或未收到结果帧的断线仍属结果未知。客户端收到终止后清票并停止自动恢复，重新 Login 必须显式发起。退出只以 `FrameLoggedOut` 为确认，未确认时客户端停止恢复并提示结果未知，不把本地写流成功当作服务端结束。
-
-MailboxStream 只承载接入、撤销、解除接入、退出及 Ack/Renew 控制，正文由每接入独立 Downlink 发送。Ack、Renew 和数据仍保持单向发送语义，不封装通用 Call/Tell/Future 四接口，不在逐消息链路增加成功回执。升级需统一 Login 签票字段、Agent/MsgQ 专用流与客户端控制帧；不承诺混合版本会话恢复。
-
-### TypeScript 客户端协议
-
-`tx` 不依赖 TypeScript 运行时。两个模板分别通过 `txgen` 从各自 data/cmd 输入生成服务端和客户端产物：
+`modules/agent` 仅保留 AccountAccess、AccountCommands、RoleSelection、IdentityResolver 与 WebSocketOptions。它不再定义 Frame/Transport/Dispatcher，也不执行 Serve 循环；正式连接和业务收发由 Due Gate 管理。
 
 ```text
-txgame/gen     -> txgame/server/gen     + txclient/src/gen
-txgameslg/gen  -> txgameslg/server/gen  + txclientslg/src/gen
+tx/modules/agent/
+├── types.go              # 已验签账号的选角入口、可信身份与恢复凭据
+└── websocket.go          # 同源/明确 Origin 白名单校验
+
+txgame/server/services/gate/
+├── network.go            # 原生 TCP/WS 接入及进程关闭
+├── control.go            # 账号、恢复、Ready、Ack 和退出控制 Route
+├── downlink.go           # Due 下行委托 → SID 邮箱 → 原生连接
+└── sessions.go           # 本地邮箱接纳与跨 Gate 撤销协调
 ```
 
-`txclient` 只消费 `txgame` 协议，`txclientslg` 只消费 `txgameslg` 协议；两个客户端独立维护，不能共享生成目录或手工复制生成文件。各客户端 codec 负责 BON 编解码。BON 在 Go 侧和客户端侧都使用 `msgpack` tag 名，例如 `HeadImg` 使用 `msgpack:"hi"` 时，客户端字段名
-和 Go 编解码字段名都是 `hi`，而不是 JSON 名 `headImg`。
+Login 返回账号票据与已确认角色列表。Gate 验票后建立连接私有 AccountCommands，客户端显式建角/选角；只有选角成功才分配 SID。Gate 完成本地邮箱接纳，向实际 Game 宿主调用内部 Role.Enter 并更新 Gate/CID 绑定，成功后发送 Ready。普通业务直接交给 Due 原生 Route；不重复执行旧 Agent 寻址或转发循环。
 
-```ts
-const session = new AgentSession({
-  schemas: Schemas,
-  resolveRoute: (command, body) => resolveCommandRoute(command as CommandName, body),
-});
-const client = new AgentClient(session, new WebSocketTransport({
-  url: "ws://127.0.0.1:9001",
-  maxFrameBytes: 1_048_576,
-}));
+短断向原 Gate 提交恢复凭据和最后 Ack。原 SID 仍有效时换绑新 CID、完成角色准备后回放；原 Gate 重启、会话结束或缓冲溢出则重新登录并恢复业务状态。旧 CID 的 Ack 不能裁剪新接入；跨 Gate 顶号仍通过显式会话控制确认旧 SID 撤销。
 
-client.onMessage(async (message) => {
-  await handleMessage(message);
-});
-await client.connect(loginTicket);
-await client.send("Role_RenameReq", { roleId: 470001, name: "new-name" });
+### 线上帧与累计 Ack
 
-await client.close();
-await client.reconnect(loginTicket); // 复用同一逻辑会话，继续使用递增的上行 Seq。
-```
+TCP 与 WebSocket 使用同一份 Due 帧：长度 4 字节、标志 1 字节、Route 4 字节、请求 Seq 4 字节。业务 Route 由 txgen 生成。账号/恢复/退出由控制 Route 处理；ReplayRoute 的正文先写 8 字节 SID 下行序号，再包含完整业务 Due 帧，原业务 Route/请求 Seq 不改写。
 
-`AgentClient` 与传输无关的 `AgentSession` 共同管理命令编码、路由、Seq/Ack 和下行串行消费；浏览器仅选择
-`WebSocketTransport`，Node.js CLI 选择 `TCPTransport`。普通 DownMsg 的确认优先由下一条 UpMsg 捎带；持续没有上行时，
-`AgentClient` 每 5 秒检查一次并发送尚未捎带的独立 Ack，也可以显式调用 `client.acknowledge()`。客户端不保存未确认
-UpMsg 队列；重连复用原 Session，但不自动重投结果未知的旧请求。`connect/reconnect` 只有在收到服务端
-`FrameReady` 后才返回并进入可发送状态。Go 整数在 TypeScript 侧使用
-`number`，因此业务协议值必须在 `-9,007,199,254,740,991` 到 `9,007,199,254,740,991` 之间；超界编码或解码
-会返回错误，避免悄悄丢失精度。整数还受具体 scalar 的位宽和符号约束；uint32 的上半区使用 BON 已有的
-64 位整数编码，保持 0..4294967295 的数值语义。客户端必须使用生成的 `resolveCommandRoute` 从请求对象取得 Frame 的命令哈希
-和可选路由键，不能手写这些传输字段：
+客户端处理完消息后发送 AckRoute 的累计 Ack；回放序号与业务请求 Seq 不混用。邮箱仅按当前 SID/CID 接受确认，不因传输接纳自动裁剪。TypeScript 的 FrameKind 只用于客户端状态表达，不是另一份线上帧头。具体编码见 txclient 的 `src/protocol/frame.ts`，原 SID 回放与旧 Ack 隔离由正式 Gate 回归验证。
 
-```ts
-import { resolveCommandRoute } from "../src/gen/cmd.js";
-import { encodeFrame, FrameKind } from "../src/protocol/frame.js";
+## 内部调用与 gRPC 控制端点
 
-const request = { roleId: 470001, name: "new-name" };
-const route = resolveCommandRoute("Role_RenameReq", request);
-socket.send(encodeFrame({
-  kind: FrameKind.UpMsg,
-  seq: nextUpSeq++,
-  ack: lastDownSeq,
-  restore: false,
-  commandHash: route.commandHash,
-  routeKey: route.routeKey,
-  payload: encodeCommand("Role_RenameReq", request, Schemas),
-}, maxFrameBytes));
-```
+业务 Tell/Call 使用 Due 与 txgen 生成 Client；不再提供 tx Delivery/Result、Sender、ServiceRoute 或 CModRPC.Client。普通业务取消/超时不意味着远端未执行，不自动重投。
 
-命令标识由 txgen 对命令类型名原样 UTF-8 字节计算 **FNV-1a 32 位哈希**，大小写敏感。请求和响应共用同一个哈希空间；生成前检查所有命令，发现碰撞或保留值 `0` 时失败并报告命令名，由开发者重命名新命令后重新生成。客户端和服务端使用生成常量，不在运行时计算哈希。
-
-开发者在 `gen/cmd` 维护 DTO 和 `@actor` 接口，通过 `@scope`、`@mode` 声明投递范围与调用语义，使用接口默认值或方法上的 `@route`、`@principal` 声明路由与身份要求；txgen 自动生成 Go `CmdDescriptors` / `CmdDescriptorsByHash` 与 TypeScript `CommandSchemas` / `CommandNamesByHash`。生成描述表随前后端代码发布，禁止手改。不再维护编号池、服务号段、退休清单或清池入口。多人分支合并后须重新生成整套协议，以检测合并后的碰撞；检查范围是本次项目输入，不提供跨版本历史碰撞保证。命令重命名会改变哈希，属于协议变更。
-
-`toService`、`actor`、`actorID` 是描述表内的路由元数据，不参与哈希。Agent 先按帧头哈希查描述表，再选择目标服务和 Actor，不按哈希数值区间路由，也不解析 BON。
-
-下行通过生成的 `EncodeDownMessage` 构造 `[4 字节大端命令哈希][BON 正文]`，MsgQ 只保存不透明字节。Agent 在发送时解开此头，填入 Frame.CommandHash，客户端按生成的 `CommandNamesByHash` 选择正文类型。Go 直接解码 MsgQ 包时使用 `DecodeDownMessage`，内部 RPC 已独立携带哈希时使用 `DecodeBONCommand(hash, body)`。
-
-BON 的字符串、二进制和容器数量使用无符号 7-bit 变长整数；例如长度 `128` 固定编码为 `0x80 0x01`，Go 与
-TypeScript 必须保持完全相同的 wire format。解码器会在创建数组或文档前检查声明数量是否可能由剩余载荷表达，
-并拒绝超过 64 层的容器嵌套。正常的 `GD*`/cmd 结构远低于这个上限；伪造的大数量或超深载荷会返回协议错误，
-不会先按声明数量申请内存或递归到业务 Dispatcher。TypeScript 解码临时文档不继承对象原型，schema
-字段只读取自有属性，因此不能通过 `__proto__` 等输入伪造业务字段。
-
-客户端实现还提供与 `modules/agent.Frame` 对应的 `protocol/frame.ts`：WebSocket 使用原始 Frame bytes，
-TCP 在其外层加 4 字节 big-endian 长度；`TCPFrameDecoder` 能处理半包与粘包。两端都校验 Frame 版本、类型、
-Seq/Ack、命令哈希、路由键、恢复标记和最大长度，不能将非法帧交给业务 Dispatcher。
-
-### Frame 与下行 Ack
-
-Agent Frame 当前版本是 `v4`，拒绝旧版帧；前后端须同步更新，旧 MsgQ 编码载荷不得跨此次升级续接；内部 Actor/RPC protobuf 同步变更，已有持久化任务应先由旧版消费完成。Frame 固定使用 32 字节头：第 0 字节是版本，第 1 字节是类型，第 2 字节是握手恢复标记，第 3 字节是路由键类型，
-`Seq` 位于第 4--11 字节，`Ack` 位于第 12--19 字节，命令哈希位于第 20--23 字节，路由键长度位于第 24--27
-字节，编码载荷长度位于第 28--31 字节，所有整数均为 big-endian。路由键紧随固定头，随后才是编码载荷。
-路由键只支持 `int64`、`uint64` 和 UTF-8 非空 `string`；它只出现在上行 `FrameUpMsg`。
-
-| 类型 | Seq | Ack | 命令哈希和路由键 | Payload | 用途 |
-| --- | --- | --- | --- | --- | --- |
-| `FrameHandshake` | `0` | 新连必须为 `0`；重连为已确认下行序号 | 必须为空 | 登录 ticket | 建立或恢复会话 |
-| `FrameReady` | `0` | 固定为 `0` | 必须为空 | 首次账号选角携恢复凭据；恢复时为空 | 确认 MsgQ 已接纳角色会话 |
-| `FrameAccountReady` | `0` | `0` | 必须为空 | 必须为空 | 账号票据通过，仅当前连接可提交账号操作 |
-| `FrameAccountRequest` | `0` | `0` | 必须为空 | 非空的项目请求 | 串行处理建角或选角等账号操作 |
-| `FrameAccountResult` | `0` | `0` | 必须为空 | 非空的项目结果 | 只回当前连接。成功选角则等待角色 Ready |
-| `FrameHandshakeRejected` | `0` | 固定为 `0` | 必须为空 | 必须为空 | 本次接入未被接受，不宣称票据永久失效 |
-| `FrameSessionEnded` | `0` | 固定为 `0` | 必须为空 | 必须为空 | 当前票据不能再接入；停止自动恢复 |
-| `FrameLogout` | `0` | 固定为 `0` | 必须为空 | 当前连接为空；独立未握手连接携 ticket | 精确终止原会话，不创建新会话 |
-| `FrameLoggedOut` | `0` | 固定为 `0` | 必须为空 | 必须为空 | 服务端确认退出完成 |
-| `FrameUpMsg` | 严格递增正数，可跳号 | 最近已处理的 `FrameDownMsg.Seq` | 生成的非零命令哈希；可选强类型路由键 | BON 业务体 | 上行业务，同时确认下行 |
-| `FrameDownMsg` | msgq 下行序号 | 固定为 `0` | 非零命令哈希；路由键为空 | BON 业务体 | 服务端下行 |
-| `FrameAck` | `0` | 客户端最近已处理的下行 `Seq` | 必须为空 | 必须为空 | 客户端独立确认下行；服务端不发送此帧 |
-
-客户端收到 `FrameDownMsg` 后应先完成编码载荷的处理，再更新本地 `lastDownSeq`。下一条业务帧直接携带该值，
-无需额外 ACK 帧：
-
-```ts
-socket.send(encodeFrame({
-  kind: FrameKind.UpMsg,
-  seq: nextUpSeq++,
-  ack: lastDownSeq,
-  restore: false,
-  commandHash: route.commandHash,
-  routeKey: route.routeKey,
-  payload: encodeCommand("Role_RenameReq", request, Schemas),
-}, maxFrameBytes));
-```
-
-客户端空闲但已经处理新的下行时，发送编码载荷为空的 `FrameAck`。服务端也可在后续 `FrameUpMsg.Ack` 中收到同一游标：
-
-```ts
-import { createAckFrame, encodeFrame } from "../src/protocol/frame.js";
-
-socket.send(encodeFrame(createAckFrame(lastDownSeq), maxFrameBytes));
-```
-
-服务端只接受不倒退且不超过当前连接**已成功写出**的下行序号；超出范围的 Ack 会断开本次连接并保留未确认队列，
-不会错误清理未来消息。重连握手使用同一个最后确认号恢复未确认下行。客户端不得把“收到网络字节”当作已确认，
-必须在业务编码载荷已被本地处理后才推进 Ack。
-
-客户端与服务端的 `Seq` 是两条彼此独立的递增序列。客户端 `UpMsg.Seq=8` 的业务响应可以是服务端
-`DownMsg.Seq=5`；下行 `Ack` 固定为 `0`，因为服务端不会回传客户端上行进度。
-需要业务级请求与响应关联时，应在业务协议中定义独立的请求标识，不能复用传输层 Seq。
-
-## 内部 gRPC 协议
-
-`modules/rpc` 是独立的进程间 gRPC 调用层，长期只负责 Service/Instance 两种目标的请求投递、同步结果返回、
-服务端 Receiver 桥接与连接复用。它不替换客户端上下行协议，也不要求把 `GD*` 映射为 protobuf 消息；
-`Delivery.Payload` 与 `Result.Payload` 始终是调用方已经编码完成的不透明字节。
-
-例如，向指定 battle 实例投递时，将原有协议体直接放入 `Payload`：
+`modules/rpc.Host` 只负责同进程共享 gRPC 控制端点。服务声明 CModRPC 后，通过 `CModRPC().Register` 登记已生成协议，关闭权归框架；目前跨 Gate SessionControlService 使用此入口。客户端采用该控制协议的专用客户端，由控制路由器管理连接，业务不借用共享 Host 的关闭权限。
 
 ```go
-delivery := &rpcpb.Delivery{
-    Route: &rpcpb.Route{
-        Kind:       rpcpb.RouteKind_ROUTE_KIND_INSTANCE,
-        InstanceId: "battle-2",
-    },
-    MessageType: "Role_UpdateNotify",
-    CommandHash:   72001,
-    Payload:     encodedBody,
-}
-```
-
-新增业务可以使用该包进行明确的服务/实例调用，但不应依赖生成的 `pb` 类型定义客户端 DTO。会话 owner 由
-`msgq.SessionRouter` 解析；Actor 使用 `actor.Identity{Type, ID}`，通过 `CModActor()` 或 `CModActorDirect()` 调用。
-
-服务进程的宿主统一创建 gRPC server 后，先用该服务的 `Ingress` 包装接收器，再注册得到已校验的业务 `Delivery`。
-`Deliver` 和 `Call` 是两个独立入口：前者只返回投递结果，后者返回一个 `MessageType` 非空且首尾无空白的 `Result`。
-两种 admission wrapper 都按请求粒度调用 `Admission.Enter()`；排水开始后新请求会被拒绝，已受理请求继续完成。
-任一入口未装配时，对应 RPC 方法返回 `Unimplemented`，不会用空实现掩盖装配错误。Receiver 返回错误时，调用方会收到
-gRPC 错误，框架不会把投递失败伪装为已接受：
-
-```go
-grpcServer := grpc.NewServer()
-businessReceiver := rpc.ReceiverFunc(
-    func(ctx context.Context, delivery rpc.Delivery) error {
-        return enqueueToMailbox(delivery)
-    },
-)
-businessCallReceiver := rpc.CallReceiverFunc(
-    func(ctx context.Context, delivery rpc.Delivery) (rpc.Result, error) {
-        return handleQuery(delivery)
-    },
-)
-receiver, err := rpc.NewAdmissionReceiver(businessReceiver, app.Ingress)
-if err != nil {
-    return err
-}
-callReceiver, err := rpc.NewAdmissionCallReceiver(businessCallReceiver, app.Ingress)
-if err != nil {
-    return err
-}
-err = rpc.RegisterDeliveryService(grpcServer, receiver, callReceiver)
-if err != nil {
-    return err
-}
-```
-
-推荐每个物理进程只监听一个普通业务 gRPC endpoint，所选服务在 Serve 前向该 server 注册协议。msgq 可以用独立的
-`MailboxService` 共享这个 endpoint；Actor Remote 与 control 仍使用专用入口。`DeliveryService` 在同一 server 中只能
-注册一次，聚合多个业务服务时应由项目的进程级 Receiver 再分发，不能重复注册同名 protobuf service。
-
-Bee/Ant 服务使用生成的普通 gRPC 客户端时，声明 `CModRPC` 与 `CModDiscovery`，通过共享入口取得连接视图：
-
-```go
-client := battlepb.NewBattleClient(runtime.CModRPC().Client(rpc.ServiceRoute("battle")))
-reply, err := client.Compute(ctx, request)
-```
-
-该入口与 Actor 直连复用实例连接缓存，由框架统一关闭，业务不再创建 resolver、连接池或调用 `Close`。
-它不经过 Actor 邮箱，也不要求启用 Actor。每次 Unary 调用或新建流时选址；已建立的流不会自动迁移或重放。
-底层独立使用 `Sender` 时，也可用 `sender.Client(route)` 接入生成客户端，此时 Sender 的创建方仍负责关闭。
-
-需要选择目标实例时，使用 `Resolve`。服务路由只返回 `running` 副本；已经知道实例 ID 的实例路由会精确
-解析 `running/draining/stopping` 实例：
-
-```go
-instance, err := rpc.Resolve(directory, rpc.ServiceRoute("battle"))
-if err != nil {
-    return err
-}
-```
-
-发送端由 `GRPCDialer` 与 `Sender` 组成。Dialer 必须显式传入 TLS 或 `insecure` 凭证；独立使用时不提供默认凭据；Bee/Ant 的共享内部客户端沿用现有私网明文配置。当前部署范围是本地调试或云私网组件服务，项目应显式使用 `insecure`，并通过 VPC、安全组、
-端口白名单和不暴露公网端口保护 RPC endpoint。`Sender.TellAccepted` 与 `Sender.Call` 都先校验 `Delivery`，只解析一次
-路由，然后按 endpoint 复用已建立连接；`ServiceRoute` 继续只从当前 `running` 副本里选择目标。服务进程关闭时必须
-调用 `Close`：
-
-```go
-dialer, err := rpc.NewGRPCDialer(insecure.NewCredentials()) // 仅本地可信网络示例
-if err != nil {
-    return err
-}
-sender, err := rpc.NewSender(directory, dialer)
-if err != nil {
-    return err
-}
-defer sender.Close()
-
-err = sender.TellAccepted(ctx, rpc.Delivery{
-    Route:       rpc.ServiceRoute("battle"),
-    MessageType: "Battle_Notify",
-    CommandHash:   8001,
-    Payload:     bonBody,
+err := runtime.CModRPC().Register(func(registrar grpc.ServiceRegistrar) error {
+    return msgq.RegisterSessionControlService(registrar, mailbox)
 })
-result, err := sender.Call(ctx, rpc.Delivery{
-    Route:       rpc.ServiceRoute("battle"),
-    MessageType: "Battle_Query",
-    CommandHash:   8002,
-    Payload:     bonBody,
-})
-_ = result
 ```
-
-TLS/mTLS 的 yml 装配、证书加载和轮换不属于当前范围；未来引入时不改变 `Sender`、`Delivery` 或 `Result` 的业务调用。
-`Sender.TellStream` 返回本地有界队列接纳结果，`Sender.TellAccepted` 等待远端 `Receiver.Deliver` 的接纳回执；两者均不保证持久化或业务执行完成。
-
-`Sender.TellAccepted` 会返回路由不可用、建连、传输或 Receiver 拒绝等错误，不会自动重试或静默丢弃消息；`Sender.Call`
-同样只发起一次远端调用，不设置隐藏默认 timeout，超时后是否已经产生业务副作用由上层按幂等语义自行判断。gRPC
-确认只有在 `Accepted=true` 且 `ErrorCode` 为空时才算成功；例如 `{Accepted: true, ErrorCode: "queue-full"}`
-属于矛盾响应，会返回 `rpc.ErrDeliveryRejected`，不能用成功位掩盖错误状态。本阶段只补齐通用同步 RPC 与 Agent 入口能力。
 
 ### 生成 proto
 
@@ -1296,16 +749,6 @@ PROTOC="$(command -v protoc)"
 PROTOC="$PROTOC" \
 GO_BIN=/Users/a47/sdk/go1.26.5/bin/go \
 ./cmd/protoc/run.sh msgq
-
-# 仅生成通用内部 RPC 契约。
-PROTOC="$PROTOC" \
-GO_BIN=/Users/a47/sdk/go1.26.5/bin/go \
-./cmd/protoc/run.sh rpc
-
-# 仅生成 Actor 内部消息信封。
-PROTOC="$PROTOC" \
-GO_BIN=/Users/a47/sdk/go1.26.5/bin/go \
-./cmd/protoc/run.sh actor
 
 # 仅生成运维控制面契约。
 PROTOC="$PROTOC" \
@@ -1331,7 +774,7 @@ GOBIN="$HOME/go/bin" /Users/a47/sdk/go1.26.5/bin/go install \
 ```
 
 将 `protoc`、`protoc-gen-go` 和 `protoc-gen-go-grpc` 放入 `PATH` 后，也可以不设置 `PROTOC` 与
-`GO_BIN`。生成的 `modules/actor/pb/*.pb.go`、`modules/control/pb/*.pb.go`、`modules/msgq/pb/*.pb.go` 与 `modules/rpc/pb/*.pb.go` 都属于版本化源文件，应与对应
+`GO_BIN`。生成的 `modules/control/pb/*.pb.go`、`modules/msgq/pb/*.pb.go` 都属于版本化源文件，应与对应
 `.proto` 一起提交。仅重生成协议源有变更的包，避免无关生成差异。
 
 ## Lifecycle 与运维排水
@@ -1365,17 +808,7 @@ root.WaitDoneAndWaitGroupWait()
 
 `Ingress` 只属于网络入口或 Actor/RPC 接收器，不能被 `Procedure`、`db.Save`、`db.SaveChange` 或 Store 读取。排水中已受理的业务必须继续完成；存储可用性仍只由 Redis/Mongo 的实际 I/O 错误和项目健康闸门决定。
 
-`lifecycle.Admission` 是服务入口的最小公共接口。`modules/agent.Server` 在向 Dispatcher 提交上行**之前**调用 `Admission.Enter()`；因此 Agent 排水后，后续业务帧会返回明确错误并结束本次连接，不会推进上行 `Seq` 或伪造“已受理”。通用 gRPC Receiver 使用同一个入口账本：
-
-```go
-receiver, err := rpc.NewAdmissionReceiver(businessReceiver, ingress)
-if err != nil {
-    return err
-}
-if err := rpc.RegisterDeliveryService(grpcServer, receiver, nil); err != nil {
-    return err
-}
-```
+`lifecycle.Admission` 是服务入口的最小公共接口。生成的 Due Actor 接线登记已接纳的工作；关闭后拒绝新工作，已开始的 Handler、Procedure 与待写数据保持排水边界。Gate 关闭由原生连接与 SID 接入收尾完成，不恢复旧 Agent 执行器或 RPC Receiver 包装。
 
 排水采用严格封口：`BeginDrain` 后所有新的 Agent/RPC 入站请求都被拒绝，不支持按命令名或 `CommandHash` 配置放行白名单。否则 `WaitDrained` 无法证明未来不会再增加请求计数。充值回调、发奖等必须完成的动作应先写入项目选择的可靠消息队列；目标服务排水时保留消息，恢复后重试消费。可靠队列负责 at-least-once 与业务幂等，`CommandHash` 只负责协议身份和路由。
 
@@ -1390,19 +823,9 @@ if err := control.RegisterLifecycleService(grpcServer, coordinator); err != nil 
 
 `Drain` 启动服务与 Actor 本地准入封口，再将目录标记为 `draining`；`WaitDrained` 等待服务入口与 Actor 邮箱已受理工作结束。目录尚未传播到其他节点时，旧实例仍会在本地拒绝新业务。最终资源关闭、根 context 取消、缓存管理器 Flush、Actor 与 discovery 注销仍由宿主负责。
 
-槽位晋升前应调用源宿主的 `PrepareHandoff(ctx, expectedInstanceID)`，Bee/Ant Server 均提供该入口。它验证本次启动身份，等待入口排水、业务后台任务退出及 CMod 最终写回；成功后继续保留共享 RPC、控制端口、存储与租约。它与 Stop 串行共享收尾进度，写回失败保留资源，显式重试不重复已成功的组件阶段；失败、取消或响应未知时不能执行下一次 CAS。
-
-框架控制端口同时提供 `HandoffService`，独立宿主可实现 `control.HandoffController` 并调用 `RegisterHandoffService`。例如在取得真实源实例 ID 后：
-
-```bash
-go run ./cmd/txctl --endpoint 127.0.0.1:19001 --timeout 30s prepare-handoff --instance txgame-1-12345
-```
-
-返回 `prepared=true runtimeInstance=txgame-1-12345` 只确认该源实例收尾；随后仍需用完整旧 assignment 调用 `promote-slot`，全部计划槽位处理完再停止源进程。旧启动身份或停止中的宿主返回 FailedPrecondition。Lifecycle 的 Status/WaitDrained 仍描述其 Drain 操作，`drained` 本身不等于持久化成功；交接以 PrepareHandoff 的成功响应为准。该操作不提供异常接管、自动晋升或业务重投。
-
 控制面 `failed` 后可以重新调用 `Drain` 并等待新一轮结果；重试不重新开放入口。每次等待绑定自己的排水结果，不会被后续重试覆盖。服务 Drain 回调失败时会在重试中重新执行，因此回调必须支持重复调用。
 
-进程排水的单阶段上限由 `server.RuntimeConfig.Lifecycle.DrainTimeout` 设置，零值默认 5 分钟。入口已受理工作等待和 Fusion 本地 pending 排空分别使用这项上限；它与 `txctl --timeout`
+进程 `Stop` / `Run` 的关闭总期限由 `server.RuntimeConfig.Lifecycle.DrainTimeout` 设置，零值默认 5 分钟；存在调用方期限时取较早者。进程关闭组、入口工作等待和 Fusion 本地 pending 排空继承同一个截止时间；它与 `txctl --timeout`
 不是同一个参数，后者只限制运维客户端等待 RPC 的时间。入口等待达到服务端上限时，控制状态转为 `failed` 并输出错误日志，
 错误会包含仍有未完成工作的服务名和 pending 数量，例如：
 
@@ -1416,363 +839,48 @@ server drain failed timeout=5m0s err="server: drain service \"game\" with pendin
 
 正常 `Stop` 在入口排水或组件最终持久化失败时立即返回错误，保持入口关闭并保留服务、Actor、存储和运行身份资源；再次调用可继续尝试。组件按逆依赖顺序排水，失败处暂停，重试不重复已成功的组件。项目 Drain 回调必须可重试，后台任务不能在最终 Flush 后继续写入。
 
-`Run` 在首次关闭失败后，每隔 1 秒自动重试，最多再试三次。每次失败记录 AppID、尝试次数和错误阶段；仍失败则记录未刷盘数据可能丢失的错误并返回。进程入口必须打印错误并非零退出（两个示例工程均如此），不继续无限等待，也不能视为正常交接成功。直接调用 `Stop` 只执行一轮，不隐式退出进程。运行身份租约丢失仍走异常终止路径，不适用保留旧身份等待恢复的规则。
+`Run` 在退出触发后将进程有序资源组交给 due Container 关闭；服务工作和共享事务排空后进行各服务 Flush、最终写回及依赖释放。入口不重复整轮 `Stop`。各阶段共享 `runtime.lifecycle.drainTimeout` 与调用方期限中较早的截止时间，数据所有者有限重试未确认记录。Container 先到期也不能提前销毁依赖或另开排水。Run 加入已有 Stop 时同样等其实际完成，不能因等待到期先于原 Hook 返回。最终具体错误返回入口并记录，入口必须非零退出。显式 `Stop` 仍保留失败阶段供调用方处置；运行身份失效沿用独立故障路径。
 
-启用 discovery 的进程还可以注册独立的 `SlotService`。它接收完整旧 assignment 和下一运行实例 ID；下一
-generation 由框架按 `current.Generation + 1` 推导。项目侧 `SlotController` 必须确认目标实例为 `running`，再以
-完整旧值执行 CAS：
+关闭以进程为单位，不提供 `StopService`；需要分别启停时部署为单进程单服务。服务级 Node 保留各自身份和跨 Node 通信，收尾仍由各服务的 Drain、Flush、Stop 负责。服务的 `CModProcedure()` / `txruntime.Procedure(ctx)` 直接借用进程共享 Runtime 的受限 Executor，不增加服务级 Scope 或工作计数。所有已接纳事务完成后才允许任一服务最终 Flush，共享 WriteBack 最后排空。
 
-```go
-// slotController 是项目对 discovery.SlotRouter 的薄适配；txgame 模板提供了
-// SlotPromoter 示例，项目也可以按同一接口组织自己的运维宿主。
-if err := control.RegisterSlotService(grpcServer, slotController); err != nil {
-    return err
-}
-```
+自定义 CMod 对接无错误返回的第三方关闭方法时，可实现 `server.CModShutdownReporter` 的 `ShutdownError() error`：保存已发生的具体错误，在宿主关闭或启动回滚返回前与主流程错误合并。该方法只读结果，不做 I/O、等待或重试，不能把它当成另一个 Stop。两组应用的 CModCluster 用它返回 due Node/Gate 的注销失败；普通有返回值的 Stop/Drain 仍直接返回错误，不需要重复登记。
 
-`PromoteSlot` 不创建首个槽位、不修改实例 lease，也不迁移 Actor 内存；首个 assignment 仍由业务部署流程显式创建。
+## Actor 实体与 Gate 邮箱
 
-晋升成功只确认持久归属已更新，不表示所有进程的 Watch 目录同步完成或业务恢复已经结束。
-切换窗口内请求可以明确失败或超时；不得把超时当作未执行而自动重投。直读 etcd 的归属检查不能替代端到端业务验收。
-目标未进入 `running` 返回 unavailable，旧 assignment 已变化返回 CAS conflict，所有不确定结果都按失败处理。
+### 服务级 Node 装配
 
-## Actor 实体与 msgq
+`ServiceRegistration.Node` 配置服务专属的 `NodeSpec`，并通过 `ServiceSpec.Requires` 显式声明 `CModNode`。工厂签名为 `NodeFactory(Context, NodeIdentity)`；将 `NodeIdentity.ID/Name` 原样传给 due，初始化、开放与关闭由 tx 管理。`Context.CModNode()` 返回当前服务的 Proxy。Login/Gate 不声明 Node，不执行其工厂。`AssemblySelection.CModIDs()` 包含 `due-node:<服务名>`，`HasCMod(CModNode)` 判断是否有任一 Node 被选中。
 
-`modules/actor` 提供 BehaviorFactory、Type、Identity 和四种调用契约。框架统一装配本地实体宿主、Discovery 归属、共享 gRPC 接收入口及 Core NATS；业务只声明类型与路由键，不处理 PID、连接或底层订阅。
+`NodeSpec.ConfirmExit(context.Context, nid string) error` 可登记正常退出确认。tx 先等待完整 Node.Close、最终写回与服务收尾，全部成功后才调用；失败返回 Stop 调用方且保留依赖，不执行 Destroy。未声明该回调的服务不登记退出记录。绑定计数释放统一由 CModNode 完成，不删除远端 Locator 条目，也不依赖旧 CModActor。
 
-### Type 与宿主装配
+Game node 与 Pvp node 合启仍使用两个 Node、两个端点，跨 Node 经过 Due。Gate node 上行使用原生收发与 Route，Node Tell 借 Proxy.Deliver；Call-only 调用方只借 Transporter，不创建隐藏发送源。旧 Gate.Deliver、DirectedSender 与 Builder.CModNode 均已删除；当前证据见[N2 收口](due-native-routing-plan.md)。
 
-```go
-kind := txactor.MustType("role", func(c txactor.Context) (*txactor.Behavior, error) {
-    role, err := loadRole(c.Context, c.Identity.ID)
-    if err != nil { return nil, err }
-    return &txactor.Behavior{
-        Receive: func(c txactor.Context, message any) (any, error) {
-            return role.Handle(c.Context, message.(txactor.Delivery))
-        },
-    }, nil
-}, txactor.WithIdlePassivation(5*time.Minute))
+原生 Node 由 `NodeSpec.Factory` 借用共享 CMod 持有的 Registry、Locator 和 Transporter。
+生成代码显式登记服务方法和 Route，不经过 `CModActor`；`CModActorRPC`、`CModActorLocation`、`CModActorNodeRouting` 已删除，不保留兼容别名。
+`NodeSpec.ConfirmExit` 是唯一的服务 Node 正常退出登记入口；不能再依赖旧宿主完成确认。
 
-registration := bee.ServiceRegistration{
-    Spec: bee.ServiceSpec{Name: "game", ActorTypes: []txactor.Type{kind}},
-    Factory: newGameService,
-}
-```
+### 原生分派、调用与生命周期
 
-`NewType` 返回声明错误，`MustType` 对同一声明错误 panic；二者都不会执行工厂。工厂仅在实体懒加载时运行，业务加载失败通过运行时返回。`NewFixedKind`、`MustFixedKind`、`IsFixed` 和原生 `AdaptKind` 已移除，稳定业务归属使用 `WithSlotMapping`。
+`modules/actor/lifecycle.New(proxy, kind, authorize, bind)` 管理原生 Actor 的按需创建与显式销毁。客户端经 BindActor/Context.Next 分派；内部 Tell 通过 Dispatch 准备实体并投递原生邮箱，Call 通过 Prepare。Role actor 驻留至 Node 关闭，Room actor 由业务结束时显式销毁；不保留通用空闲计时器或逐消息生命周期计数，旧激活句柄不可投递到下一代。
 
-普通 Type 默认使用 1024 个稳定分区；独立世界的纯计算规则使用 `actor.WithSlotMapping(mapping)`。需要读取业务数据来共同放置多个 Actor 类型时，在目标服务的 `ServiceSpec.Placements` 声明策略工厂，各 Type 通过 `actor.WithPlacement("server")` 引用。工厂返回 `actor.GroupResolver`，只解释稳定业务分组 ID；tx 负责缓存、进程级查询、本地/远程选择及槽位编码。Agent 或其他调用方无需手动绑定，不获得目标服务的存储依赖。三种规则互斥，错误或空结果不能回退默认分区。
+`modules/actor/call.Calls` 关联内部 Call 的完成结果；普通 Tell 借 Due Proxy.Deliver，Gate 借原生 Gate 收发，Call-only 调用方仅借 Transporter。取消不证明远端没有执行，普通请求不重投。
 
-```go
-// Ant/Bee 均支持相同声明；提供方的 CMod 必须在 Requires 中声明。
-Spec: ant.ServiceSpec{
-    Name: "game",
-    Requires: []ant.CModID{ant.CModActor, ant.CModMongoStorage},
-    ActorTypes: []actor.Type{roleType, legionType}, // 均声明 WithPlacement("server")
-    Placements: []ant.Placement{{
-        Name: "server",
-        Factory: func(runtime ant.Context) (actor.GroupResolver, error) {
-            return newBusinessGroups(runtime.CModMongoStorage()).Resolve, nil,
-        },
-    }},
-}
-```
+### 角色归属基础 API
 
-策略工厂仅在本地选中目标服务且 CMod 就绪后执行，先于业务服务启动；只组合读取依赖，不创建独立后台资源。tx 的通用查询接口直接调用解析器，不经过待寻址 Actor 邮箱。Identity→SlotID 缓存上限为 65,536，冷查询合并并限时 3 秒；只缓存成功结果，实际工作纳入进程生命周期。SlotID→实例继续使用现有 Discovery 权威分配与交接。分组槽位包含服务池、策略名和分组 ID，不包含 Actor Type；同服务池的多种 Type 可同槽位，邮箱和状态仍按完整 Identity 隔离。运维工具使用 `actor.PlacementSlot(service, policy, group)`，业务使用生成的 Ref。分组运行期间必须稳定，改变布局要求停服迁移，不自动改派或重投。未声明分组策略的进程不会创建这套缓存或查询服务。
+`location.Resources.Resolve(ctx, uid, service, create)` 借 Due 位置视图，首次缺失时原子绑定；旧 NID 已摘除且正常退出确认存在时才条件清理。Gate 准备在发起方完成，不先发往任意中转 Node。完整职责见 [Actor 归属](actor-placement.md)。
 
-`CModActor` 自动依赖共享 RPC 和 Discovery。启动顺序为 RPC、Discovery、Actor 入口、业务服务、running；没有独立 Actor 监听端口或第二套成员租约。`actor.Config` 使用 `NATSURL`、`Namespace`（空时用 AppID）、`MailboxCapacity`（默认 1024）、`MaxPendingCalls`（默认 4096）、`CallbackTimeout`（默认 30 秒）和 `IdlePassivation`。
-
-工厂、`OnInitAfter`、`OnActivateBefore`、`OnActivateAfter` 不附加统一执行 deadline；加载 I/O 自行设置期限。`CallbackTimeout` 限制 Receive、卸载回调及权威查询的 Context，不会强制中断忽略 Context 的业务。调用方等待超时不取消已开始的加载，排水超时不提前释放容量或允许交接。回调完成后取消其 Context。
-
-卸载可使用空闲策略，或在生命周期中使用 `Context.After/Post/Deactivate`。本地工作仍进入同一邮箱；不能在实体回调内同步等待自己 Post 的 Future。Type 显式空闲选项优先于运行时配置，无配置时保持常驻。Actor 卸载不等于 GD 淘汰或已刷盘，仍须遵守 `writeback.Manager.TryRelease` 的检查。
-
-Actor Ready 在工厂及上述初始化/激活回调全部成功后才成立，只表示通信入口初始化完成；应用放入这些入口的加载必须完成，Handler 随后才开始消费邮箱。World、Room 业务对象可由应用模块独立管理，不强制随 Actor 创建或销毁；业务可用性由应用判断。不新增业务手动置 Ready 或第二套 feature-ready。进程 Running、Actor Ready 与活动开放是不同事实。完整边界见 [Actor 初始化与就绪](design.md#actor-激活邮箱与控制)。
-
-`WithIdlePassivation(0)` 显式禁用类型的空闲卸载，覆盖运行时及 Behavior 配置；正值不得小于 1ms，负值无效。未指定选项时，运行时正值配置优先，否则保留工厂返回的 Behavior 策略。显式卸载和服务排水仍然有效。
-
-空闲卸载进入 Closing 后，同一身份的业务投递仍可被原有有界邮箱接纳；首次接纳先预留下一代初始化额度，邮箱满或容量不足时返回对应错误。旧代清理完成后才执行新工厂和初始化回调，再处理消息。旧 Context 的 Post、After、Deactivate 始终绑定旧代，不能影响下一代。显式 Deactivate、宿主排水、初始化失败及 panic 不开放该接续窗口；排水前已接纳的下一代工作仍须处理并纳入排水。此行为不改变 Tell、TellAccepted、CallFuture、Call 的确认语义，也不增加网络重投。
-
-### 数量配额与状态控制
-
-`CModActor()` 返回 `actor.Runtime`，由业务调用 `Messenger` 与低频控制 `Controller` 组合。Controller 保留 `Probe`、`EnsureActivation`、`RetryActivation`；只管理启动加载时不必依赖业务发送接口。只发送消息的业务仍依赖 Messenger / Caller。容量不再按 GD 字节估算，也不绑定 worldId 或要求 Kubernetes。
-
-```go
-// 独立大世界实例：全部本地 Type 共用一个稳定归属名额。
-config.Actor.Runtime.Capacity = txactor.Capacity{
-    Maximum: 1, Scope: txactor.CapacityAssignments, Initializations: 1,
-}
-worldKind := txactor.MustType("world", newWorldBehavior,
-    txactor.WithSlotMapping(worldSlots), // 业务保证一实体一槽位。
-    txactor.WithExplicitAssignment(),   // 宿主由部署指定，消息不自动选址。
-    txactor.WithIdlePassivation(0),
-)
-
-// 小房间实例可改为：Maximum: 1000, Scope: txactor.CapacityActivations。
-// World 启动由应用认领槽位后加载业务对象，不依赖 EnsureActivation。
-```
-
-| Capacity 配置 | 含义 |
-| --- | --- |
-| Maximum | 实例内共用的数量上限；0 不限制 |
-| Scope = activation（默认） | 初始化、运行及清理中的 Actor 都占名额；空闲接续连续持有一个名额，没有接续工作且清理结束后释放 |
-| Scope = assignment | 以现有稳定槽位归属占位；卸载、加载失败、懒重载及 GD 淘汰均不释放；正常 Stop 成功收尾后释放 |
-| Initializations | 限制初始化预留数，包含空闲接续中已接纳消息、等待旧代清理的下一代；0 不限制，不附加初始化执行 deadline |
-
-assignment 配额只能用于显式的一实体一槽位映射，不能把默认 1024 分区当作 1024 个实体。启动前检查本地 Type 都有显式映射，映射的一对一性质仍由业务保证。world 和 seasonWorld 同实例共用上限，槽位命名必须互不冲突。普通角色和房间使用 activation 配额；已有分区 owner 满载时不自动迁移其中的单个实体。
-
-允许自动分配的类型先找候选、预检、原子写归属，再由本地宿主原子准入初始化。多个候选请求同时争抢最后一个名额时，默认 etcd Store 在同一事务内复核 assignment 数量与写入；明确名额不足可以继续候选选择，写入结果未知不能改派。显式指定宿主的 World 则通过本实例 Claim 认领，不走候选选择。没有第二张归属或名额表，已有 assignment 直接纳入统计，Actor 卸载不会改变占位。
-
-未配置 assignment 上限时，冷分配只读取目标成员，确认其处于 Starting/Running，再用单次事务比较成员和目标槽位的 ModRevision；不读取全目录，也不因无关槽位写入而重试。成员版本变化、删除或同槽竞争会拒绝本次写入；网络结果未知直接返回错误，不重投。
-
-有限 assignment 的冷分配仍扫描当前发现命名空间快照，并比较快照后的新增/修改；删除只会减少占用，不会引起超额。明确比较失败才重新核验容量，查询或写入错误不回退无限额路径。此成本不进入普通消息热路由。正常交接在源排水前预检目标归属容量，最终 Promote 再原子复核；只有成功迁出才归还源名额。世界注销的控制流程、自动扩 Pod、CPU/内存采集阈值和故障自动接管不在本接口内。低级自定义 SlotStore 实现必须自行满足同样的原子容量约束，不能把默认 etcd 实现的保证套用到任意存储插件。
-
-数量不是内存/CPU 保证。GD 缓存与 Actor 生命周期独立：Cache Manager 选择淘汰，WriteBack Manager 确认持久化安全，世界 GD 直接写 Mongo；不将 Actor 卸载当成 GD 清空，也不经过 Fusion 存入 Redis。
-
-| 控制 API | 行为 |
-| --- | --- |
-| Probe | 只读权威归属与运行时元数据，缺失或正常释放返回 Unloaded；不可用仍返回错误，不创建 assignment、不触发加载、不进入业务邮箱 |
-| EnsureActivation | 首次分配或复用归属，发起/共享加载并返回状态；Closing 时不主动创建下一代，不等待初始化完成、不自动重试已缓存失败 |
-| RetryActivation | 清除已结束的失败再确保激活；无失败时等同 EnsureActivation，不替换正在加载或关闭的激活、不重投业务 |
-| actor.WaitReady(ctx, controller, id) | 只读等待 Ready；仅 Initializing 继续轮询，其余非 Ready 状态或查询错误立即结束，不自动激活或重试 |
-| ctx.Deactivate() | 请求关闭当前激活准入；不等待排空或清理，旧句柄不影响新激活，不删除 GD 或稳定归属 |
-
-状态有 Unloaded、Initializing、Ready、Closing、Failed。Unloaded 不证明业务实体不存在；Failed 的 Failure 保留错误码，可用 `errors.Is(..., txactor.ErrActivationDenied)` 分类。失败诊断最多缓存 1024 条、可被淘汰，不是持久存在性登记。控制调用非 nil error 时不得解释状态：容量不足、owner 离线或超时都不是“世界不存在”。控制查询由调用 Context 和 CallbackTimeout 限时，异步初始化仍无统一 deadline。状态快照不保证下一次业务调用一定成功。
-
-空闲接续期间，旧代清理结束前 Probe 仍显示 Closing，PendingMessages 反映原有邮箱内等待下一代处理的消息；下一代占用 Initializations 额度，不额外占用 Maximum 名额。Probe、EnsureActivation 和 RetryActivation 不会因查询 Closing 而创建下一代，WaitReady 也不会继续等待 Closing。
-
-仅在需要提前建立通信入口时组合控制请求和等待；这不加载业务 World，指定 World 启动使用下文的本实例 Claim。普通消息路径无需增加 Probe：
-
-```go
-actors := runtime.CModActor()
-id := cmd.RoleIdentity(roleID) // 示例工程生成的类型化身份。
-if _, err := actors.EnsureActivation(ctx, id); err != nil { return err }
-if err := txactor.WaitReady(ctx, actors, id); err != nil { return err }
-```
-
-`WaitReady` 每次探测间隔 20ms，调用方设置总期限；单次查询仍遵循原控制请求期限。取消或超时仅结束等待，不撤销已开始的初始化或清理；新上下文可以重新观察。Ready 是身份当前状态的快照，不是锁定某次激活的句柄，也不保证后续投递成功。不能在目标自身的初始化回调内等待自身 Ready，或在 Handler 内等待自身卸载完成。外部定向卸载及清理完成等待尚未提供；不通过轮询 Unloaded 声称某次激活已经安全清理。
-
-### 两种调用路径
-
-Actor 间使用 `CModActor()`，上下行使用直连 gRPC；两条入口进入同一实体邮箱。
-
-```go
-id := txactor.Identity{Type: "role", ID: "i:470001"}
-result, err := runtime.CModActor().Call(ctx, id, txactor.Delivery{
-    MessageType: "role.rename", CommandHash: 470001, Payload: bonBody,
-})
-```
-
-ID 的编码由项目统一约定，tx 不推断整数或业务分组。两个示例使用 `i:`、`u:`、`s:` 等明确类型前缀。
-
-| API | 返回条件 |
-| --- | --- |
-| Tell | 同实例进入本地邮箱；跨实例提交 NATS 客户端，不等待执行 |
-| TellAccepted | 同实例确认邮箱接纳；跨实例确认 NATS 到达，不确认业务执行或持久化 |
-| CallFuture | 完成寻址后返回 Future，异步等待执行结果 |
-| Call | 同步等待同一 Future 的执行结果 |
-
-同实例以目标 Runtime InstanceID 判断，不以 IP 或 OS 进程判断。Call/CallFuture/Tell/TellAccepted 共用既有邮箱准入、容量与排水；本地 Tell 不等待初始化或 Handler，已知准入失败立即返回，后续执行失败记录日志。消息保留独立副本。同一调用方顺序提交到同一实例的 Actor 邮箱保持入队顺序，不承诺多发送方、本地与远程混合或交接前后的全局顺序。可靠任务始终先经 JetStream 持久发布，不因目标本地而省略。
-
-`Tell` 冷寻址由 tx 提供有限查询期限。`TellAccepted`、`CallFuture`、`Call` 使用带 deadline 的 Context；取消等待不撤销业务。失败不自动改派或重投。Core NATS 不保证异常后的必达；需要持久投递的业务使用已实现的 `CModTaskQueue`，生产故障域与容量仍须独立验收。
-
-上行序号与下行确认的完整边界见 [会话序号与确认契约](design.md#客户端协议与-agent)，当前实现和验收进度见 [实施计划](IMPLEMENTATION_PLAN.md)。
-
-业务 Receive 接收公开 `actor.Delivery`，Call 返回 `actor.Result` 或 error，不需要手动解码内部 protobuf 或调用 Respond。普通成功结果需有非空 `MessageType`；Agent 普通上行提交成功仅表示本地发送队列已接纳，不向客户端确认上行，也不等待远端邮箱接纳或 Actor 业务结果。业务错误可返回 `actor.NewCallError(code, err)`。远程结果等待表有界，超时、响应和连接关闭都会清理等待项；本地调用受实体邮箱容量限制。
-
-```go
-dispatcher, err := txagent.NewActorDispatcher(txagent.ActorDispatcherOptions{
-    Teller: runtime.CModActorDirect(),
-    Resolver: txagent.ActorDispatchResolverFunc(func(ctx context.Context, request txagent.DispatchRequest) (txagent.ActorDispatch, error) {
-        id, err := resolveProjectActor(ctx, request)
-        return txagent.ActorDispatch{Target: id, Delivery: buildDelivery(request)}, err
-    }),
-})
-```
-
-Agent 校验可信会话和 Seq/Ack，Resolver 只解析业务身份；tx 统一查找归属并通过共享 gRPC 直达目标，不经 NATS 或 Game 中转。Game、SLGWorld、FightRoom 等业务下行均直接发布到 owner MsgQ，再由 Agent 拉取发送客户端。`msgq` 是会话邮箱，不是 Actor RPC 中继。
-
-`CModActorDirect()` 返回 `actor.Teller`，Agent 分发直接依赖该单向投递能力，不要求实现同步 Call，也不通过类型断言补齐接口。`ActorDispatcherOptions.DispatchTimeout` 控制目标解析后的 Tell 投递期限，零值使用默认 5 秒；目标解析沿用调用方 ctx。正常 Actor Call 及底层同步直连协议保持独立。
-
-`CModActorDirect().Tell` 在调用传输前复用 Discovery 的同服务池/槽位共享刷新，等待者可以独立取消，不为每条消息创建轮询任务。正常缓存命中不回源；无 deadline 且归属宿主不可用的调用仍立即失败。共享查询的独立期限、权威回源间隔及目录通知规则见[放置缓存与生命周期](actor-placement.md#缓存失败与生命周期)。同一连接按帧处理至本地接纳或明确拒绝，再读取后续消息。容量拒绝不失效目标路由；明确的目标不可用可触发后续寻址，不重投本帧。这不是滚动发布期间所有请求必达的承诺。
-
-gRPC 直连普通 Tell 按 OrderKey 固定选连接，每条连接的写协程即时合并已排队项。返回 nil 表示本地接纳，接纳后写协程拥有载荷。单条超过本连接字节额度时直接返回 `rpc.ErrTellQueueFull`。可容纳的消息遇满按 FIFO 等待，调用方期限或 5 秒上限先到时同时返回容量与期限错误。发送端只在本节点关闭时有期限地处理已接纳 Tell。同步 Call 保留额度等待、传输取消和远端结果语义。
-
-关闸后不再接受新业务；已接受的加载、排队、执行和卸载工作继续完成，随后完成后台任务与最终持久化，成功后才释放运行时资源。成员离线不自动删除稳定 assignment；正常滚动发布使用 PrepareHandoff 确认收尾后逐槽 CAS，再停止旧实例。槽位与容量高级 SPI 保留在相应模块，业务不持有宿主关闭权。
-
-#### 角色归属基础 API
-
-`msgq.SessionStore` 包含 `RoleStore`，提供 `ClaimRole / FindRole / RefreshRole / ReleaseRole / RoleLeaseTTL`。`RedisSessionStore` 实现此接口，
-以带 TTL 的 `<prefix>:role:{RoleID}` 保存 `RoleBinding{RoleID, InstanceID, Generation}`。首次申请原子返回唯一赢家，
-续期与释放要求完整归属匹配；`Generation` 由申请者生成唯一令牌，同一实例重新申请也不能复用旧值。
-
-`msgq.NewRoleRouter("msgq", directory, store.FindRole, maximumSize)` 创建 Otter v2 有界路由缓存，合并并发冷查询；
-`Resolve` 热命中只读取本地缓存和服务发现，不查询 Redis。目标明确拒绝旧归属时调用 `Invalidate(expected)`，
-旧版本失效通知不会删除新版本缓存。网络超时不能当成未入队确认，路由器不自动重发业务载荷。
-
-`SessionClientRouter` 和邮箱初始化已接入角色归属。邮箱低频维护循环按半租期续期，最后一个邮箱移除后在下一轮维护条件释放归属。
-角色续期 I/O 不持有初始化分片锁，有效归属上的新 Session 可在续期期间初始化。同角色在途续期合并等待，等待者可独立取消；迟到结果不能恢复已停止、已过期或已换代的归属。维护循环仍串行执行，不增加逐消息 Redis 查询。
-释放与同角色初始化串行交接；初始化中断留下的无邮箱归属由本地维护或 Redis TTL 清理。续期失败不延长本地有效期，
-超过有效期的邮箱拒绝活动和投递，并整体退出本地索引；旧代际不能删除新归属。所有维护只遍历本地记录，不扫描 Redis key。
-`Sender.PubRole` 使用 `RoleRouter` 缓存，向角色当前归属的 MsgQ 发布共享业务响应。
-
-### Actor 路由模式
-
-业务 Identity 经 Type 稳定映射得到逻辑分区或业务槽位，再由 L2 Discovery 的本地 Watch 缓存查找 owner。允许自动分配的类型在 assignment 缺失或正常释放时执行容量预检和 CAS；已有 owner 下线、排水或请求超时不自动改派。显式宿主类型只使用已登记归属。NATS 按实例主题转发，gRPC 按同一 owner 的共享 Endpoint 直达。
-
-Actor 不代表 GD，也不提供分布式事务；多个 GD 的原子修改继续使用单机 Procedure。完整边界见 [设计文档](design.md#actor-激活邮箱与控制)。
-
-### 固定逻辑槽位
-
-`EtcdRegistry.Slots()` 提供独立于实例 lease 的低级持久 `SlotStore`，用于控制面写入、独立工具和诊断；它的
-`ResolveSlot` 会直接读取 etcd，不能放入 Agent 消息热路径。Ant 启动后通过 `Context.CModSlots()` 暴露的是
-只读 `SlotReader`：`ResolveSlot` 只读进程内 `SlotDirectory`。高级组件可显式注入完整 `SlotStore`，使用
-`NewSlotRouter` 或 `control.NewSlotPromoter` 创建、晋升槽位。`EtcdRegistry.Slots()` 保留持久 SPI；`discovery.Runtime.Slots()`、框架 `Advanced.Slots()` 和 `CachedSlotStore` 均只读，不提供缓存写门面。
-业务能力视图不转移底层连接所有权；只读接口是编译期职责边界，不是进程内安全隔离。
-
-实例下线不会删除槽位 assignment；首次分配使用 `CreateSlot`，旧新 generation 交接必须使用带当前完整 assignment 的
-`PromoteSlot`。后者同时校验 generation 连续递增并以 etcd `ModRevision` 做 Compare-And-Swap，过期发布流程不能覆盖
-已经完成的交接。持久写入成功与所有进程观察到新 generation 是两个时刻，不要求所有调用方同步确认；调用方沿既有缓存刷新和拒绝反馈修正路由。本实例认领会在返回前更新自己的目录，业务加载无需等待 Watch。
-
-组合根需要加载前归属校验或 CAS 后复核时，可使用 `discovery.Runtime.AuthoritativeSlots()`，
-它复用当前 Runtime 的持久存储连接，读取不经过 Watch 缓存。普通 `Runtime.Slots()`、
-`CModSlots` 和 `SlotResolver` 仍走缓存；加载器只需接收 `discovery.SlotReader`，不需要 etcd 客户端。
-
-EtcdSlotStore 的 Create/Promote 在原子写入中复核目标成员与 assignment 容量，允许 Starting/Running，避免本实例启动期必须先开放业务才能认领。普通 `SlotRouter` 管理入口还会先检查目录 Running。存储校验不依赖 Router 的具体类型断言，直接使用持久 SPI 也不能绕过；自定义存储须承担等价约束。
-
-归属决策集中在 L2 `discovery.SlotOwnership`。Discovery Runtime 已绑定权威存储和成员目录，框架组合根直接取得能力：
-
-```go
-ownership := discoveryRuntime.Ownership()
-assignment, created, err := ownership.Ensure(ctx, "game", slotID, checkCapacity)
-```
-
-`checkCapacity(ctx, instanceID) (bool, error)` 必须是无加载副作用的预检：`false, nil` 表示明确容量不足或已关闸，
-可尝试下一个候选；返回错误则停止操作。已有 assignment 不重新选址，`created` 只表示本次成功创建，不表示 Actor 已加载。
-
-`ownership.Handoff` 接收当前完整 assignment、目标实例、容量预检及 `prepare(ctx, sourceInstanceID) error`。
-prepare 必须确认该启动身份的源实例完成全量排水和必要持久化后才返回 nil。
-使用控制面 gRPC 时，直接传入 `control.NewHandoffClient(connection).PrepareHandoff`；客户端负责协议构造及响应启动身份校验，连接仍由调用方管理。
-晋升成功后由 Actor 宿主执行加载；出错不自动回滚、接管或重投。`CheckSlotOwner` 集中提供加载前权威校验。
-上述能力面向框架和独立控制工具，普通 game 服务仍声明 Type 和业务加载策略，不组装这些回调。
-独立后端/测试可用 `NewSlotOwnership` 显式构造；低层 CAS SPI 保留，不等同于已经执行上述交接流程。
-
-业务决定 `SlotID` 的计算规则，L2 不解析 GD、不推断同服/战区归属，也不创建业务 Actor；懒加载由实体宿主执行。解析时通过 `SlotResolver`
-将持久 assignment 与当前成员目录组合，只有目标运行实例是 `running` 才能返回 endpoint；目标缺失、`draining` 或
-`stopping` 时返回 `ErrSlotRuntimeUnavailable`，绝不随机改派。
-
-```go
-router := runtime.CModSlotResolver()
-target, err := router.ResolveSlot(ctx, "game-slot-1")
-if err != nil {
-	return err // 目标不是 running 时明确失败
-}
-_ = target.Instance.Endpoint // 高级诊断；普通业务使用 Identity 调用，不手工拼目标。
-```
-
-Ant 的指定宿主启动使用本实例认领能力：
-
-```go
-// slotID 由应用的类型映射产生；正常首次部署或已释放槽位不需要旧身份。
-assignment, err := runtime.CModLocalAssignments().Claim(ctx, slotID, "")
-if err != nil {
-    return err
-}
-// 返回时本机目录已确认同一 assignment，应用可继续加载自己的业务对象。
-_ = assignment
-```
-
-`LocalAssignments` 由 Discovery 绑定本次 InstanceID，调用方不能填写目标实例或 generation。缺失时创建 generation 1，正常释放时递增认领，已属本机时幂等；仍有其他 owner 时必须提供匹配的 `previousOwner`，并由运维事先确认旧方已停止写入。Claim 不证明旧实例已停止，不能用于基于失联的自动抢占。
-
-CAS 成功后复用带 revision 的权威读取并合并本地缓存，实际记录不匹配则失败；Runtime 的持久槽位依赖要求 `VersionedSlotReader`，没有无版本回退。此流程不等待 Watch，不新建连接或轮询任务。Watch 目录不可用仍失败关闭，单键查询不恢复整个目录。未知写入结果立即返回错误，不自动重试或递增代次。
-
-外部运维工具需要操作其他实例时，仍由拥有连接的组合根注入完整 SlotStore，再调用 SlotRouter 或控制面 Create/Promote。该高级入口要求调用方完成旧实例排水与必要持久化，不能从业务只读 Context 断言取得任意写权限。
-
-`SlotResolver` 负责“稳定槽位 -> 当前可用 endpoint”的只读解析；高级 `SlotRouter` 另保留交接前检查；发布控制面或业务必须在 Promote 前停止旧槽位
-的新命令准入、等待已进入的 Procedure、完成缓存管理器最终 Flush。未启用服务发现时 `ant.Context.CModSlots()`
-不可用；依赖固定槽位的服务必须在启动时显式失败，不能退化为普通实例路由。
-
-Server 会在标记实例 `running` 前完成实例目录和槽位目录的首轮快照。任一 etcd Watch 终止时，两份目录作为同一个路由
-一致性域立即失败关闭，`ResolveSlot` 返回 `ErrSlotDirectoryUnavailable`，不会用旧归属继续投递，也不会退化为逐消息
-etcd Get。后台重新载入完整快照后自动恢复。
-
-`txgameslg/server/services/agent/handler.NewTicketActorHandlers` 在组合根接收票据校验器和业务 Identity 解析器。Type 的默认分区、`WithSlotMapping` 或 `WithPlacement` 统一决定稳定归属，Agent 不再创建 SlotResolver 或 PID；`CModActorDirect` 在 tx 内复用只读目录并保留错误链。
-
-### 滚动重启
-
-普通服务池可逐实例正常 Stop：关闭准入、排空已接纳工作、完成必要持久化和 Service.Stop 后，框架条件释放本实例仍拥有的槽位并保留递增代次。后续请求可重新分配空闲槽位，不要求部署工具提前决定每个槽位的新目标。释放前的不可用按既有请求失败边界处理，不自动重投业务；启动失败、失联与收尾失败不释放。
-
-需要明确目标实例时，仍可使用高级 `PrepareHandoff` 流程：先准备目标实例，再让源完成排水和必要持久化；成功后保留连接、控制入口、租约及旧 assignment，供控制面逐槽 CAS。完成计划交接后才停止源进程。不能用普通 `WaitDrained` 结果或源进程消失替代持久化确认。
-
-```text
-目标实例启动并通过依赖预检；读取完整源 assignment
-  → 源 PrepareHandoff(expectedInstanceID)
-  → 关闭准入 → 邮箱/业务任务排空 → 最终持久化成功
-  → 保留源通信与租约 → 逐槽 CAS Promote(old, next)
-  → 等待目标 assignment 可见 → 新 owner 按需加载并处理
-  → 全部计划槽位交接完成 → 停止源进程并释放剩余资源
-```
-
-准备失败或响应未知时不晋升，可显式对同一启动身份重新准备。此流程不包含异常实例自动接管。
-
-稳定业务槽位由实体映射规则决定，`SlotAssignment` 指向当前 `RuntimeInstanceID`，并由控制面通过 CAS 交接。进程不声明单个槽位，可承载多个归属本实例的槽位；InstanceID 的 UUID 和独立 SessionID 发号都不改变槽位、owner 或 Generation 的契约。
-
-`WaitGroupContext` 只保证正常关闭路径。`SIGKILL`、OOM、机器故障和网络分区下的自动
-安全接管不属于当前受控关闭的保证范围，不能仅凭成员离线就确认旧实例停止写入。
-
-成员变更不迁移业务内存状态，也不重算已有分区归属；目标实例按新 assignment 懒加载可恢复状态。下行 msgq 实例崩溃时允许丢失尚未确认的内存消息，客户端重连和业务幂等负责恢复；内部命令
-若需要重试，必须自行定义业务幂等键与幂等契约，框架不盲目重试。
+Gate 内嵌邮箱保留 SID/CID/Ack 和短断回放；通信 Actor 的显式销毁、业务实例和邮箱生命周期分别管理。JetStream 可靠任务不依赖旧 Actor 信封。
 
 ### 运维控制命令
 
-可选控制 gRPC 已有对应的 `txctl` 客户端。它不直接连接 etcd、不直接修改成员 lease，也不会终止进程。
-普通停机由宿主 Stop 完成持久化、条件释放槽位和资源关闭，无需先执行 `prepare-handoff`。选择显式目标交接时，先取得 `prepare-handoff` 成功、逐槽晋升并确认，再发送 `SIGTERM` 或结束 Pod。以下命令是各操作的用法，不是需要逐行执行的一份发布脚本：
-
-```bash
-cd /Users/a47/workspace/tx
-
-# 查看当前状态。
-go run ./cmd/txctl --endpoint 10.0.1.21:9100 status
-
-# 只读存储累计快照，不清零计数，不产生 Redis/Mongo 查询。
-go run ./cmd/txctl --endpoint 10.0.1.21:9100 storage-io
-
-# 实例进入 draining，普通服务路由不再选择它。
-go run ./cmd/txctl --endpoint 10.0.1.21:9100 drain
-
-# 最多等待五分钟，直到已受理 handler 完成。
-go run ./cmd/txctl --endpoint 10.0.1.21:9100 --timeout 5m wait-drained
-
-# 目标 runtime 已 running 后，创建 generation 1 的初始固定槽位。
-go run ./cmd/txctl --endpoint 10.0.1.21:9100 create-slot \
-  --slot slgworld-1 --instance txgameslg-17-291
-
-# 交接前：在源端确认实际工作与持久化完成，保留源连接和租约。
-go run ./cmd/txctl --endpoint 10.0.1.21:9100 --timeout 5m prepare-handoff \
-  --instance txgameslg-17-291
-
-# 上一步成功且新实例 running 后，以完整旧 assignment 执行槽位交接。
-go run ./cmd/txctl --endpoint 10.0.1.22:9100 promote-slot \
-  --slot game-slot-1 \
-  --current-instance txgameslg-17-291 \
-  --current-generation 42 \
-  --next-instance txgameslg-23-418
-
+```sh
+./txctl --endpoint 127.0.0.1:9100 status
+./txctl --endpoint 127.0.0.1:9100 storage-io
+./txctl --endpoint 127.0.0.1:9100 drain
+./txctl --endpoint 127.0.0.1:9100 --timeout 5m wait-drained
 ```
 
-三个生命周期命令输出稳定的 `state=running|draining|drained|failed`；服务返回诊断时还会输出 `error=...`。`failed`
-状态和 RPC 调用错误都会让 `txctl` 以非零状态退出。`create-slot` 与 `promote-slot` 都输出新的 `slot`、`runtimeInstance` 和
-`generation`；陈旧脚本会因旧 generation 或旧实例不匹配得到 CAS conflict，不能覆盖后来已经发布的 assignment。
-因此发布脚本不能把失败调用当成已安全下线或已完成交接。当前控制端点使用项目部署
-提供的网络隔离；当前不提供完整的控制面认证、证书轮换和权限管理。
-
-服务启动成功时会输出一次解析后的服务集合和稳定 CMod 装配顺序，例如：
-
-```text
-{"app":"txgame","cmods":"rpc,redis-storage,mongo-storage,fusion-storage","components":"fusion-storage(scheduler=delay)","endpoint":"10.0.1.21:9000","message":"server started successfully","services":"game,msgq"}
-```
-
-这条日志只描述本进程已经采用的静态装配结果，不包含 URI、密码或 token。CMod 不支持生产期动态装载；依赖缺失、
-重复 ID 或循环依赖会在启动阶段直接返回错误。
+`drained` 不是最终写回确认，完整关闭与退出登记由进程入口执行。旧 Slot 创建/晋升/交接命令、CModActor 及宿主激活控制已经删除，不保留兼容接口。
 
 ## 类型注解
 
@@ -2139,10 +1247,9 @@ txgen 会在生成阶段校验 `bson:"_id"` 的归属：同一 data 类型最多
 `TX_METRICS_LISTEN` 时才启动采集端口，例如 `TX_METRICS_LISTEN=127.0.0.1:19200`；
 同一宿主机的多个进程应使用不同端口。常规运行无需开启 pprof 或 Channelz。
 
-`tx_agent_uplink_total` 统计 Agent 向目标服务写入上行流的接受或失败次数；
-`tx_rpc_stream_submit_total` 统计目标服务入邮箱结果，两者不能解释为业务执行完成。
+`tx_agent_uplink_total` 记录会话执行器调用 Dispatcher 的结果。框架 gRPC 直连另以 `tx_rpc_stream_submit_total` 记录目标服务提交结果。due 定向上行使用项目 Teller。
 `tx_msgq_downlink_published_total` 统计实际入队数，其中 `kind="role"` 按成功投递的邮箱计数；
-`tx_agent_downlink_sent_total` 只统计成功写入客户端 Socket 的帧。
+`tx_agent_downlink_sent_total` 在下行 Transport.Write 成功时计数。due Gate 的普通帧在提交给网络发送队列后返回；客户端消费进度由 Ack 表示。
 相应的 `*_seconds` 直方图描述分段耗时，`tx_msgq_backlog_messages`、
 `tx_msgq_backlog_bytes` 与 `tx_msgq_sessions` 在抓取时读取邮箱状态。
 这些指标没有 SessionID、RoleID 或 ActorID 标签；进程 CPU 和 Go 内存由标准采集器提供。
@@ -2201,8 +1308,7 @@ Actor 宿主与传输使用框架现有日志设施；不再配置 ProtoActor �
 
 Agent、msgq 和项目业务的消息日志按职责只记录一次：
 
-- Agent 在 Info 级别记录 TCP/WebSocket 连接建立、逻辑会话就绪和连接关闭；身份解析成功后的日志同时携带
-  `roleID`、`sessionID` 和 `connectionID`，不逐条记录 `UpMsg/DownMsg`。
+- 会话执行器在 Info 级别记录逻辑会话就绪，携带 `roleID`、`sessionID`、`connectionID` 及恢复信息。due Gate 持有物理连接并记录会话异常。
 - msgq 在 Debug 级别记录 `Init/PubSession/Confirm` 成功后的 Seq、Ack 和积压状态；恢复日志额外记录前后
   `connectionID`，旧连接被栅栏拒绝时同时记录请求方与当前连接身份，淘汰和清理日志同样携带完整会话身份。
   它不记录编码载荷，也不记录空轮询。
@@ -2863,7 +1969,7 @@ if err := runtime.Call(ctx, &PUpdateRole{Role: role}); err != nil {
 
 Actor、场景或其他所有者卸载根对象前，应在 Procedure 外调用 `Manager.TryRelease(ctx, role.StoreTarget())`。该方法取得与 Procedure 相同的实体锁；业务不能在锁外轮询 `Store.HasChanges()` 判断后台 Flush 是否完成。返回 `true, nil` 表示身份已经解除，`false, nil` 表示 Pending、Store 变更或预留仍要求保留；身份冲突等异常通过 error 返回。ctx 可取消实体锁等待，取消失败不会解除身份。项目可以包装为 `writeback.TryRelease(ctx, role)`；业务不需要取得 Manager 指针。
 
-`Manager.Run` 遇到单次写入错误会记录错误并保留目标，下一轮继续重试。`Manager.Shutdown` 在 `ShutdownFlushTimeout` 内立即 Flush 并按 `FlushInterval` 重试；截止时返回错误和剩余待刷数量。该超时只约束内存 Store 到 Redis 的最终刷盘，不等待 Fusion 延迟任务回写 Mongo。
+`Manager.Run` 遇到单次写入错误会记录错误并保留目标，下一轮继续重试。`Manager.Shutdown` 在调用期限与 `ShutdownFlushTimeout` 中较早的期限内立即 Flush，最多三轮，间隔沿用 `FlushInterval`；仅重试失败记录，最终返回尝试次数、剩余待刷数量、记录标识及原始写入原因。该超时只约束内存 Store 到 Redis 的最终刷盘，不等待 Fusion 延迟任务回写 Mongo。
 
 `MaxRootChanges` 限制单个待刷根对象的细粒度变更位置数量。Manager 只在取得对象锁并准备构建文档时检查；超过预算后只把实际变脏的顶层分支收敛为 Replace。例如：
 
@@ -3620,7 +2726,7 @@ Mongo adapter 通过统一 filter 抽象调用底层 client：默认 filter 是 
 条件回填若使用普通 BSON 字段作为 `idField`，该字段必须声明单字段唯一索引；否则入口在发起 Mongo 写入前返回错误，
 避免并发首次创建形成重复业务身份。物理 `_id` 直接使用 Mongo 自带的唯一索引。
 
-Bee/Ant 服务声明 `CModMongoStorage` 后，可直接使用受路由与健康状态约束的原子能力：
+统一服务入口 服务声明 `CModMongoStorage` 后，可直接使用受路由与健康状态约束的原子能力：
 
 ```go
 mongoStorage := runtime.CModMongoStorage()
@@ -3853,7 +2959,7 @@ ExpireAt time.Time `json:"expireAt" bson:"expireAt" msgpack:"expireAt" mongodb:"
 
 ### Mongo 索引初始化
 
-字段索引注解会进入生成的 `TypeSpec`。选择 Mongo 或 Fusion CMod 时，Bee/Ant Server 在开放业务入口前按生成类型注册表
+字段索引注解会进入生成的 `TypeSpec`。选择 Mongo 或 Fusion CMod 时，`server.Server` 在开放业务入口前按生成类型注册表
 汇总并创建当前服务 Mongo 路由表覆盖的索引。生成注册表可以包含其他服务使用的 GD 类型；其 `routeType` 未出现在
 本服务配置中时不会参与本次初始化。
 
@@ -4073,7 +3179,7 @@ handler 会在这个流程外层持有同一条记录的 Redis 锁，减少多�
 
 批量读取先合并第一次 Redis 查询；当 Mongo reader 支持批量读取时，所有 miss 会先通过一次 Mongo 全文批量读取取得候选文档，再逐条获取记录锁并二次读取 Redis。每条候选仍使用相同的 Lua 条件回填；因此锁内复查结束后若目标已经由其他受控入口创建，旧候选也不会覆盖当前值。记录锁只用于合并重复回源、减少 Mongo I/O，不是条件回填的正确性边界。该路径必须已装配 Redis 条件回填器和记录锁，缺少任一组件时会返回 `fusion.ErrStrategyDependenciesNotConfigured`，不会降级成只读 Mongo。显式使用 `LoadOptions.SkipRedisBackfill` 时，才直接从 Mongo 按请求字段读取且不回填 Redis，适合低频只读场景。
 
-玩家请求仍应按角色稳定路由到同一个逻辑 game owner，并由同一 Actor 邮箱串行处理；断线重连也应恢复到同一逻辑槽位。条件回填不替代这条集群规则，也不提供分布式并发控制。它只收紧存储边界的固有语义：Mongo 回源结果是缓存候选，只能填充缺失的 Redis 热文档，不能覆盖任何已经存在的当前值。
+玩家请求仍应按角色稳定路由到同一个逻辑 game owner，并由同一 Actor 邮箱串行处理；短断恢复继续沿用有效 Due 归属，正常退出后的重绑按退出确认契约执行。条件回填不替代这条集群规则，也不提供分布式并发控制。它只收紧存储边界的固有语义：Mongo 回源结果是缓存候选，只能填充缺失的 Redis 热文档，不能覆盖任何已经存在的当前值。
 
 例如在恢复工具、高级存储入口或异常的双 owner 场景中，Mongo 候选是 `name="cold"`，而 Redis 已经存在 `name="hot"`：
 
@@ -4110,7 +3216,7 @@ fusionStore := fusion.Strategy{
 }
 ```
 
-标准项目不直接构造这些组件；Bee/Ant 的 Fusion CMod 会创建共享 `DelayTaskDispatcher`，把它同时注入 Fusion Strategy，并使用服务根 `WaitGroupContext` 启动后台发布循环。分发器的重试参数采用框架默认值，不进入业务 YAML。
+标准项目不直接构造这些组件；统一服务入口 的 Fusion CMod 会创建共享 `DelayTaskDispatcher`，把它同时注入 Fusion Strategy，并使用服务根 `WaitGroupContext` 启动后台发布循环。分发器的重试参数采用框架默认值，不进入业务 YAML。
 
 项目配置只提供 Fusion 安全 TTL：
 
@@ -4373,7 +3479,7 @@ go test ./tests -run 'Test(RedisVersionKey|RedisConditionalTTL|RedisCollectionEl
 
 ### JetStream 可靠 Actor 任务
 
-Bee/Ant 服务通过 `Requires: []bee.CModID{bee.CModTaskQueue}` 声明能力（Ant 使用对应常量），在 Factory 中取得 `publisher := runtime.CModTaskQueue()` 并保存该窄能力。它不暴露 NATS 连接、ACK 或消费者控制。
+统一服务入口 服务通过 `Requires: []server.CModID{server.CModTaskQueue}` 声明能力，在 Factory 中取得 `publisher := runtime.CModTaskQueue()` 并保存该窄能力。它不暴露 NATS 连接、ACK 或消费者控制。
 
 ```go
 config.TaskQueue = tasks.Config{
@@ -4382,22 +3488,22 @@ config.TaskQueue = tasks.Config{
     Consumer: "game-workers", DeadLetter: "game.tasks.dead",
     RecoveryStream: "GAME_TASK_EVENTS", RecoveryConsumer: "task-recovery",
     Timeout: 30 * time.Second,
+    Handle: handleTask, // 应用定位实体并等待原生 Actor Call 完成。
 }
 
 // 业务 Handler 中持久投递；payload 是业务协议编码后的内容。
 err := publisher.Publish(ctx,
-    actor.Identity{Type: "role", ID: "i:10001"},
-    actor.Delivery{MessageType: "reward", Payload: payload},
+    tasks.Message{UID: 100000000001, Name: "reward", Payload: payload},
 )
 ```
 
-这里 `tasks`、`actor` 分别来自 `github.com/ngnl47/tx/modules/tasks`、`github.com/ngnl47/tx/modules/actor`。Publish 成功表示 JetStream 已确认发布，不表示奖励已经执行；它不是 TellAccepted。消费者复用正式 Actor 归属和业务加载准入，业务成功后 ACK；永久加载拒绝先持久转存死信，普通错误保留任务。客户端通知仍走 gRPC 下行。
+这里 `tasks` 来自 `github.com/ngnl47/tx/modules/tasks`。Publish 成功表示 JetStream 已确认发布，不表示奖励已经执行；它不等于普通 RPC 的本地接纳。队列只调用配置中的 `Handle(ctx, tasks.Message)`，不依赖 CModActor，不拥有实体目录。应用复用 Due 定位和生成的原生 Actor Call；Handle 返回 nil 后 ACK，`tasks.ErrRejected` 先持久转存死信，普通错误保留任务。客户端通知走 Due 原生 Push/频道，经 Gate SID 邮箱下行。
 
-资源需预先部署：源流使用 FileStorage/WorkQueuePolicy 并匹配投递主题；Consumer 为已有 durable、显式 ACK，过滤规则必须覆盖投递主题；死信主题匹配另一条 FileStorage/LimitsPolicy 流。框架不自动创建、扩容、修改或删除这些共享资源。部署侧配置 AckWait、MaxAckPending、保留时间、磁盘/消息上限和满额策略。Consumer 留空时仅发布，不启动消费；选择消费时必须配置 DeadLetter 和正数 Timeout。
+资源需预先部署：源流使用 FileStorage/WorkQueuePolicy 并匹配投递主题；Consumer 为已有 durable、显式 ACK，过滤规则必须覆盖投递主题；死信主题匹配另一条 FileStorage/LimitsPolicy 流。框架不自动创建、扩容、修改或删除这些共享资源。部署侧配置 AckWait、MaxAckPending、保留时间、磁盘/消息上限和满额策略。Consumer 留空时仅发布，不启动消费；选择消费时必须配置 Handle、DeadLetter 和正数 Timeout。
 
-消费者在服务与 RPC 初始化完成后启动。排水先关闭服务外部准入，再等待消费回调完成，然后关闭 Actor 准入并继续原有 Actor 排水、写回和连接收尾；因此消费排水期间 Actor 准入仍保留。等待超时保留资源，可以重试 Stop/PrepareHandoff。消费错误不等于排水失败：未成功处理的任务仍保留在 JetStream。Timeout 只限制消费等待，不保证远端业务停止，续期与 ACK 也不提供幂等保证。
+消费者在服务与 RPC 初始化完成后启动。排水先关闭服务外部准入，再等待消费回调完成，然后关闭 Actor 准入并继续原有 Actor 排水、写回和连接收尾；因此消费排水期间 Actor 准入仍保留。等待超时保留资源，可以重试 Stop。消费错误不等于排水失败：未成功处理的任务仍保留在 JetStream。Timeout 只限制消费等待，不保证远端业务停止，续期与 ACK 也不提供幂等保证。
 
-当前已经提供框架能力及真实集成验证；两个游戏示例尚未默认启用。MaxDeliver 通知捕获与残留恢复已接线；满额边界已有真实验证；生产物理故障域、磁盘同步策略与容量验收、业务死信补偿尚未完成，不作为完整生产可靠任务方案验收。
+当前已有框架及 txgame 正式入口的真实集成验证；示例默认不启用。MaxDeliver 通知捕获与残留恢复已接线；满额边界已有真实验证；生产物理故障域、磁盘同步策略与容量验收、业务死信补偿尚未完成，不作为完整生产可靠任务方案验收。
 
 
 任务消费者设置有限 `MaxDeliver` 时，必须配置 RecoveryStream/RecoveryConsumer。部署侧提前创建专用 FileStorage/WorkQueuePolicy 通知流，只订阅 `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.<源流名>.<源消费者名>`；其恢复 durable 使用显式 ACK，不能设置有限 MaxDeliver。这样恢复处理器离线时通知仍会保存，实例启动后再续领。若源消费者无限重投，可不配置恢复流；保留的通知不能跨同名资源的删除重建直接套用。
@@ -4416,48 +3522,34 @@ R3 隔离测试进一步覆盖单节点故障期间的新发布和耗尽恢复�
 
 完整集群吞吐、延迟及客户端负载由 txgame/txclient 和 txgameslg/txclientslg 的集群工具验收。tx 保留传输小型基准、任务恢复和存储一致性测试，不维护阶段性任务档位采样入口。
 
-### Actor 投递来源与无响应体完成
+### Actor 身份与可靠任务升级边界
 
-`actor.Delivery.Origin` 区分 `OriginInternal`、`OriginClient` 与 `OriginTask`。Agent 和可靠任务消费者在入口设置来源，`MessageType` 仅描述载荷，业务不得用名称猜测来源。任务仍通过 Call 等待业务完成后 ACK；无响应体时返回 `actor.Result{Completed: true}`，有响应体时使用原有 MessageType/CommandHash/Payload，二者互斥。
+原生 Actor 使用整数 UID、Kind 和服务名；生成 Client/Route 登记负责投递与响应。内部 Call 的完成关联见 `modules/actor/call`，不再使用旧 Delivery/Result 封套或字符串身份编码。
 
-标准 Actor ID 使用 `actor.Int64ID`、`Uint64ID`、`StringID` 和对应 Parse 方法；现有编码及实体归属不变，自定义 ID 仍可使用。以上协议需要调用方、服务端和生成产物同步更新。
-
-### Actor 身份 Type/ID
-
-`actor.Identity{Type string, ID string}` 描述逻辑实体；`actor.Type`、`NewType` 与 `ServiceSpec.ActorTypes` 声明其行为和归属。`Type` 在应用内唯一，`ID` 在该类型内唯一，物理进程仍使用 InstanceID。`Int64ID`、`Uint64ID`、`StringID` 保留 i:/u:/s: 编码；默认分区仍按原 ID 字节 xxhash64 对 1024 取模，持久槽位布局不变。Redis key、RouteKey 和任务类别不属于本次改名。
-
-内部 NATS 与 JetStream 任务载荷中的身份 JSON 同步使用 Type/ID，生成调用方与服务端需要配套更新，不支持新旧身份字段混用。升级前停止旧任务发布并排空旧版本任务（包括等待重试项），不能把未完成任务直接交给新版本；有存量时须另行安排离线迁移，不能仅滚动替换程序。gRPC 目标字段保留原 protobuf 编号。更改实际 Type 值属于新实体类型，不能按 API 改名理解为旧槽位自动迁移。
+可靠任务使用 `tasks.Message{UID, Name, Payload}`。不支持与旧 Actor 信封混用；升级前须停止旧发布并完成旧任务处置（含待重试项），有存量时单独安排离线迁移，不能仅滚动换程序。队列只调用应用 Handler，成功返回后 ACK；不再推导会话来源。
 
 ### 接入业务边界
 
 Login 的 HTTP 协议、渠道认证、选服、建角策略和票据签发由项目完整维护。tx 不提供固定业务字段的 Login SPI。
-Agent 通过项目 IdentityResolver 验证不透明握手数据；账号、分服、借号与建角资格由项目 Claims 承载，框架不解释。
-`Claims` 在 Go 中使用不可变 string 保存字节，内部 protobuf 使用 bytes，可传递非 UTF-8 数据。认证时编码一次，普通上行不增加业务解码。可靠任务的 JSON 信封由 tx 将 `Delivery.Identity.Claims` 编码为标准 Base64，消费时恢复原始字节；业务不需要额外转换，空 Claims 和无身份任务仍受支持。
-本次 Actor 身份协议不支持新旧版本混跑；部署时协调升级 Agent 与业务服务。项目票据 JSON 和客户端帧未改变。
+Gate node 通过项目 AccountAccess/IdentityResolver 完成账号验票和原 SID 恢复，角色资格在应用选角与 Role actor 准备流程校验。普通业务帧由 Due 原生 Route 和 UID 绑定分派；业务实体、操作者与参数通过生成接口及业务请求表达，不恢复旧 Actor 信封或逐帧 Claims 转发器。可靠任务通过 UID、业务名称和 Payload 确定入口，不推导玩家会话。
+
+当前 N2 构建不提供旧封套兼容入口，服务端和生成客户端协调升级。
 
 ### Mongo 版本条件替换
 
-Bee/Ant 的 `CModMongoStorage()` 暴露 `ReadDocumentVersion` 和 `ReplaceDocumentAtVersion`。先读取版本，再读取完整文档，最后以原版本条件替换；明确的 `mongo.ErrVersionConflict` 表示需要重新读取并重新判断业务条件，不能直接拿新版本覆盖旧快照。两个方法沿用存储路由与健康准入。
+统一服务入口 的 `CModMongoStorage()` 暴露 `ReadDocumentVersion` 和 `ReplaceDocumentAtVersion`。先读取版本，再读取完整文档，最后以原版本条件替换；明确的 `mongo.ErrVersionConflict` 表示需要重新读取并重新判断业务条件，不能直接拿新版本覆盖旧快照。两个方法沿用存储路由与健康准入。
 
 该能力不提供多文档事务，也不定义账号、建角、服务器目录或合服规则；这些规则由项目维护。网络错误不能证明条件写未提交，调用方应从持久化状态恢复，而不是盲目重试业务操作。
 
 服务上下文的统一 Actor、Reader、Writer、Procedure 和业务 Redis 入口见 [运行时访问](runtime-access.md)。CMod 由服务显式声明，框架不从 GD 注解推导。
 
-服务可实现 Bee/Ant `ServiceFlusher.Flush(ctx)`：Actor 和后台任务排空后、CMod 排水前完成独占数据最终保存；失败保留依赖，阻止正常 Stop/PrepareHandoff 成功。成功阶段不重复执行。详见 [服务持久化收尾](runtime-access.md#服务持久化收尾)。
+服务可实现 统一服务入口 `ServiceFlusher.Flush(ctx)`：Actor 和后台任务排空后、CMod 排水前完成独占数据最终保存；失败保留依赖，阻止正常 Stop 成功。成功阶段不重复执行。详见 [服务持久化收尾](runtime-access.md#服务持久化收尾)。
 
 
 ### 共享 GD 访问边界
 
 开启生成期 EntityCache 的持久根必须声明 `@transaction`。完整 `data.FindGD*(ctx, ...)` 仅接受有效 Procedure；普通只读使用 `data.SnapshotGD*(ctx, 完整主键...)`，在记录锁内复制当前内存数据。共享对象的创建、删除和修改通过 Procedure/WriteBack 提交，快照不能用来保存或删除原对象。关闭缓存或标记 `@noEntityCache` 的独占类型保留直接存取。详见 [GD 实体访问](runtime-access.md#统一-gd-实体访问)。
 
-### 显式归属的 Actor 类型
+### Actor 归属与显式回收
 
-```go
-txactor.NewType("world", factory,
-    txactor.WithSlotMapping(worldSlots),
-    txactor.WithExplicitAssignment(),
-    txactor.WithIdlePassivation(0),
-)
-```
-
-`WithExplicitAssignment` 要求部署或控制面先登记槽位，普通请求及 Ensure/Retry 不自动选址。它与空闲卸载策略独立：已有归属可以重新激活通信 Actor，但不替应用加载业务对象。CreateSlot/PromoteSlot 与 etcd 的 CAS、Watch 流程见 [设计](design.md#显式槽位登记与-etcd-更新)。
+服务级 Node 复用 Due Locator；通信 Actor 使用 `modules/actor/lifecycle.Entities` 按需创建和显式销毁。Role actor 驻留至 Node 关闭，Room actor 由对局结束回调销毁；业务实例生命周期仍独立，不由通信 Actor 销毁负责。参见 [归属](actor-placement.md)与[生命周期](service-actor-lifecycle.md)。

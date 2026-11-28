@@ -8,7 +8,7 @@ import (
 	"github.com/ngnl47/tx/change"
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/meta"
-	txactor "github.com/ngnl47/tx/modules/actor"
+
 	"github.com/ngnl47/tx/modules/discovery"
 	txrpc "github.com/ngnl47/tx/modules/rpc"
 	"github.com/ngnl47/tx/modules/txn"
@@ -23,9 +23,8 @@ var (
 	_ lifecycle.Tasks          = taskAccess{}
 	_ Storage                  = storageAccess{}
 	_ ModeStorage              = modeStorageAccess{}
-	_ txrpc.Access             = rpcAccess{}
+	_ txrpc.Registrar          = rpcAccess{}
 	_ discovery.Directory      = directoryAccess{}
-	_ txactor.Runtime          = actorAccess{}
 	_ txn.Executor             = transactionAccess{}
 	_ Advanced                 = advancedAccess{}
 	_ txgoredis.ClientProvider = redisClientsAccess{}
@@ -205,20 +204,6 @@ func (access advancedAccess) Redis() txgoredis.ClientProvider {
 	return redisClientsAccess{storage: access.runtime.storage}
 }
 
-func (access advancedAccess) Slots() discovery.SlotReader {
-	if access.runtime == nil {
-		return nil
-	}
-	return access.runtime.slots
-}
-
-func (access advancedAccess) LocalAssignments() discovery.LocalAssignments {
-	if access.runtime == nil {
-		return nil
-	}
-	return access.runtime.localAssignments
-}
-
 type redisClientsAccess struct{ storage *storageRuntime }
 
 func (access redisClientsAccess) Client(name string) (redis.Cmdable, error) {
@@ -236,11 +221,6 @@ func (access modeStorageAccess) ReplaceDocumentAtVersion(ctx context.Context, sp
 		return fmt.Errorf("framework: Mongo conditional storage is unavailable")
 	}
 	return access.storage.ReplaceDocumentAtVersion(ctx, spec, key, doc, version)
-}
-
-// Client 复用进程级连接，服务不能提前关闭其他消费者正在使用的连接。
-func (access rpcAccess) Client(route txrpc.Route) grpc.ClientConnInterface {
-	return access.runtime.rpcSender.Client(route)
 }
 
 // MongoDatabase 只允许 Mongo 能力视图取得共享原生句柄。

@@ -25,7 +25,7 @@ func TestEtcdRuntimeReportsIdentityLoss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	runtime, err := newRuntime(registry, registration, registry.Slots())
+	runtime, err := newRuntime(registry, registration)
 	if err != nil {
 		t.Fatalf("newRuntime: %v", err)
 	}

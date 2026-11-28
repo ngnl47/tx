@@ -3,15 +3,98 @@ package msgq
 import (
 	"context"
 	"errors"
-	"fmt"
-	"github.com/ngnl47/tx/modules/discovery"
 	"testing"
 	"time"
+
+	"github.com/ngnl47/tx/modules/discovery"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func takeoverRequest(sid, order int64) InitRequest {
 	return InitRequest{Header: SessionHeader{RoleID: 47, SessionID: sid, ConnectionID: sid}, Admission: &SessionAdmission{Policy: ReplaceExisting, TicketOrder: order, ExpiresAt: time.Now().Add(time.Minute)}}
 }
+
+func TestLogicalTerminationAllowsImmediateNewGate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	first := admissionServer(t)
+	second, err := NewServer(ServerOptions{InstanceID: "gate-b", Store: first.store, MaxBacklogMessages: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := NewLocalSessionClient(first)
+	b, _ := NewLocalSessionClient(second)
+	closed := make(chan struct{})
+	old, err := a.OpenMailboxStream(ctx, takeoverRequest(11, 1), func() { close(closed) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	directory := discovery.NewServiceDirectory()
+	if err := directory.Replace([]discovery.Instance{{
+		ID: first.instanceID, Services: []string{"gate"}, Status: discovery.StatusRunning,
+		Endpoint: startMailboxTestEndpoint(t, first),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	dialer, err := NewGRPCSessionControlDialer(insecure.NewCredentials())
+	if err != nil {
+		t.Fatal(err)
+	}
+	controls, err := NewSessionControlRouter("gate", directory, first.store, dialer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer controls.Close()
+	if err := controls.TerminateLogicalSession(ctx, 47, 11); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-closed:
+	default:
+		t.Fatal("旧 Gate 尚未确认关闭")
+	}
+	current, err := b.OpenMailboxStream(ctx, takeoverRequest(22, 2), nil)
+	if err != nil {
+		t.Fatalf("旧 Gate 已结束最后一个邮箱，新 Gate 接入失败: %v", err)
+	}
+	defer current.Close()
+}
+
+// 在旧 Gate 建好本地邮箱、读取最终许可时，模拟另一 Gate 已完成新代次接入。
+type supersededGateStore struct {
+	admissionTestStore
+	newer AdmissionRecord
+}
+
+func (s *supersededGateStore) LoadAdmission(ctx context.Context, roleID int64) (AdmissionRecord, error) {
+	record, err := s.admissionTestStore.LoadAdmission(ctx, roleID)
+	if err == nil && record.SessionID == 11 && !record.Ready {
+		if _, err := s.CompareAdmission(ctx, roleID, record, s.newer); err != nil {
+			return AdmissionRecord{}, err
+		}
+		return s.admissionTestStore.LoadAdmission(ctx, roleID)
+	}
+	return record, err
+}
+
+func TestLateGateOpenCannotPublishOverNewAdmission(t *testing.T) {
+	ctx := t.Context()
+	store := &supersededGateStore{newer: AdmissionRecord{SessionID: 22, TicketOrder: 2, Attached: true, Ready: true,
+		Header: SessionHeader{RoleID: 47, SessionID: 22, ConnectionID: 3}}}
+	server, err := NewServer(ServerOptions{InstanceID: "A", Store: store, MaxBacklogMessages: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, _ := NewLocalSessionClient(server)
+	if _, err := client.OpenMailboxStream(ctx, takeoverRequest(11, 1), nil); !errors.Is(err, ErrSessionAdmission) {
+		t.Fatalf("迟到的旧 Gate 完成接入: %v", err)
+	}
+	if got, err := store.LoadAdmission(ctx, 47); err != nil || got != store.newer {
+		t.Fatalf("迟到的旧 Gate 改写了新接入: %+v, %v", got, err)
+	}
+}
+
 func TestMailboxTakeoverWaitsForOldIngressClosure(t *testing.T) {
 	mailbox := admissionServer(t)
 	client, _ := NewLocalSessionClient(mailbox)
@@ -70,71 +153,6 @@ func TestMailboxDetachRestoresButLogoutCannotFreshReplay(t *testing.T) {
 	}
 }
 
-func TestMailboxRemoteTakeoverAndLogoutUseExistingStreams(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	mailbox := admissionServer(t)
-	first := startMailboxTestGRPC(t, mailbox)
-	second := startMailboxTestGRPC(t, mailbox)
-	entered, allow := make(chan struct{}), make(chan struct{})
-	old, err := first.OpenMailboxStream(ctx, takeoverRequest(50, 1), func() { close(entered); <-allow })
-	if err != nil {
-		t.Fatal(err)
-	}
-	rejected := takeoverRequest(40, 2)
-	rejected.Admission.Policy = RejectExisting
-	if _, err = second.OpenMailboxStream(ctx, rejected, func() {}); !errors.Is(err, ErrSessionOccupied) {
-		t.Fatalf("nonforce: %v", err)
-	}
-	current, err := mailbox.InspectSession(ctx, 47)
-	if err != nil || current.SessionID != 50 || current.TicketOrder != 1 {
-		t.Fatalf("nonforce changed admission: %+v %v", current, err)
-	}
-	second = startMailboxTestGRPC(t, mailbox)
-	admitted := make(chan MailboxStreamSession, 1)
-	failure := make(chan error, 1)
-	go func() {
-		session, err := second.OpenMailboxStream(ctx, takeoverRequest(30, 3), func() { t.Error("current Logout must not revoke its socket") })
-		admitted <- session
-		failure <- err
-	}()
-	select {
-	case <-entered:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	select {
-	case err := <-failure:
-		t.Fatalf("admitted before close: %v", err)
-	default:
-	}
-	other := takeoverRequest(60, 1)
-	other.Header.RoleID = 111
-	peer, err := second.OpenMailboxStream(ctx, other, func() {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer peer.Close()
-	close(allow)
-	session := <-admitted
-	if err = <-failure; err != nil {
-		t.Fatal(err)
-	}
-	if old.Context().Err() == nil {
-		t.Fatal("old session not revoked")
-	}
-	if err = session.Terminate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	current, err = mailbox.InspectSession(ctx, 47)
-	if err != nil || current.SessionID != 0 || current.TicketOrder != 3 || current.Attached {
-		t.Fatalf("logout record: %+v %v", current, err)
-	}
-	if err = old.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestMailboxStopWaitsForDetachAndCanRetry(t *testing.T) {
 	mailbox := admissionServer(t)
 	client, _ := NewLocalSessionClient(mailbox)
@@ -159,33 +177,6 @@ func TestMailboxStopWaitsForDetachAndCanRetry(t *testing.T) {
 	}
 	if _, found, err := mailbox.store.FindRole(t.Context(), 47); err != nil || found {
 		t.Fatalf("owner retained: %v %v", found, err)
-	}
-}
-
-func TestMailboxLostStreamRequiresExplicitDetach(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	mailbox := admissionServer(t)
-	oldClient := startMailboxTestGRPC(t, mailbox)
-	old, err := oldClient.OpenMailboxStream(ctx, takeoverRequest(1, 1), func() {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldClient.mailbox.fail(errors.New("transport disconnected"))
-	nextClient := startMailboxTestGRPC(t, mailbox)
-	if _, err = nextClient.OpenMailboxStream(ctx, takeoverRequest(2, 2), func() {}); err == nil {
-		t.Fatal("lost stream was treated as closed ingress")
-	}
-	if err = old.Close(); err != nil {
-		t.Fatal(err)
-	}
-	thirdClient := startMailboxTestGRPC(t, mailbox)
-	session, err := thirdClient.OpenMailboxStream(ctx, takeoverRequest(3, 3), func() {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = session.Close(); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -231,56 +222,38 @@ func TestMailboxFailedAdmissionWriteStillClosesRegisteredEndpoint(t *testing.T) 
 }
 
 func TestMailboxOldConnectionCannotTerminateRestoredSession(t *testing.T) {
-	for _, remote := range []bool{false, true} {
-		t.Run(fmt.Sprint(remote), func(t *testing.T) {
-			mailbox := admissionServer(t)
-			var client SessionClient
-			if remote {
-				client = startMailboxTestGRPC(t, mailbox)
-			} else {
-				client, _ = NewLocalSessionClient(mailbox)
-			}
-			request := takeoverRequest(1, 1)
-			old, err := client.OpenMailboxStream(t.Context(), request, func() {})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = old.Close(); err != nil {
-				t.Fatal(err)
-			}
-			request.Restore = true
-			request.Header.ConnectionID = 2
-			request.Admission.ExpiresAt = time.Now().Add(-time.Hour)
-			current, err := client.OpenMailboxStream(t.Context(), request, func() {})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer current.Close()
-			if err = old.Terminate(t.Context()); !errors.Is(err, ErrSessionChanged) {
-				t.Fatalf("stale Terminate: %v", err)
-			}
-			if err = current.Renew(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if remote {
-				stream := client.(*grpcConnection).mailbox
-				stream.mu.Lock()
-				remaining := len(stream.sessions)
-				stream.mu.Unlock()
-				if remaining != 1 {
-					t.Fatalf("旧退出请求遗留流接入: %d", remaining)
-				}
-			}
-		})
+	mailbox := admissionServer(t)
+	client, _ := NewLocalSessionClient(mailbox)
+	request := takeoverRequest(1, 1)
+	old, err := client.OpenMailboxStream(t.Context(), request, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request.Restore = true
+	request.Header.ConnectionID = 2
+	request.Admission.ExpiresAt = time.Now().Add(-time.Hour)
+	current, err := client.OpenMailboxStream(t.Context(), request, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	if err = old.Terminate(t.Context()); !errors.Is(err, ErrSessionChanged) {
+		t.Fatalf("stale Terminate: %v", err)
+	}
+	if err = current.Renew(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
 
 // 旧物理连接已经关闭但其流接入尚未收尾时，恢复应交给 MsgQ 仲裁。
-func TestMailboxRemoteRestoreBeforeOldClose(t *testing.T) {
+func TestMailboxRestoreBeforeOldClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	mailbox := admissionServer(t)
-	client := startMailboxTestGRPC(t, mailbox)
+	client, _ := NewLocalSessionClient(mailbox)
 	entered, allow := make(chan struct{}), make(chan struct{})
 	defer func() {
 		select {
@@ -351,7 +324,7 @@ func TestOfflineLogoutDoesNotAllocateOwnerOrDial(t *testing.T) {
 	store := &admissionTestStore{records: map[int64]AdmissionRecord{47: {SessionID: 1, TicketOrder: 7, Ready: true, Header: SessionHeader{RoleID: 47, SessionID: 1, ConnectionID: 1}}}}
 	directory := discovery.NewServiceDirectory()
 	dialer := &rotatingSessionDialer{}
-	router, err := NewSessionClientRouter("msgq", directory, store, dialer)
+	router, err := NewSessionControlRouter("msgq", directory, store, dialer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,53 +393,44 @@ func TestMailboxStopNotifiesOtherRolesBeforeWaitingAndRetainsAllOwnersOnFailure(
 }
 
 func TestFailedRestoreAdmissionKeepsUnacknowledgedMailbox(t *testing.T) {
-	for _, remote := range []bool{false, true} {
-		t.Run(fmt.Sprint(remote), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			store := &failedReadyStore{}
-			mailbox, err := NewServer(ServerOptions{InstanceID: "msgq-1", Store: store, MaxBacklogMessages: 4})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var client SessionClient
-			if remote {
-				client = startMailboxTestGRPC(t, mailbox)
-			} else {
-				client, _ = NewLocalSessionClient(mailbox)
-			}
-			request := takeoverRequest(1, 1)
-			original, err := client.OpenMailboxStream(ctx, request, func() {})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = mailbox.PubSession(ctx, 1, []byte("keep across failed restore")); err != nil {
-				t.Fatal(err)
-			}
-			if err = original.Close(); err != nil {
-				t.Fatal(err)
-			}
-			store.failOnce = true
-			request.Restore = true
-			request.Header.ConnectionID = 2
-			if _, err = client.OpenMailboxStream(ctx, request, func() {}); err == nil {
-				t.Fatal("restore CAS failure hidden")
-			}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	store := &failedReadyStore{}
+	mailbox, err := NewServer(ServerOptions{InstanceID: "msgq-1", Store: store, MaxBacklogMessages: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, _ := NewLocalSessionClient(mailbox)
+	request := takeoverRequest(1, 1)
+	original, err := client.OpenMailboxStream(ctx, request, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = mailbox.PubSession(ctx, 1, []byte("keep across failed restore")); err != nil {
+		t.Fatal(err)
+	}
+	if err = original.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store.failOnce = true
+	request.Restore = true
+	request.Header.ConnectionID = 2
+	if _, err = client.OpenMailboxStream(ctx, request, func() {}); err == nil {
+		t.Fatal("restore CAS failure hidden")
+	}
 
-			if mailbox.SessionCount() != 1 {
-				t.Fatal("failed restore deleted original mailbox")
-			}
-			request.Header.ConnectionID = 3
-			current, err := client.OpenMailboxStream(ctx, request, func() {})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer current.Close()
-			message, err := current.Recv()
-			if err != nil || message.Seq != 1 || string(message.Payload) != "keep across failed restore" {
-				t.Fatalf("restored downlink: %+v %v", message, err)
-			}
-		})
+	if mailbox.SessionCount() != 1 {
+		t.Fatal("failed restore deleted original mailbox")
+	}
+	request.Header.ConnectionID = 3
+	current, err := client.OpenMailboxStream(ctx, request, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	message, err := current.Recv()
+	if err != nil || message.Seq != 1 || string(message.Payload) != "keep across failed restore" {
+		t.Fatalf("restored downlink: %+v %v", message, err)
 	}
 }
 

@@ -36,7 +36,7 @@ func newDiscovery(ctx context.Context, config discovery.EtcdConfig, appID string
 	return &discoveryRuntime{
 		Runtime: runtime,
 		client:  client,
-		// 发号写入不得影响 Discovery 根前缀的槽位容量 CAS。
+		// 发号键独立于成员目录，避免发号触发成员 Watch。
 		sessionIDKey: strings.TrimSuffix(config.Prefix, "/instances") + "-session-ids/issuer",
 	}, nil
 }

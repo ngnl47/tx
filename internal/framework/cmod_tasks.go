@@ -7,7 +7,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/ngnl47/tx/internal/taskqueue"
-	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/tasks"
 )
 
@@ -21,8 +20,8 @@ type taskRuntime struct {
 	recoveryWorker   *taskqueue.Worker
 }
 
-func (r *taskRuntime) Publish(ctx context.Context, id actor.Identity, delivery actor.Delivery) error {
-	data, err := json.Marshal(taskqueue.Task{Identity: id, Delivery: delivery})
+func (r *taskRuntime) Publish(ctx context.Context, message tasks.Message) error {
+	data, err := json.Marshal(message)
 	if err != nil {
 		return err
 	}
@@ -32,14 +31,14 @@ func (r *taskRuntime) Publish(ctx context.Context, id actor.Identity, delivery a
 
 func (server *Server) tasksCMod() CMod {
 	return &builtInCMod{
-		spec: CModSpec{ID: CModTaskQueue, Requires: []CModID{CModActor}},
+		spec: CModSpec{ID: CModTaskQueue},
 		validate: func(CModContext) error {
 			c := server.config.TaskQueue
 			if c.URL == "" || c.Stream == "" || c.Subject == "" {
 				return errors.New("tasks: URL, stream and subject required")
 			}
-			if c.Consumer != "" && (c.DeadLetter == "" || c.Timeout <= 0) {
-				return errors.New("tasks: consumer requires dead letter subject and timeout")
+			if c.Consumer != "" && (c.DeadLetter == "" || c.Timeout <= 0 || c.Handle == nil) {
+				return errors.New("tasks: consumer requires handler, dead letter subject and timeout")
 			}
 			return nil
 		},
@@ -97,7 +96,7 @@ func (server *Server) tasksCMod() CMod {
 			if err != nil {
 				return err
 			}
-			r.consumer, err = taskqueue.Prepare(consumer, infoConsumer, taskqueue.Processor{Actor: server.runtime.actor, JetStream: r.js, DeadLetter: config.DeadLetter, Timeout: config.Timeout})
+			r.consumer, err = taskqueue.Prepare(consumer, infoConsumer, taskqueue.Processor{Handle: config.Handle, JetStream: r.js, DeadLetter: config.DeadLetter, Timeout: config.Timeout})
 			if err != nil {
 				return err
 			}

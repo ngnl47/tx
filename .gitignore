@@ -33,3 +33,9 @@ go.work.sum
 
 # macOS
 .DS_Store
+
+# 本地实施工作快照
+/.superpowers/sdd/
+
+# Due 运行日志；验收证据仍按文件维护
+**/log/due.log*

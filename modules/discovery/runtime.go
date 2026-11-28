@@ -12,17 +12,13 @@ import (
 
 const runtimeWatchRetryDelay = time.Second
 
-// Runtime 管理当前进程的服务实例租约、服务目录和稳定槽位目录。
+// Runtime 管理当前进程的服务实例租约和成员目录。
 type Runtime struct {
-	registry        runtimeRegistry
-	registration    runtimeRegistration
-	persistentSlots runtimeSlotStore
-	directory       *ServiceDirectory
-	slotDirectory   *SlotDirectory
-	slots           *CachedSlotStore
-	ownership       *SlotOwnership
-	identity        RuntimeIdentity
-	instance        Instance
+	registry     runtimeRegistry
+	registration runtimeRegistration
+	directory    *ServiceDirectory
+	identity     RuntimeIdentity
+	instance     Instance
 
 	// Watch 就绪通知与最终错误分别同步。
 	watchMu      sync.Mutex
@@ -53,12 +49,6 @@ type runtimeRegistration interface {
 	Instance() Instance
 }
 
-type runtimeSlotStore interface {
-	SlotStore
-	VersionedSlotReader
-	Watch(context.Context, *SlotDirectory) error
-}
-
 // NewRuntime 创建并持有 etcd 客户端，注册运行身份并创建只读缓存目录。
 func NewRuntime(ctx context.Context, config EtcdConfig, appID string, descriptor Instance) (*Runtime, error) {
 	registry, err := NewEtcdRegistry(ctx, config)
@@ -82,36 +72,23 @@ func newRuntimeWithRegistry(ctx context.Context, registry *EtcdRegistry, appID s
 	if err != nil {
 		return nil, errors.Join(err, registry.Close())
 	}
-	runtime, err := newRuntime(registry, registration, registry.Slots())
+	runtime, err := newRuntime(registry, registration)
 	if err != nil {
 		return nil, errors.Join(err, registration.Close(context.WithoutCancel(ctx)), registry.Close())
 	}
 	return runtime, nil
 }
 
-func newRuntime(registry runtimeRegistry, registration runtimeRegistration, slots runtimeSlotStore) (*Runtime, error) {
+func newRuntime(registry runtimeRegistry, registration runtimeRegistration) (*Runtime, error) {
 	directory := NewServiceDirectory()
-	slotDirectory := NewSlotDirectory()
-	cachedSlots, err := NewCachedSlotStore(slots, slotDirectory)
-	if err != nil {
-		return nil, err
-	}
-	ownership, err := NewSlotOwnership(slots, directory)
-	if err != nil {
-		return nil, err
-	}
 	runtime := &Runtime{
-		registry:        registry,
-		registration:    registration,
-		persistentSlots: slots,
-		directory:       directory,
-		slotDirectory:   slotDirectory,
-		slots:           cachedSlots,
-		ownership:       ownership,
-		identity:        registration.Identity(),
-		instance:        registration.Instance(),
-		watchChanged:    make(chan struct{}),
-		done:            make(chan struct{}),
+		registry:     registry,
+		registration: registration,
+		directory:    directory,
+		identity:     registration.Identity(),
+		instance:     registration.Instance(),
+		watchChanged: make(chan struct{}),
+		done:         make(chan struct{}),
 	}
 	go runtime.waitRegistration()
 	return runtime, nil
@@ -159,35 +136,9 @@ func (runtime *Runtime) Directory() *ServiceDirectory {
 	return runtime.directory
 }
 
-// Slots 返回稳定逻辑槽位的只读缓存。写入必须使用权威存储或本实例认领能力。
-func (runtime *Runtime) Slots() SlotReader {
-	if runtime == nil {
-		return nil
-	}
-	return runtime.slots
-}
-
-// AuthoritativeSlots 提供首次分配、加载校验和交接复核所需的权威存储。
-// 复用当前运行时的连接；普通消息路由继续使用 Slots 的 Watch 缓存。
-func (runtime *Runtime) AuthoritativeSlots() SlotStore {
-	if runtime == nil {
-		return nil
-	}
-	return runtime.persistentSlots
-}
-
-// Ownership 返回本运行时装配的归属能力，内部使用权威存储和同一成员目录。
-// 调用方无需选择缓存/持久层，也不取得连接生命周期所有权。
-func (runtime *Runtime) Ownership() *SlotOwnership {
-	if runtime == nil {
-		return nil
-	}
-	return runtime.ownership
-}
-
-// Watch 持续维护实例与槽位目录。任一 Watch 中断都会同时废弃两份快照并重建。
+// Watch 持续维护成员目录。Watch 中断会废弃当前快照并重建。
 func (runtime *Runtime) Watch(ctx context.Context) error {
-	if runtime == nil || runtime.registry == nil || runtime.directory == nil || runtime.persistentSlots == nil || runtime.slotDirectory == nil {
+	if runtime == nil || runtime.registry == nil || runtime.directory == nil {
 		return errors.New("discovery runtime: dependencies are not configured")
 	}
 	for {
@@ -209,57 +160,41 @@ func (runtime *Runtime) Watch(ctx context.Context) error {
 }
 
 func (runtime *Runtime) watchOnce(ctx context.Context) error {
-	watchCtx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// 每轮使用独立写入入口；失效与快照发布共享同一把锁，阻止迟到写入。
-	active, servicesReady, slotsReady := true, false, false
-	services, slots := NewServiceDirectory(), NewSlotDirectory()
-	publish := func(apply func() error, ready *bool) error {
+	// 每轮独立发布入口，失效与发布共用锁，拒绝旧轮次的迟到快照。
+	active := true
+	services := NewServiceDirectory()
+	services.publish = func(values []Instance) error {
 		runtime.watchMu.Lock()
 		defer runtime.watchMu.Unlock()
-		if !active || watchCtx.Err() != nil {
+		if !active || ctx.Err() != nil {
 			return context.Canceled
 		}
-		if err := apply(); err != nil {
+		if err := runtime.directory.Replace(values); err != nil {
 			return err
 		}
-		*ready = true
-		if servicesReady && slotsReady && !runtime.watchReady {
+		if !runtime.watchReady {
 			runtime.watchReady = true
 			close(runtime.watchChanged)
 			runtime.watchChanged = make(chan struct{})
 		}
 		return nil
 	}
-	services.publish = func(values []Instance) error {
-		return publish(func() error { return runtime.directory.Replace(values) }, &servicesReady)
-	}
-	slots.publish = func(values []SlotAssignment, revision int64) error {
-		return publish(func() error { return runtime.slotDirectory.ReplaceSnapshot(values, revision) }, &slotsReady)
-	}
-	slots.publishChanges = func(changes []slotChange, revision int64) error {
-		return publish(func() error { return runtime.slotDirectory.applyChanges(changes, revision) }, &slotsReady)
-	}
-	results := make(chan error, 2)
-	go func() { results <- runtime.registry.Watch(watchCtx, services) }()
-	go func() { results <- runtime.persistentSlots.Watch(watchCtx, slots) }()
-	first := <-results
+	err := runtime.registry.Watch(ctx, services)
 	runtime.watchMu.Lock()
 	active = false
 	runtime.watchReady = false
 	runtime.directory.Invalidate()
-	runtime.slotDirectory.Invalidate()
 	close(runtime.watchChanged)
 	runtime.watchChanged = make(chan struct{})
 	runtime.watchMu.Unlock()
-	cancel()
-	second := <-results
-	return errors.Join(first, second)
+	return err
 }
 
-// WaitReady 等待当前有效 Watch 轮次的服务实例和逻辑槽位快照同时就绪。
+// WaitReady 等待当前有效 Watch 轮次的成员快照就绪。
 func (runtime *Runtime) WaitReady(ctx context.Context) error {
-	if runtime == nil || runtime.directory == nil || runtime.slotDirectory == nil {
+	if runtime == nil || runtime.directory == nil {
 		return errors.New("discovery runtime: dependencies are not configured")
 	}
 	for {

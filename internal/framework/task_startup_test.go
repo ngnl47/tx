@@ -58,7 +58,7 @@ func TestTaskRecoveryPolicyFailsDuringCModPreparation(t *testing.T) {
 	}
 	root := lifecycle.NewWaitGroupContext(ctx)
 	defer func() { root.Cancel(); root.Wait() }()
-	app := &Server{runtime: &runtime{lifecycle: root}, config: Config{TaskQueue: tasks.Config{URL: url, Stream: name, Subject: name, Consumer: "worker", DeadLetter: name + ".dead", Timeout: time.Second, RecoveryStream: name + "_events", RecoveryConsumer: "recovery"}}}
+	app := &Server{runtime: &runtime{lifecycle: root}, config: Config{TaskQueue: tasks.Config{Handle: func(context.Context, tasks.Message) error { return nil }, URL: url, Stream: name, Subject: name, Consumer: "worker", DeadLetter: name + ".dead", Timeout: time.Second, RecoveryStream: name + "_events", RecoveryConsumer: "recovery"}}}
 	mod := app.tasksCMod()
 	defer mod.(CModStopper).Stop(context.Background())
 	if err := mod.Start(nil); err == nil || !strings.Contains(err.Error(), "without max deliver") {

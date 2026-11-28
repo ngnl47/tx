@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/ngnl47/tx/modules/actor"
+	"github.com/ngnl47/tx/modules/tasks"
 )
 
 type taskMessage struct {
@@ -20,39 +20,33 @@ type taskMessage struct {
 func (m *taskMessage) Data() []byte                    { return m.data }
 func (m *taskMessage) DoubleAck(context.Context) error { m.acked = true; return nil }
 
-type taskCaller func(context.Context, actor.Identity, actor.Delivery) (actor.Result, error)
-
-func (f taskCaller) Call(ctx context.Context, id actor.Identity, d actor.Delivery) (actor.Result, error) {
-	return f(ctx, id, d)
-}
-
-func TestProcessorMarksTaskAndWaitsForCompletion(t *testing.T) {
+func TestProcessorWaitsForCompletion(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "completed", true: "failed"}[fail], func(t *testing.T) {
-			data, err := json.Marshal(Task{Identity: actor.Identity{Type: "role", ID: "1"}, Delivery: actor.Delivery{Origin: actor.OriginClient, MessageType: "custom.business"}})
+			data, err := json.Marshal(tasks.Message{UID: 1, Name: "custom.business", Payload: []byte{0, 255, 42}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			msg := &taskMessage{data: data}
-			entered := make(chan actor.Delivery, 1)
+			entered := make(chan tasks.Message, 1)
 			release := make(chan struct{})
 			want := errors.New("业务失败")
-			p := Processor{Timeout: time.Second, Actor: taskCaller(func(ctx context.Context, _ actor.Identity, d actor.Delivery) (actor.Result, error) {
+			p := Processor{Timeout: time.Second, Handle: func(ctx context.Context, d tasks.Message) error {
 				entered <- d
 				select {
 				case <-release:
 				case <-ctx.Done():
-					return actor.Result{}, ctx.Err()
+					return ctx.Err()
 				}
 				if fail {
-					return actor.Result{}, want
+					return want
 				}
-				return actor.Result{Completed: true}, nil
-			})}
+				return nil
+			}}
 			done := make(chan error, 1)
 			go func() { done <- p.Process(context.Background(), msg, time.Hour) }()
 			d := <-entered
-			if d.Origin != actor.OriginTask || d.MessageType != "custom.business" {
+			if d.UID != 1 || d.Name != "custom.business" {
 				t.Errorf("投递来源或业务名称错误: %+v", d)
 			}
 			if msg.acked {

@@ -90,7 +90,9 @@ func (host *serviceHost) initServices(ctx context.Context, services []Service) e
 			}
 			return ingress.Enter()
 		})
-		if err := service.Init(newServiceContextWithTasks(host.runtime, admission, serviceTasks)); err != nil {
+		serviceContext := newServiceContextWithTasks(host.runtime, admission, serviceTasks).(*serviceContext)
+		serviceContext.service = spec.Name
+		if err := service.Init(serviceContext); err != nil {
 			phase.set(lifecycle.ServiceInitializing, err)
 			startErr := fmt.Errorf("framework: initialize service %q: %w", spec.Name, err)
 			host.started = append(host.started, current)

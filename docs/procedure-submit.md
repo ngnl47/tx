@@ -64,4 +64,4 @@ tx、txgen、txgame/server、txgameslg/server 的 `go test ./...` 均通过。tx
 
 64/8192 的[真实业务本地验收](https://github.com/ngnl47/txgameslg/blob/main/docs/procedure-submit-acceptance.md)使用 SLG 背包领奖、生成 GD、EntityCache 和真实 Mongo，验证有限批次成功、排水与最终写回；不代表持续过载或集群吞吐验收。
 
-当前整合版本的[本地正式包滚动验收](procedure-rollout-acceptance.md)已通过 txgame、SLG Role 和 World 三轮 99.99% 核验；角色流量仍是同步 Call，不能作为集群滚动期间异步队列排水的证明。
+同步 Call 的验收结果不能作为集群滚动期间异步 Submit 队列排水的证明；大量 Submit 的部署验收须单独确定负载与关闭边界。
