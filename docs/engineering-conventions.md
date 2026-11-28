@@ -11,7 +11,7 @@
 
 - tx 提供通用契约和运行时；业务身份、玩法、合服规则及项目组合留在应用。txgen 负责输入校验与生成，不承接数据库和事务运行时。
 - 依赖只能由示例指向 tx。tx 的代码、测试、Go 模块及构建工具不引用示例源码或资产；真实业务回归放在 txgame。临时原型使用独立夹具，并在相应正式替换批次转为回归或删除。
-- 生成错误修改输入或模板，并验证完整生成包，不能手改 server/gen 或客户端生成产物。txgameslg/txclientslg 不再参与活动生成和回归。
+- 生成错误修改输入或模板，并验证完整生成包，不能手改 server/gen 或客户端生成产物。活动示例为 txgame/txclient。
 - 不以统一外观为由删除确有语义差异的路径或必要 SPI；不为少传一个 ctx 引入隐式协程变量、可选 ctx 或第二套 GD 查询包装。
 
 依据：[层级与 API](architecture_audit_standard.md#依赖层级基线)、[txgame AGENTS](https://github.com/ngnl47/txgame/blob/master/AGENTS.md)。
@@ -108,7 +108,7 @@
 - 同一 UID 可绑定同一服务 Node 上的不同 Kind，邮箱和状态仍独立。通信入口就绪不等于业务实例存在；Room 的创建、结束与容量选择由应用负责。等待取消不撤销已经开始的加载，不自动重派或重投。
 - Actor 的 Call、Tell 及可靠任务按各自确认语义检查；同实例本地邮箱、跨实例 due、JetStream 持久任务不能混为一种保证。发送成功不普遍代表远端业务成功。
 - RPC 发送能力及其封装沿用 Call、Tell 关键词；传输交给 Due 原生能力，tx 不另建 CallStream / TellStream 业务接口，不另造 Enqueue 一类业务调用名。生成的业务方法保留业务名称，通过 GoDoc 标明模式及等待边界。普通业务不再提供额外接纳确认或 Future；会话接入、撤销、关闭仍使用各自明确的控制确认，可靠任务仍按持久化发布与业务消费区分。接收分派、邮箱操作、Procedure Submit、事件及可靠任务发布按各自职责命名，不冒充 RPC 语义。
-- UpSeq 止于 Agent 当前连接，上行不确认/重放；下行 Ack 用于邮箱裁剪。业务请求关联标识不承担传输排序、去重或全局完成顺序。
+- Due 请求 Seq 关联响应，不承担业务去重或跨实体完成排序；普通业务请求不自动重投。SID DownSeq 独立编号，累计 Ack 仅裁剪已处理的邮箱下行。
 
 依据：[会话与投递设计](design.md)、[Actor 生命周期](service-actor-lifecycle.md)、[通用放置](actor-placement.md)。
 
@@ -129,8 +129,8 @@
 仓库内入口为 [tx-contract-review](../.agents/skills/tx-contract-review/SKILL.md)。安装到 Codex 技能目录后可使用：
 
 ```text
-$tx-contract-review 检查 tx、txgameslg 当前未提交变更，只报告问题。
-$tx-contract-review 检查 txgameslg/server/services/slggame 的 GD 使用与 Procedure 边界。
+$tx-contract-review 检查 tx、txgame 当前未提交变更，只报告问题。
+$tx-contract-review 检查 txgame/server/services/game 的 GD 使用与 Procedure 边界。
 ```
 
 默认检查用户指定范围；未指定则检查当前工程暂存、未暂存及未跟踪文件，不自动扩展到所有兄弟仓库。审查报告引用 EC 编号、文件行号、触发路径和影响；不以关键词命中直接判错。无问题时说明已查范围与未验证项，不宣称穷尽正确性。Skill 只读，修复、启动依赖或压力测试另行遵循用户授权。
@@ -139,5 +139,5 @@ $tx-contract-review 检查 txgameslg/server/services/slggame 的 GD 使用与 Pr
 
 - 进程作为一个有序依赖组登记，Node 和其存储不再各自交给 Container 并行关闭；不提供单服务停止或服务级事务 Scope。各服务保留收尾回调，共享 Procedure 排空后才允许任一服务最终 Flush。普通 Tell 未开始的消息允许丢弃；已开始 Handler、已接纳 Procedure、待写数据必须排水。
 - Run 不重试整轮 Stop。一次关闭共用绝对截止时间，数据所有者有限重试未确认记录；已成功记录不重写。
-- Container 超时不证明原 Hook 已返回，Destroy 不提前释放依赖。最终错误保留具体记录与原因，入口非零退出；两组业务正式入口的迁移按主线计划推进。
-- due 无返回值的 Destroy 所记录的注销失败也须传回入口。两组应用的 Registry 适配保留原始错误与节点身份，由 CModShutdownReporter 在关闭或启动回滚返回前只读汇总；不重复注销、不改变 Watch/租约策略，也不为获取结果提前释放待写数据。
+- Container 超时不证明原 Hook 已返回，Destroy 不提前释放依赖。最终错误保留具体记录与原因，入口非零退出。
+- due 无返回值的 Destroy 所记录的注销失败也须传回入口。txgame 的 Registry 适配保留原始错误与节点身份，由 CModShutdownReporter 在关闭或启动回滚返回前只读汇总；不重复注销、不改变 Watch/租约策略，也不为获取结果提前释放待写数据。

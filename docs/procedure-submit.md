@@ -54,14 +54,16 @@ Future.Done/Await 表示事务、同步后续过程和事务资源清理结束�
 
 正常关闭和启动失败都等待已接纳工作。Init 回滚先等待 Procedure，超时保留已初始化及当前失败服务，后续 Stop 重试；原 Tasks 的 Cancel → Stop 资源 → Wait 顺序保留。未启动 Actor 的失败清理也不能忽略 CMod 排水错误而关闭依赖。清理回调 panic 仍尝试释放其他引用，提交后异常保留已提交标识。
 
-## 本地验收范围
+## 验收入口与既有证据
 
 核心测试覆盖执行/接纳容量分离、并发提交、FIFO 出队、排队过期释放且不执行业务、父取消、Await、同步后续过程及排水。写回测试通过实际排队任务验证提交登记、回滚、落盘失败保留 pending 与恢复后写回；组件测试验证最终写回晚于排队与运行任务结束。保留启动失败资源保护测试。
 
-tx、txgen、txgame/server、txgameslg/server 的 `go test ./...` 均通过。txn、tests、framework 中 Submit、ProcedureDrain、AfterCommit 和初始化回滚的定向 `-race -count=3` 通过。队列与配置新增契约均先通过失败测试确认缺口，再完成实现。独立 ponytail-review 未发现需修复项，四个工程 diff 检查通过。
+原队列实现批次记录了 tx、txgen、txgame/server、txgameslg/server 的 `go test ./...` 通过；这是当时构建的结果，不是当前版本全包验证。txn、tests、framework 中 Submit、ProcedureDrain、AfterCommit 和初始化回滚的定向 `-race -count=3` 通过。队列与配置新增契约均先通过失败测试确认缺口，再完成实现。独立 ponytail-review 未发现需修复项，四个工程 diff 检查通过。
 
 上述队列实现批次未显式启用外部依赖专项测试，默认跳过不计为通过；该批未运行云端或完整滚动集群。[本地短时突发验证](procedure-submit-burst.md) 已完成 27 组各三轮：当前默认按配置决策调整为 64/8192；原负载验证覆盖接纳额度 256/1024/4096，未覆盖 8192 的合成负载对照。结果明确 I/O 突发收益、热点锁限制及扩大队列的延时代价；不将模拟负载结果作为生产最优值或集群吞吐证明。
 
-64/8192 的[真实业务本地验收](https://github.com/ngnl47/txgameslg/blob/main/docs/procedure-submit-acceptance.md)使用 SLG 背包领奖、生成 GD、EntityCache 和真实 Mongo，验证有限批次成功、排水与最终写回；不代表持续过载或集群吞吐验收。
+原 SLG 构建中 64/8192 的[有限业务验收](https://github.com/ngnl47/txgameslg/blob/main/docs/procedure-submit-acceptance.md)使用 SLG 背包领奖、生成 GD、EntityCache 和真实 Mongo，验证有限批次成功、排水与最终写回；不代表持续过载或集群吞吐验收。
+
+当前应用与普通包使用入口见 [txgame 验收导航](../../txgame/docs/acceptance/README.md)，当前结果见 [交付基线](acceptance/due-v268-delivery-baseline-20261128.md)。旧 SLG 结果仅作为对应构建的证据，不作为应用接入指南。
 
 同步 Call 的验收结果不能作为集群滚动期间异步 Submit 队列排水的证明；大量 Submit 的部署验收须单独确定负载与关闭边界。

@@ -178,3 +178,7 @@ Due fork 使用 `due-for-tx` 独立仓库：`main` 保留官方 v2.6.8（`75fb21
 4. 按工程汇总待提交内容，由用户提交；不合并 Due main、不进入新功能或压测。
 
 当前状态：两轮通过，合启保留 600 秒 Fusion 延迟并完成两个角色的最终 Mongo 读回；19 条进程退出记录均为 0。构建、结果与适用边界见 [升级补验](../../txgame/docs/acceptance/due-v268-package-20261128.md)。
+
+## 交付基线与下一阶段
+
+四工程已提交的 [交付基线](acceptance/due-v268-delivery-baseline-20261128.md)记录提交号、普通包摘要与验收索引。后续 [客户端协议、txbot 与 KCP 分批评审](client-protocol-txbot-plan.md)独立维护；当前仅评审，建议先确认 P0 声明与产物契约，不重开 N2/N3、不直接开展压测。

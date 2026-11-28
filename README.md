@@ -4,7 +4,7 @@
 
 # tx
 
-`tx` 是 Go 游戏后端运行时基础库，提供 Actor 与集群归属、客户端上下行、GD 存取、事务、缓存和优雅关闭。项目选择所需能力、实现业务协议与策略，再组合成自己的服务。统一的 `server` 入口提供服务声明与 CMod 按需装配。活动示例 txgame 已迁移到该入口，Bee/Ant 旧门面已删除。
+`tx` 是以 Due 为基座的 Go 游戏后端增强库。Due 提供 Gate node、业务 Node、原生 Actor、服务发现、定位与通信；tx 补充 SID 邮箱与短断回放、GD/GDView、Procedure、EntityCache、WriteBack、Fusion、可靠任务及进程收尾。应用通过统一的 `server` 入口声明服务，按需装配 CMod，并实现业务协议和玩法。
 
 ## 第一次阅读
 
@@ -15,10 +15,10 @@
 | 定义 GD、命令、配置并生成代码 | [txgen](https://github.com/ngnl47/txgen/blob/main/README.md)、[txconfig](https://github.com/ngnl47/txconfig/blob/main/README.md) |
 | 查公共 API、配置字段与低层示例 | [API 参考](docs/api-reference.md) |
 | 检查实现是否符合团队约定 | [工程约定](docs/engineering-conventions.md)、[审计标准](docs/architecture_audit_standard.md) |
-| 确认已完成能力与下一阶段验收 | [当前计划](docs/IMPLEMENTATION_PLAN.md)、[N2/N3 总表](docs/due-native-routing-plan.md) |
+| 确认已完成能力与下一阶段计划 | [当前计划](docs/IMPLEMENTATION_PLAN.md)、[N2/N3 总表](docs/due-native-routing-plan.md) |
 | 升级 Due 时核对增强与修复 | [fork 保留清单](docs/due-fork-retention.md)、[官方示例对比](docs/due-official-examples-review.md) |
 
-当前活动示例为 txgame/txclient，包含受管数据与 Room 场景；不覆盖长期 World 运行。
+当前活动示例为 txgame/txclient，统一展示受管角色数据、Procedure 与短时 Room actor 玩法，不按“有状态/无状态”拆成两套工程。长期大世界运行、KCP 直连和 txbot 属于后续范围。运行时依赖使用 [due-for-tx](https://github.com/ngnl47/due-for-tx) 的 `feature/tx-integration`；该仓库 main 保留官方 v2.6.8，不能替代集成分支。
 
 ## 最小系统模型
 
@@ -27,10 +27,10 @@
 ```mermaid
 sequenceDiagram
     participant C as 客户端
-    participant L as Login
-    participant A as due Gate
+    participant L as Login 服务
+    participant A as Gate node
     participant Q as Gate 内嵌邮箱
-    participant G as Game（AccountActor / Role Actor）
+    participant G as Game node（Account / Role actor）
     C->>L: 认证、选服
     L-->>C: 已确认角色列表、账号接入票据、Gate 地址
     C->>A: Handshake(账号票据)
@@ -38,7 +38,7 @@ sequenceDiagram
     opt 客户端显式建角
         C->>A: CreateRole(name)
         A->>G: AccountAt(验票所得目标账号).CreateRole
-        G->>G: AccountActor 分配或复用 RoleID，写 GDUser.PendingRoles
+        G->>G: Account actor 分配或复用 RoleID，写 GDUser.PendingRoles
         G->>G: RoleAt(RoleID).CompleteCreation，幂等创建 GDRole
         G->>G: 确认 GDUser.Roles，清除对应 Pending
         G-->>A: 已建角色编号
@@ -50,10 +50,13 @@ sequenceDiagram
     A->>A: 分配 SessionID，绑定身份，准备恢复凭据
     A->>Q: 校验 TicketOrder，接入 SID 并绑定 CID
     Q-->>A: 本地接入就绪
+    A->>G: 内部 Role.Enter，准备角色并更新 Gate/CID 绑定
+    G-->>A: 准备完成
     A-->>C: Ready(roleID、sessionID、recoveryCredential)
     C-)A: 常规上行
-    A-)G: 投递业务 Actor
-    G-)Q: 发布业务响应或通知
+    A-)G: Due Route、BindActor / Context.Next
+    G-)A: Due Response / Push / 频道
+    A->>Q: 下行委托写入 SID 邮箱
     Q-)A: 从当前 SID 邮箱读取下行
     A-)C: DownMsg
     C-)A: 已处理的下行 Ack
@@ -64,18 +67,18 @@ sequenceDiagram
 
 业务服务还可以使用以下能力，它们不属于每次客户端请求都必须经过的步骤：
 
-- **内部 Actor 调用**：同实例直接投递本地邮箱，跨实例使用 due（Tell 走 Node 投递，Call 走 gRPC 服务）；NATS 只保留本轮未迁移的控制面。
+- **内部 Actor 调用**：使用 Due 的 Tell/Call 与原生 Actor 邮箱；Game node 与 Pvp node 即使合启也保留独立 NID，跨 Node 路径与拆分部署一致。NATS JetStream 只用于可靠任务。
 - **可靠任务**：经 JetStream 持久发布，由消费者调用 Actor。
 - **数据存取**：通过生成的 GD/Store 使用 Redis、Mongo 或 Fusion 路径。
 
 ### 职责边界
 
-- Login 业务流程、业务身份、排行榜、定时结算、合服和 World 归属规则在应用侧。
-- `Ready` 表示本地会话接入和内部 Role.Enter 准备完成，不表示后续所有业务快照均已到达；重连仅恢复邮箱下行，不自动重投业务请求。登录、借号、顶号与退出流程见[会话设计](docs/design.md#客户端协议与-agent)，两组发布包入口见[实施计划](docs/IMPLEMENTATION_PLAN.md)。
-- tx 负责通用寻址、连接、准入、邮箱、事务与资源收尾，不从消息名称推断业务权限。
-- 同一进程可以组合多个 Service，共享启用的 CMod 和连接；每个 Actor 的邮箱与状态仍独立。
+- Login 业务流程、业务身份、排行榜、定时结算、合服和玩法实例的创建/结束规则在应用侧。
+- `Ready` 表示本地会话接入和内部 Role.Enter 准备完成，不表示后续所有业务快照均已到达；重连仅恢复邮箱下行，不自动重投业务请求。登录、借号、顶号与退出流程见[会话设计](docs/design.md#客户端协议与-gate-node)，txgame 普通包入口见[实施计划](docs/IMPLEMENTATION_PLAN.md)。
+- Due 负责原生寻址、连接和 Actor 分派；tx 补充会话、事务和资源收尾，业务校验权限，不从消息名称推断权限。
+- 同一进程可以组合多个 Service。共享 CMod 按需复用，CModNode 按服务独立装配；排水以进程为单位。
 - Actor 不等于 GD 缓存条目，卸载 Actor 不等于删除数据库或回收全部实体缓存。
-- 指定宿主的应用使用 `CModLocalAssignments().Claim` 认领本实例槽位，再加载业务对象；tx 处理 CAS、成员与容量校验及本地目录合并，应用无需自连控制面。规则见 [显式槽位登记](docs/design.md#显式槽位登记与-etcd-更新)。
+- Role actor 按需创建并驻留至 Node 关闭；Room actor 随业务结束显式销毁。实体首次绑定、旧归属清理与正常退出确认见 [归属契约](docs/actor-placement.md)。
 
 ## 包结构
 
@@ -83,18 +86,18 @@ sequenceDiagram
 tx/
 ├── server/         # [L3] 统一服务声明、CMod 视图与服务级 due Node
 ├── runtime/        # 操作范围中的 Actor、存储、Procedure 访问
-├── modules/        # Actor、Agent、MsgQ、Discovery、事务、缓存等组件
+├── modules/        # Due Actor 增强、接入身份、SID 邮箱、发现、事务与缓存
 ├── etcd/           # etcd 通用原语
 ├── sessionid/      # 独立 SessionID 分配器
 ├── storage/        # Redis / Mongo / Fusion 及文档能力
 ├── meta/           # GD 元数据
 ├── change/         # 字段级变更内核
-├── protocol/       # 命令哈希、路由键、身份与 BON
+├── protocol/       # 命令哈希、身份与 BON
 ├── component/      # 组件依赖拓扑
 ├── lifecycle/      # 准入与生命周期
 ├── log/            # 日志封装
 ├── metrics/        # Prometheus 封装
-├── internal/       # 门面共用的装配、宿主和传输实现
+├── internal/       # 进程装配、资源管理与可靠任务实现
 └── cmd/            # 运维工具与固定版本协议生成入口
 ```
 
@@ -104,11 +107,11 @@ tx/
 
 1. 在项目 `gen/` 定义 GD 与统一 cmd，使用 txgen 输出 `server/gen/data`、`server/gen/cmd` 和客户端代码。
 2. 项目解析配置，组装 `server.Config`；服务显式声明 CMod，不由 GD 注解推导。
-3. 用完整注册表声明各服务和 Actor 类型，在 Setup 绑定项目基础设施；只启动当前进程选中的服务。
-4. 各服务 Init 组合 Module 与共享 Handler，必要时在 Start 中加载指定 Actor 并等待 Ready。
+3. 用完整注册表声明各服务及其 Node，在 Setup 绑定项目基础设施；只启动当前进程选中的服务。
+4. 各服务 Init 组合 Module 与共享 Handler，通过生成接口按需创建原生 Actor；必要的启动工作在 Start 中完成。
 5. 使用显式 ctx 的生成 GD 入口和生成 Actor 调用器；不要在业务方法中创建数据库连接。
 
-以下组合根片段中的 `data`、`config`、`services` 来自项目；完整可运行入口在两组示例的 `server/internal/app` 与 `server/cmd/server`：
+以下组合根片段中的 `data`、`config`、`services` 来自项目；完整可运行入口在txgame 的 `server/internal/app` 与 `server/cmd/server`：
 
 ```go
 app, err := server.New(config).
@@ -125,9 +128,9 @@ return app.Run(ctx, server.RunOptions{
 })
 ```
 
-`InstanceEndpoint` 发布内部 RPC 地址；`InstanceEndpoints` 可另外发布具名的客户端 TCP/WebSocket 等地址。每次启动生成新的 `AppID-UUID` 形式 InstanceID，同进程子服务共用，业务按不透明身份使用，不用 RoleID、ServerID 或 WorldID 替代。
+`InstanceEndpoint` 发布内部 RPC 地址；`InstanceEndpoints` 可另外发布具名的客户端公开地址；txgame 使用 `gate.ws`。每次启动生成新的 `AppID-UUID` 形式 InstanceID，同进程子服务共用，业务按不透明身份使用，不用 RoleID、ServerID 或 WorldID 替代。
 
-Gate 在选角成功后通过 `CModSessionID().AllocateSessionID(ctx)` 为每个新 Session 独立写入 etcd，以成功响应的 revision 作为编号，保持 `0 < id <= 2^53-1`。断线恢复沿用原编号；发号不编码 InstanceID，也不申请 work slot。成员租约和 Actor 逻辑槽位继续分别管理存活与归属。派生发号键、取消/空号、首次切换与恢复要求见 [运行身份与发号](docs/design.md#运行身份与-sessionid)。
+Gate 在选角成功后通过 `CModSessionID().AllocateSessionID(ctx)` 为每个新 Session 独立写入 etcd，以成功响应的 revision 作为编号，保持 `0 < id <= 2^53-1`。断线恢复沿用原编号；发号不编码 InstanceID，也不申请 work slot。Due Registry 成员记录与 Locator 实体绑定分别管理存活和归属。派生发号键、取消/空号、首次切换与恢复要求见 [运行身份与发号](docs/design.md#运行身份与-sessionid)。
 
 部署 etcd 时配置自动历史压缩并监控容量；这属于依赖服务的运维要求，Login/Game 不承担历史清理。配置示例、Watch 恢复和碎片整理边界见 [etcd 使用与维护](docs/api-reference.md#etcd-使用与维护)。
 
@@ -140,7 +143,7 @@ Gate 在选角成功后通过 `CModSessionID().AllocateSessionID(ctx)` 为每个
 | 无共享缓存的 GD | `data.FindGD*(ctx, ...)` | Store 修改后显式 `db.Save(ctx, value)` |
 | 共享缓存只读 | `data.SnapshotGD*(ctx, ...)` | 返回独立快照，不作为保存入口 |
 | 共享缓存修改 | Procedure 内 `data.FindGD*(tx.Context(), ...)` | Store 修改，提交登记 WriteBack |
-| 独占 World | Mongo 原生游标加载 | 网格邮箱内修改与保存，排水最终刷盘 |
+| 应用独占数据（扩展用法） | 项目选择的存储读取入口 | 明确唯一所有者与收尾，不绕过共享缓存对象的事务边界 |
 
 `db` 是应用薄封装，不是 tx 强制要求的包名。共享缓存开关由生成配置选择，少数独占根使用 `@noEntityCache` 排除。GD、子对象和 map/slice 不能从事务逃逸后继续读写；普通查询使用安全快照。完整说明见 [执行上下文与 GD](docs/runtime-access.md)。
 
@@ -149,11 +152,11 @@ Procedure 使用 `txruntime.Call(ctx, p)` 执行根事务；子过程使用 `tx.
 ## 必须区分的成功边界
 
 - Gate 上行提交成功，不代表远端业务已经执行；取消上行确认和重放不取消下行 Ack。
-- UpSeq 只在 Gate 当前连接过滤旧号；MsgQ 用客户端 Ack 裁剪下行，没有跨服务的上行序号排序。
+- Due 请求 Seq 用于关联响应；SID 下行序号独立，累计 Ack 只裁剪邮箱。当前正式 Gate 不提供基于上行 Seq 的业务去重。
 - 普通业务 RPC 只保留 Call 与 Tell：Call 等待业务结果，Tell 不等待远端业务执行；二者均不保证持久化，也不自动重投。
 - Procedure 成功表示内存提交及 WriteBack 登记；Fusion 成功不表示 Mongo 已完成延迟回写。
 - 超时不证明操作未发生或 goroutine 已退出；不据此自动重投业务。
-- 正常排水等待已接纳工作和必要持久化，失败不能伪装成成功交接。
+- 正常排水允许丢弃尚未开始的普通 Tell；已开始 Handler、已接纳 Procedure 和待写数据完成收尾，失败不能伪装成成功交接。
 
 ## 开发与验证
 
@@ -168,6 +171,8 @@ go test -race ./modules/txn ./modules/entitycache ./modules/writeback
 
 [实施计划](docs/IMPLEMENTATION_PLAN.md)区分当前本地证据、待做联合验收和生产部署待办。历史云端 20/50 结果只证明当时构建与负载条件，不证明当前版本或长期稳态容量。
 
-当前 [Actor 放置](docs/actor-placement.md)与生命周期实现已接入条件路由修正、正常关闭释放，并依据本地测量将槽位 Watch 改为增量更新；首次加载和断流恢复仍使用完整快照。不包含业务重投或异常自动接管；控制面成本下降不等于业务吞吐已经提升。
+当前 [Actor 归属](docs/actor-placement.md)使用 Due Locator。旧 NID 已摘除且存在正常退出确认后才允许条件清理；不因成员缺席自动接管，不重投已发送业务请求。
+
+已提交源码、普通包摘要与验收适用范围见 [交付基线](docs/acceptance/due-v268-delivery-baseline-20261128.md)；后续协议输出、txbot 与 KCP 见 [分批评审](docs/client-protocol-txbot-plan.md)，尚未实施。
 
 设计与 README 维护现行方案；专题文档维护详细契约；有日期的报告保留原始条件。已完成施工步骤由 Git 历史追溯，不保留互相矛盾的多轮使用说明。

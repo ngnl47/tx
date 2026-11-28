@@ -34,7 +34,7 @@ executor := txruntime.Procedure(ctx)
 
 ### 统一 GD 实体访问
 
-`gen/config.yml` 的 `data.entityCache` 是生成期选项，缺省 false；txgame 为 false，txgameslg 为 true。少数独占根用 `@noEntityCache` 排除。运行期只有共享回收预算，不设置第二个缓存启停开关，也不登记逐 GD 的缓存。根 Store 文件内生成描述与 Snapshot，启用时增加 `entity_access.go`。缓存按描述与完整 `RecordKey` 区分身份；组合子服务共享同一应用的缓存，不同应用运行时独立。
+`gen/config.yml` 的 `data.entityCache` 是生成期选项，缺省 false；活动示例 txgame 配置为 true，受管 GDRole/GDLegion 在 Procedure 内访问。少数独占根用 `@noEntityCache` 排除。运行期只有共享回收预算，不设置第二个缓存启停开关，也不登记逐 GD 的缓存。根 Store 文件内生成描述与 Snapshot，启用时增加 `entity_access.go`。缓存按描述与完整 `RecordKey` 区分身份；组合子服务共享同一应用的缓存，不同应用运行时独立。
 
 ```text
 普通只读操作
@@ -147,7 +147,7 @@ CMod 只取得 `lifecycle.Tasks` 受限视图，其 Go 回调同样拿不到 Can
 
 启动阶段的框架错误应终止本次启动，不能开放业务准入或报告启动成功。失败清理用于释放已经取得的资源；有界等待和有限清理重试不代表恢复启动或继续运行部分子服务。运行期正常关闭仍须排空已接纳工作并完成持久化。
 
-一个 Server 运行时只有一份 Procedure CMod，各子服务共享事务运行时。当前实现未发现内置 CMod 或两组应用在 CMod.Start 中提交异步 Procedure；不将这一可构造的扩展场景列为已确认缺陷，也不据此增加专门的回滚机制。
+一个 Server 运行时只有一份 Procedure CMod，各子服务共享事务运行时。应用服务按依赖顺序借用该运行时；排水结束前保留写回所需的存储依赖。
 
 ### 启动错误传播与消费准备
 
