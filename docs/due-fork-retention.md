@@ -1,6 +1,6 @@
 # Due fork 当前保留清单
 
-本页维护当前 fork 的实际调用、测试与保留依据。2026-11-28 静态核对 `due-slow-client` 工作树相对基线 `2247a3dac9131748638ebf764d9b21e03b430e17` 的已跟踪差异及新增文件；不能只看 `git diff --stat` 而遗漏未跟踪文件。活动应用为 txgame/txclient。
+本页维护当前 fork 的实际调用、测试与保留依据。当前使用正式 v2.6.8（`75fb214d63bee63cde8e6363124c6fae2f32d37f`）作为 `due-for-tx` 基线，按相对该标签的完整差异核对扩展；不能只看未暂存的 `git diff --stat` 而遗漏已提交或新增文件。活动应用为 txgame/txclient。
 
 玩家入口使用 WS，业务下行由 SID 邮箱接管。下表其余用例不表示本轮重跑全部 fork，历史结果以各批报告为准。N3 已按普通包、当前专项与继承 N2 分类收口，见[证据总表](../../txgame/docs/acceptance/n3-entry-map.md)；本页不将既有用例成绩升级为本轮重跑，未压测。
 
@@ -87,3 +87,22 @@ N2 已于 2026-11-28 完成文档收口。上述证据覆盖各批实现和本�
 - 本轮修改文档的本地链接、两仓库 `git diff --check` 通过；按 ponytail-review 检查本轮删除与引用，未改生产实现、未删除当前能力断言。
 
 上述既有定向回归属于 N2 分批证据，不扩为当前构建的全包或性能结论；N3 普通包与独立专项另见[证据总表](../../txgame/docs/acceptance/n3-entry-map.md)。
+
+## v2.6.8 基线核对（2026-11-28）
+
+- 上游标签为正式发布版本，不跟踪移动中的官方 main。`due-for-tx/main` 保留官方 v2.6.8；tx 集成在 `feature/tx-integration`（`a55dceb0`）维护，本地依赖使用该集成分支。
+- 官方与集成补丁重叠的文件只有架构说明、`registry/etcd/registrar.go` 和 `registry.go`。保留官方 `WaitGroup.Go` 续租组织与 Watch 装配整理，不带回旧的 Add/Done 组织。
+- 官方已使 etcd Watch 重复 Stop 返回 nil，并为人工集成脚本增加 `integration` 标签；直接使用官方实现，未追加替代补丁。
+- SID 委托、绑定保留、原子首次绑定、发送前有限重定位、绑定关闭计数、动态端口、Redis Watch 取消和注销错误/期限契约尚无官方等效替代。保留清单不变，不为减少文件数删除有效能力。
+- 上游配置核心调整、依赖升级等按 v2.6.8 原样使用。活动工程声明同步 v2.6.8，继续通过本地 replace 使用 fork；不将旧普通包验收结果改记为升级后结果。
+
+本次升级的实际本地验证：
+
+- Due 根模块全包测试通过；Gate、Node、位置缓存、传输及配置核心 race 通过。TCP、WS、Redis Locator、gRPC 构建、vet、回归及 race 通过。根模块 vet 仅覆盖上述相关包，未重跑已有 `ReadRune` 签名告警的全库 vet。
+- etcd 显式启用 `integration`，有限注册/注销/Watch 用例 race 通过；使用仓库外 overlay 为示例端点提供回环地址，不改变候选实现。人工持续等待脚本未运行。专用临时 etcd 的 Watch 断线补齐及注销故障契约 race 通过。
+- tx 构建与 vet 通过；`server/...`、`modules/actor/...` 普通与 race 通过。
+- txgen 构建、vet 和全包测试通过，包含临时生成包编译。
+- txgame/server 构建与 vet 通过；Gate、Login、Game、PVP、duecluster、writeback、config 定向回归通过；Gate、duecluster、writeback race 通过。
+- 未重跑 N3 普通包九项、未压测、未验证云部署。既有 N2/N3 结果仍对应各自原构建，不作为 v2.6.8 的新验证。
+
+升级收尾追加两项普通包有限补验：同一 test 归档的 Game/PVP 拆分与合启通过，后者保留 600 秒 Fusion 延迟并完成两个角色的 Mongo 读回。19 条进程退出记录均为 0，成员清空、临时依赖回收。见 [构建与实际结果](../../txgame/docs/acceptance/due-v268-package-20261128.md)；没有重复九项矩阵，旧 CID 等故障注入仍按各自专项构建记录。

@@ -3,8 +3,8 @@ module github.com/ngnl47/tx/prototypes/due-registry
 go 1.27.0
 
 require (
-	github.com/dobyte/due/registry/etcd/v2 v2.6.7
-	github.com/dobyte/due/v2 v2.6.7
+	github.com/dobyte/due/registry/etcd/v2 v2.6.8
+	github.com/dobyte/due/v2 v2.6.8
 	go.etcd.io/etcd/client/v3 v3.7.1
 	google.golang.org/grpc v1.82.1
 )
@@ -13,8 +13,8 @@ require (
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
-	github.com/bytedance/sonic v1.15.4 // indirect
-	github.com/bytedance/sonic/loader v0.5.2 // indirect
+	github.com/bytedance/sonic v1.15.5 // indirect
+	github.com/bytedance/sonic/loader v0.5.3 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
 	github.com/coreos/go-semver v0.3.1 // indirect
 	github.com/coreos/go-systemd/v22 v22.7.0 // indirect
@@ -39,6 +39,6 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace github.com/dobyte/due/v2 => ../../../due-slow-client
+replace github.com/dobyte/due/v2 => ../../../due-for-tx
 
-replace github.com/dobyte/due/registry/etcd/v2 => ../../../due-slow-client/registry/etcd
+replace github.com/dobyte/due/registry/etcd/v2 => ../../../due-for-tx/registry/etcd

@@ -17,7 +17,7 @@
 
 | 能力 | 当前入口 | 断言与限制 |
 |---|---|---|
-| 原生 Gate 接收与发现 | `due-slow-client/cluster/gate/native_receive_test.go`、`delivery_discovery_test.go` | 连接身份、同连接顺序、成员更新/摘除、关闭后拒绝；测试用原生 TCP 不意味着应用保留 TCP 玩家入口 |
+| 原生 Gate 接收与发现 | `due-for-tx/cluster/gate/native_receive_test.go`、`delivery_discovery_test.go` | 连接身份、同连接顺序、成员更新/摘除、关闭后拒绝；测试用原生 TCP 不意味着应用保留 TCP 玩家入口 |
 | 服务装配与关闭 | `tx/server/service_node_rpc_test.go`、`tx/server/cmod_node.go` 对应测试 | Login 不创建 Node、每服务 Node、登记顺序、跨 Node 调用及关闭；存储依赖保留到工作结束 |
 | Role 首次绑定 | `txgame/server/services/tests/duegame/native_delivery_test.go` 的 `TestNativeRoleFirstBindingRace` | 候选中唯一获胜 NID、实际激活归属；当前证据另见[归属权限验收](due-room-ownership-20261127.md)，不把 E4 的其他实体竞争成绩冒充本用例结果 |
 | Call 取消和消息顺序 | 同文件 `TestNativeQueuedCallCancellationAndOrder` | 队列中的 Call 取消不执行，后续 Tell→Call 保序；不等同于取消已经执行的业务 |

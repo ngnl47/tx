@@ -3,8 +3,8 @@ module github.com/ngnl47/tx
 go 1.27.0
 
 require (
-	github.com/dobyte/due/network/tcp/v2 v2.6.7
-	github.com/dobyte/due/v2 v2.6.7
+	github.com/dobyte/due/network/tcp/v2 v2.6.8
+	github.com/dobyte/due/v2 v2.6.8
 	github.com/google/uuid v1.6.0
 	github.com/maypok86/otter/v2 v2.3.0
 	github.com/nats-io/nats.go v1.53.1
@@ -25,8 +25,8 @@ require (
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
-	github.com/bytedance/sonic v1.15.4 // indirect
-	github.com/bytedance/sonic/loader v0.5.2 // indirect
+	github.com/bytedance/sonic v1.15.5 // indirect
+	github.com/bytedance/sonic/loader v0.5.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.2.0 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
@@ -72,6 +72,6 @@ require (
 	google.golang.org/genproto/googleapis/api v0.0.0-20260414002931-afd174a4e478 // indirect
 )
 
-replace github.com/dobyte/due/v2 => ../due-slow-client
+replace github.com/dobyte/due/v2 => ../due-for-tx
 
-replace github.com/dobyte/due/network/tcp/v2 => ../due-slow-client/network/tcp
+replace github.com/dobyte/due/network/tcp/v2 => ../due-for-tx/network/tcp
