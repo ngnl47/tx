@@ -415,7 +415,7 @@ workspace/
     └── server/gen/cmd/     # 活动示例生成 DTO 与描述表
 ```
 
-命令标识是消息名的固定 32 位哈希，由 txgen 生成完整描述表并检查本次输入碰撞；不使用人工消息号池或服务号段。Gate node 根据原生 Route、已认证 UID 和 Due 绑定转发；目标 Node 通过 BindActor/Context.Next 分派。Gate 不从业务正文提取 RoomID 来定位，也不解析业务 BON；命令名不在 BON 正文重复传输。
+命令标识是消息名的固定 32 位哈希，由 txgen 生成完整描述表并检查本次输入碰撞；不使用人工消息号池或服务号段。Gate node 根据原生 Route、已认证 UID 和 Due 绑定转发；目标 Node 通过 BindActor/Context.Next 分派。Gate 不从业务正文提取 RoomID 来定位，也不解析业务正文；txgame 客户端正文为 Protobuf，内部 RPC 和持久化保持 BON，命令名不在正文重复传输。
 
 ### 签票、接入与业务初始化时序
 

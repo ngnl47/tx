@@ -1,6 +1,6 @@
 # 客户端协议输出、txbot 与 PVP 直连分批评审
 
-日期：2026-11-28。状态：评审提案，尚未批准实现。Due 基座改造已完成，交付提交和包身份见 [基线](acceptance/due-v268-delivery-baseline-20261128.md)。本页是下一阶段批次的唯一维护入口；不重开 N2/N3，不把既有验收视为 txbot/KCP 已通过。
+日期：2026-11-29。状态：P0 已确认，P1 隔离验证完成，P2 正式接线已完成，结果见文末。Due 基座改造已完成，交付提交和包身份见 [基线](acceptance/due-v268-delivery-baseline-20261128.md)。本页是下一阶段批次的唯一维护入口；不重开 N2/N3，不把既有验收视为 txbot/KCP 已通过。
 
 ## 已确认边界
 
@@ -15,8 +15,8 @@
 
 | 位置 | 当前事实与影响 |
 |---|---|
-| txgen/gen/config.go、scan_protocol.go、render_protocol.go | Go/TS 共用 Go 输入；尚无 Protobuf 输出和独立 Go 客户端协议模块 |
-| txgen/gen/templates/cmd_registry.go.tmpl、protocol.go.tmpl | 客户端正文及内部 Call/Tell 目前使用 BON；只生成 .proto 无法与现有服务互通 |
+| txgen/gen/config.go、scan_protocol.go、render_protocol.go | Go/TS 共用 Go 输入；P2 已启用正式 Protobuf 输出 |
+| txgen/gen/templates/cmd_registry.go.tmpl、protocol.go.tmpl | 客户端正文为 Protobuf；内部 Call/Tell 保持 BON |
 | txgame/gen/cmd/role_bag.go、role_rank.go | DTO 引用 GDItem、GDRankMember 等共享数据；含 map、指针、匿名嵌入，不能仅处理标量 Ping |
 | txgame/server/gen/data/gditem.go | GD 类型含追踪/Store 状态，不是 proto.Message；不能直接交给 Due 原生 proto Codec |
 | txclient/src/protocol/frame.ts | Due Route/Seq 外层，控制路由使用 JSON，417 封装回放序号与原业务帧；正文切换不应合并这几个序号 |
@@ -30,27 +30,30 @@
 2. 全部 cmd（含内部 RPC）一次迁成 protobuf 类型：可以扩大原生 Codec 覆盖，但会同时影响内部身份信封、共享 GD 类型、任务载荷和所有调用方。当前目标是独立客户端产物，不建议一次扩大。
 3. 保留 BON、另造 Go 协议生成器：工程量可能较小，但违反此前已确认的方向，不采用。
 
-方案 1 的代价是会生成转换代码，并不能同时让 GD 原类型直接实现 proto.Message。当前 NodeFactory 统一设置 bonCodec，P0 必须给出生成的客户端入口/下行如何显式编解码 Protobuf、内部 RPC 继续 BON 的调用样例；不能只替换 Node 全局 Codec。优先利用 Due 已编码字节入口与原生 BindActor/Context.Next，不增加运行时格式猜测或第二套 Actor 分派。业务不手写转换或重复定义字段；如不接受这个边界，应先重新选择方案，不能实现中默默扩大为方案 2。
+方案 1 的代价是会生成转换代码，并不能同时让 GD 原类型直接实现 proto.Message。NodeFactory 使用按目标 Go 类型分派的 BodyCodec：客户端 pb.Message 使用 Protobuf，内部 DTO 使用 BON；不能把 Node 全局 Codec 改成只支持 Protobuf。Due Context.Parse 依赖 Node Codec，应用按目标类型分派的 Codec 已在 P2 接线，不扩大 Due fork。优先利用 Due 已编码字节入口与原生 BindActor/Context.Next，不增加运行时格式猜测或第二套 Actor 分派。业务不手写转换或重复定义字段；如不接受这个边界，应先重新选择方案，不能实现中默默扩大为方案 2。
 
-### 必须先确认的声明与编码规则
+### 已确认的编号与发布契约
 
-- 字段号必须稳定，不能按 Go 声明顺序每轮重新编号。建议评审显式字段号 tag，并对已删除编号保留 reserved 清单；不复用持久化 FieldID。具体语法和迁移示例在 P0 提交确认，当前不修改输入。
-- 公共 GD 只投影客户端可见字段，不导出 Store、追踪状态、存储注解和 ignoreClient 字段。保持同源，不承诺 Go 与 protobuf 运行时类型完全相同。
-- 逐类定义指针缺省、nil/空集合、匿名嵌入、enum、map、bytes 和整数精度。Proto3 repeated/map 本身不能保留所有 Go nil 差异；需保留的差异才生成包装结构，不无条件包裹所有字段。不能映射的输入明确报错，不降级 unknown 或字符串。
-- 64 位有符号整数字段在 Go 使用 int64；TS 的 bigint/安全整数 API 及现有界面接线必须确认，不能以转 number 静默丢精度。
-- Route 哈希、请求 Seq、SID 回放序号和累计 Ack 均保持当前职责。HTTP Login、Gate JSON 控制、SID 信封与业务 Protobuf 正文分别管理；不为统一格式改写存储或内部 RPC。
-- protoc、protoc-gen-go、TS 插件及运行库在 P0 锁定准确版本和可复现安装方式，当前不凭空指定“最新版”。.proto 输出位置需区分脚手架输入目录与 server/gen/cmd 产物目录；独立协议 module 不依赖 txgame-server、tx 或 Due 运行时。
+- Go 声明继续作为唯一输入，不要求给 cmd 或嵌套 GD 字段手写 Protobuf 编号。每个投影 message 按输出字段名排序自动编号；相同输入可复现，允许新增、删除字段后重新编号。不维护历史编号清单或跨版本 reserved，不复用持久化 FieldID。
+- 协议未变的逻辑更新可以在线滚动；涉及客户端协议布局变化则停服更新：关闭普通玩家接入与恢复、结束旧 SID 并排水、更新相关节点和客户端、白名单验收、开服。既有流程保证旧协议邮箱不跨版本继续使用，不扩展 SID 机制。
+- 不增加协议指纹登录拦截。构建摘要只用于产物识别与发布取证；新增未使用的独立消息不等于已有消息不兼容。发布差异应区分新增独立消息与已有布局变化，不把全量摘要不同直接等同于无法通信。
+- 上述边界仅适用于本批客户端业务正文；内部 RPC、JetStream 任务和 GD 存储编码不随自动编号改变。
+- SID 邮箱、累计 Ack 和同版本短断回放继续保留；Route、请求 Seq、SID 下行序号的职责不合并。HTTP Login、Gate JSON 控制与 SID 信封仍沿用现有格式。
 
-字段号及 reserved、presence、map 规则依据 [Protobuf 官方指南](https://protobuf.dev/programming-guides/proto3/)；生成器必须把这些约束投射回 Go 声明，而不是让用户维护第二套 schema。
+### P0 详细方案入口
+
+[客户端 Protobuf P0 契约](../../txgen/docs/client-protobuf-p0.md) 维护投影规则、真实 Bag/Rank/PVP 示例、目录和版本方案。主线只维护批次与边界，避免两处复制完整规则。
+
+已确认：匿名值嵌入展开；单值指针保留 presence，nil/空集合不区分；集合中的 nil 消息元素拒绝编码；TS 64 位整数使用 bigint；独立 Go 协议 module 不依赖服务端、tx 或 Due；工具版本锁定而不追踪 latest。P0 示例用于释义；实际生成及互通证据见 [P1 记录](../../txgen/docs/acceptance/client-protobuf-p1-20261129.md)。
 
 ## 分批实施与验收门槛
 
-以下均为待批准批次；每批单独验收，不默认连做或压测。
+P0、P1、P2 已获批准；P3 及后续实施仍需确认。每批单独验收，不默认连做或压测。
 
 | 批次 | 内容与归属 | 通过标准 |
 |---|---|---|
-| P0 声明及产物契约 | txgen 评审字段号、类型投影、目录/module、工具版本；给 Bag、Rank、PVP 的真实输入/输出范例 | 用户确认语法、转换边界、TS 精度和版本锁定；暂不改变线上编码 |
-| P1 生成器隔离验证 | txgen 生成 .proto 与独立 Go/TS 产物、转换代码；测试在 tests/ | protoc 成功、生成包独立编译、Go↔TS 交叉编解码、字段重排/删除编号不漂移、GD 私有字段不泄漏；未切正式链路 |
+| P0 声明及产物契约 | txgen 固化名称排序自动编号；评审类型投影、目录/module、工具版本；给 Bag、Rank、PVP 的真实输入/输出范例 | 用户确认 presence、转换边界、TS bigint、目录和版本方案；暂不改变线上编码 |
+| P1 生成器隔离验证 | txgen 生成 .proto 与独立 Go/TS 产物、转换代码；测试在 tests/ | protoc 成功、生成包独立编译、Go↔TS 交叉编解码、相同输入及字段重排生成一致，增删字段按当前名称排序重新编号、GD 私有字段不泄漏；未切正式链路 |
 | P2 正式客户端正文切换 | txgame 重新生成、客户端入口和下行采用投影；txclient 切 Protobuf；内部 BON 与存储保持原边界 | WS 登录/选角、Bag/Rank、Gate→PVP、Notify→Pong、SID 回放/Ack、普通包退出通过；同批删除已替代客户端 BON 路径，不手改产物 |
 | P3 txbot 大厅有限验收 | Due WS Client＋独立 Go 协议；HTTP Login、控制路由、SID/Ack、相关性校验 | 独立工程不导入服务端模块；少量连接复现现有接入、短断、Gate 重启重登、顺序及清理；无负载功能指标宣称 |
 | P4 PVP 直连接入契约 | 先评审下述 KCP 前置条件，再修改 txgame 装配和必要协议 | 确认公网端点、准入凭据、Room 归属/成员/连接绑定、离开/结束/重启语义；若需 Due fork 扩展先报告 |
@@ -85,6 +88,10 @@ HTTP Login → txbot → WS Gate node → Game node / Role actor
 
 上图是待实现目标，不是当前链路证据。当前客户端经 Gate node 直达 Pvp node 的路径继续可用。
 
-## 本轮结论与下一步
+## 当前状态与下一步
 
-本轮仅记录交付基线并完成评审，不修改代码、不切 feature、不安装 protoc、不运行验收或压测、不提交。建议下一次仅开展 P0，先提供真实声明和产物样例确认；不是直接实现 txbot 或 KCP。尚需确认：客户端投影与内部编码分界、字段号/presence/TS 整数设计，以及后续战斗快照恢复边界。
+相关工程位于 `feature/protobuf-client`。P1 完成 Go/TS 交叉编解码；P2 将 txgame 外部业务正文正式接入 Protobuf，内部 RPC、可靠任务和 GD 持久化保持 BON。客户端使用官方 Protobuf 描述符，删除被替代的 TS/BON 生成器和运行期正文解码器。
+
+P2 的正式包身份、实测项目与适用范围见 [P2 验收](../../txgame/docs/acceptance/client-protobuf-p2-20261129.md)。SID 邮箱、累计 Ack 和原 SID 短断回放保留；没有扩展 Due fork，没有协议指纹登录拦截。字段布局变化仍按停服同步发布处理。
+
+P1 转换成本证据仍有效，不能据 P2 功能通过宣称性能提升。下一步是 P3：txbot 基于独立 Go 协议做大厅有限验收，须另行确认；KCP 与压测后置。
