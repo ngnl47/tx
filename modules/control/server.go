@@ -15,10 +15,9 @@ import (
 )
 
 // ServerOptions 声明同一控制端口暴露的运维接口。
-// Lifecycle 必须提供；只读 StorageIO 按宿主能力选择提供。
+// Lifecycle 必须提供。
 type ServerOptions struct {
 	Lifecycle LifecycleController
-	StorageIO StorageIOProvider
 	// OnFailure 报告非预期退出；回调不能等待当前任务结束。
 	OnFailure func(error)
 }
@@ -51,12 +50,6 @@ func StartServer(tasks lifecycle.Tasks, endpoint string, options ServerOptions) 
 		return nil, fmt.Errorf("control: listen %s: %w", endpoint, err)
 	}
 	grpcServer := grpc.NewServer()
-	if options.StorageIO != nil {
-		if err := RegisterStorageIOService(grpcServer, options.StorageIO); err != nil {
-			_ = listener.Close()
-			return nil, err
-		}
-	}
 	if err := RegisterLifecycleService(grpcServer, options.Lifecycle); err != nil {
 		_ = listener.Close()
 		return nil, err

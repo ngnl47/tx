@@ -1,0 +1,45 @@
+2026/11/29 16:51:58 load configure of source "file" failed: stat ./etc: no such file or directory
+2026/11/29 16:51:58 watching configure change failed: stat ./etc: no such file or directory
+goos: darwin
+goarch: amd64
+pkg: github.com/ngnl47/tx/tests
+cpu: Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz
+BenchmarkBONBaseline/PVP/Encode-16         	  607533	       393.3 ns/op	        19.00 body-B	     512 B/op	       3 allocs/op
+BenchmarkBONBaseline/PVP/Encode-16         	  572659	       386.2 ns/op	        19.00 body-B	     512 B/op	       3 allocs/op
+BenchmarkBONBaseline/PVP/Encode-16         	  630934	       385.2 ns/op	        19.00 body-B	     512 B/op	       3 allocs/op
+BenchmarkBONBaseline/PVP/Decode-16         	  303427	       737.9 ns/op	        19.00 body-B	     632 B/op	       7 allocs/op
+BenchmarkBONBaseline/PVP/Decode-16         	2026/11/29 16:51:59 reload configure of source "file" failed: stat ./etc: no such file or directory
+  333579	       740.6 ns/op	        19.00 body-B	     632 B/op	       7 allocs/op
+BenchmarkBONBaseline/PVP/Decode-16         	  318039	       738.1 ns/op	        19.00 body-B	     632 B/op	       7 allocs/op
+BenchmarkBONBaseline/Bag1/Encode-16        	  209869	      1122 ns/op	        79.00 body-B	     520 B/op	       5 allocs/op
+BenchmarkBONBaseline/Bag1/Encode-16        	  205977	      1113 ns/op	        79.00 body-B	     520 B/op	       5 allocs/op
+BenchmarkBONBaseline/Bag1/Encode-16        	  222586	      1119 ns/op	        79.00 body-B	     520 B/op	       5 allocs/op
+BenchmarkBONBaseline/Bag1/Decode-16        	   76401	      3184 ns/op	        79.00 body-B	    2008 B/op	      30 allocs/op
+BenchmarkBONBaseline/Bag1/Decode-16        	   76016	      3202 ns/op	        79.00 body-B	    2008 B/op	      30 allocs/op
+BenchmarkBONBaseline/Bag1/Decode-16        	   75380	      3225 ns/op	        79.00 body-B	    2008 B/op	      30 allocs/op
+BenchmarkBONBaseline/Bag100/Encode-16      	    5547	     46553 ns/op	      2653 body-B	   15944 B/op	     217 allocs/op
+BenchmarkBONBaseline/Bag100/Encode-16      	    5409	     48937 ns/op	      2653 body-B	   15944 B/op	     217 allocs/op
+BenchmarkBONBaseline/Bag100/Encode-16      	    5593	     46415 ns/op	      2653 body-B	   15944 B/op	     217 allocs/op
+BenchmarkBONBaseline/Bag100/Decode-16      	    2200	    109770 ns/op	      2653 body-B	   54368 B/op	    1027 allocs/op
+BenchmarkBONBaseline/Bag100/Decode-16      	    2112	    109657 ns/op	      2653 body-B	   54368 B/op	    1027 allocs/op
+BenchmarkBONBaseline/Bag100/Decode-16      	    2167	    109818 ns/op	      2653 body-B	   54368 B/op	    1027 allocs/op
+BenchmarkBONBaseline/Rank1/Encode-16       	  196719	      1258 ns/op	       119.0 body-B	     512 B/op	       3 allocs/op
+BenchmarkBONBaseline/Rank1/Encode-16       	  199689	      1246 ns/op	       119.0 body-B	     512 B/op	       3 allocs/op
+BenchmarkBONBaseline/Rank1/Encode-16       	  190554	      1246 ns/op	       119.0 body-B	     512 B/op	       3 allocs/op
+BenchmarkBONBaseline/Rank1/Decode-16       	   70082	      3420 ns/op	       119.0 body-B	    1752 B/op	      37 allocs/op
+BenchmarkBONBaseline/Rank1/Decode-16       	   71271	      3396 ns/op	       119.0 body-B	    1752 B/op	      37 allocs/op
+BenchmarkBONBaseline/Rank1/Decode-16       	   73081	      3381 ns/op	       119.0 body-B	    1752 B/op	      37 allocs/op
+BenchmarkBONBaseline/Rank100/Encode-16     	    7362	     33156 ns/op	      3584 body-B	   12544 B/op	       9 allocs/op
+BenchmarkBONBaseline/Rank100/Encode-16     	    7922	     32717 ns/op	      3584 body-B	   12544 B/op	       9 allocs/op
+BenchmarkBONBaseline/Rank100/Encode-16     	    7754	     32824 ns/op	      3584 body-B	   12544 B/op	       9 allocs/op
+BenchmarkBONBaseline/Rank100/Decode-16     	    2323	    102222 ns/op	      3584 body-B	   51936 B/op	    1027 allocs/op
+BenchmarkBONBaseline/Rank100/Decode-16     	    2299	    105689 ns/op	      3584 body-B	   51936 B/op	    1027 allocs/op
+BenchmarkBONBaseline/Rank100/Decode-16     	    2136	    109687 ns/op	      3584 body-B	   51936 B/op	    1027 allocs/op
+BenchmarkBONBaseline/Edge/Encode-16        	  153802	      1589 ns/op	        93.00 body-B	     968 B/op	       6 allocs/op
+BenchmarkBONBaseline/Edge/Encode-16        	  151718	      1579 ns/op	        93.00 body-B	     968 B/op	       6 allocs/op
+BenchmarkBONBaseline/Edge/Encode-16        	  153201	      1566 ns/op	        93.00 body-B	     968 B/op	       6 allocs/op
+BenchmarkBONBaseline/Edge/Decode-16        	  107413	      2253 ns/op	        93.00 body-B	    1032 B/op	      28 allocs/op
+BenchmarkBONBaseline/Edge/Decode-16        	  111498	      2223 ns/op	        93.00 body-B	    1032 B/op	      28 allocs/op
+BenchmarkBONBaseline/Edge/Decode-16        	  110474	      2241 ns/op	        93.00 body-B	    1032 B/op	      28 allocs/op
+PASS
+ok  	github.com/ngnl47/tx/tests	8.834s

@@ -173,6 +173,6 @@ go test -race ./modules/txn ./modules/entitycache ./modules/writeback
 
 当前 [Actor 归属](docs/actor-placement.md)使用 Due Locator。旧 NID 已摘除且存在正常退出确认后才允许条件清理；不因成员缺席自动接管，不重投已发送业务请求。
 
-已提交源码、普通包摘要与验收适用范围见 [交付基线](docs/acceptance/due-v268-delivery-baseline-20261128.md)；后续协议输出、txbot 与 KCP 见 [分批评审](docs/client-protocol-txbot-plan.md)，尚未实施。
+已提交源码、普通包摘要与验收适用范围见 [交付基线](docs/acceptance/due-v268-delivery-baseline-20261128.md)；后续 BON 优化、txbot 与 Due 基座压测见 [统一实施计划](docs/client-protocol-txbot-plan.md)，各批次尚未实施。
 
 设计与 README 维护现行方案；专题文档维护详细契约；有日期的报告保留原始条件。已完成施工步骤由 Git 历史追溯，不保留互相矛盾的多轮使用说明。

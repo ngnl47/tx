@@ -1,0 +1,4 @@
+305177df63a5d6d5b1ba152b14939d48a514ae317740b346637691e97a562d43  tx/protocol/bon/bon.go
+9931fdd1e2457dc46bf95db4342b9e1023a20dce6756ff1100f36af7932d8917  tx/protocol/bon/decode_typed.go
+277e43eb058fcce638b47ee192b189d556f509fe5dd69aa8e55f08ea09f2ab39  tx/tests/bon_direct_contract_test.go
+25d29734892a926a9565e192318098abbba5a5c376a9d51b36b5c6c8dca23160  tx/tests/bon_baseline_test.go

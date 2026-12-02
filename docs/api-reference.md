@@ -482,10 +482,6 @@ auto-compaction-retention: "1h"
 
 ## msgq 会话绑定
 
-仅带 `-tags=txbench` 的验收构建启用存储 I/O 采集；普通构建不安装 Redis 计时钩子或 Mongo 统计回调，`Runtime.IOStats()` 返回空快照。
-验收构建的 `Runtime.IOStats()` 提供累计驱动快照，按固定 Redis/Mongo 操作类别统计调用数、命令数、失败数和耗时，
-Redis 单次调用计一次 Calls，Pipeline 计一次 Calls 和其中的命令数；Mongo 按驱动完成事件统计，二者不能直接比较。最大耗时是累计值，不能作差当作窗口最大值；这些指标不是业务请求数，也不记录 key 或业务数据。开启控制端口后，可通过 `StorageIOService.Snapshot` 或 `txctl storage-io` 读取；应用侧采样与统计口径见 [集群存储 I/O 说明](https://github.com/ngnl47/txgame/blob/master/server/cmd/internal/clusterkit/STORAGE_IO.md)。
-
 `modules/msgq.Server` 是 Gate 内嵌的 SID 邮箱，负责未确认下行、序号、Ack 裁剪、订阅及接入撤销。Due 负责节点间业务下行，tx 不再维护独立 Sender、RoleRouter、SessionRouter 或发布流。
 
 Redis 的 `<prefix>:session:v2:{SessionID}` 保存完整 RoleID/SID/CID/InstanceID；`<prefix>:role:{RoleID}` 保存 Gate 与代次；准入记录维护票据水位及独占接入。它们不保存下行载荷。Gate 重启或邮箱溢出后旧 SID 不恢复，客户端重新登录并按业务快照恢复；只有原 Gate 仍有原 SID 时才支持短断回放。
@@ -873,7 +869,6 @@ Gate 内嵌邮箱保留 SID/CID/Ack 和短断回放；通信 Actor 的显式销�
 
 ```sh
 ./txctl --endpoint 127.0.0.1:9100 status
-./txctl --endpoint 127.0.0.1:9100 storage-io
 ./txctl --endpoint 127.0.0.1:9100 drain
 ./txctl --endpoint 127.0.0.1:9100 --timeout 5m wait-drained
 ```
@@ -1247,7 +1242,7 @@ txgen 会在生成阶段校验 `bson:"_id"` 的归属：同一 data 类型最多
 
 Gate 邮箱状态由 `tx_msgq_sessions`、`tx_msgq_backlog_messages`、`tx_msgq_backlog_bytes` 和 `tx_msgq_replay_budget_bytes` 观测。指标名称中的 msgq 指内嵌邮箱，不表示独立 MsgQ 进程。Due 网络提交成功不等于客户端消费；确认进度仍由累计 Ack 表示。
 
-框架可能保留低层接口的计数器，不能仅凭指标注册成功就认定当前正式链路有采样。排查时核对实际调用方；进程 CPU/内存和 pprof 优先复用标准采集与 Due 入口，不在本轮建设看板。标签使用有界值，不以 RoleID/SID 扩展高基数。
+在线自定义指标只覆盖实际 SID 邮箱发布、错误、耗时、水位回收及积压；Go/进程指标复用标准采集。发布计数确认邮箱接纳，不确认客户端消费；跨端完成仍需客户端记录与累计 Ack 闭合。进程 CPU/内存和 pprof 优先复用标准采集与 Due 入口，不建设额外看板。标签使用有界值，不以 RoleID/SID 扩展高基数。
 
 
 `tx/log` 基于标准库 `log/slog` 提供最小 logger 注入入口：

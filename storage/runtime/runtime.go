@@ -67,8 +67,6 @@ type Runtime struct {
 	redisClients    []*goredis.Client
 	mongoClients    []*mongodriver.Client
 
-	io ioStats
-
 	redisCloseOnce sync.Once
 	redisCloseErr  error
 
@@ -94,7 +92,7 @@ func (s *Runtime) StartRedis(ctx context.Context, cfg storageconfig.RedisConfig)
 	if s == nil {
 		return ErrNotConfigured
 	}
-	redisStores, redisClients, redisByName, err := buildRedisStores(ctx, cfg, &s.io)
+	redisStores, redisClients, redisByName, err := buildRedisStores(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -109,7 +107,7 @@ func (s *Runtime) StartMongo(ctx context.Context, cfg storageconfig.RouteTableCo
 	if s == nil {
 		return ErrNotConfigured
 	}
-	mongoCluster, mongoClients, mongoIndexers, err := buildMongoCluster(ctx, cfg, &s.io)
+	mongoCluster, mongoClients, mongoIndexers, err := buildMongoCluster(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -422,7 +420,7 @@ func (writer storageChangeWriter) ApplyChangesWithOptions(ctx context.Context, s
 	return nil
 }
 
-func buildRedisStores(ctx context.Context, cfg storageconfig.RedisConfig, stats *ioStats) (*txredis.Stores, []*goredis.Client, map[string]txgoredis.Client, error) {
+func buildRedisStores(ctx context.Context, cfg storageconfig.RedisConfig) (*txredis.Stores, []*goredis.Client, map[string]txgoredis.Client, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, nil, err
 	}
@@ -436,7 +434,6 @@ func buildRedisStores(ctx context.Context, cfg storageconfig.RedisConfig, stats 
 			return nil, nil, nil, fmt.Errorf("storage runtime: parse redis endpoint %s: %w", endpoint, err)
 		}
 		client := goredis.NewClient(options)
-		stats.attachRedis(client)
 		if err := client.Ping(ctx).Err(); err != nil {
 			_ = client.Close()
 			closeRedisClients(clients)
@@ -459,7 +456,7 @@ func buildRedisStores(ctx context.Context, cfg storageconfig.RedisConfig, stats 
 	return stores, clients, byName, nil
 }
 
-func buildMongoCluster(ctx context.Context, cfg storageconfig.RouteTableConfig, stats *ioStats) (*txmongo.Cluster, []*mongodriver.Client, map[string]txmongo.IndexManager, error) {
+func buildMongoCluster(ctx context.Context, cfg storageconfig.RouteTableConfig) (*txmongo.Cluster, []*mongodriver.Client, map[string]txmongo.IndexManager, error) {
 	routeTable, err := cfg.RouteTable()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("storage runtime: build mongo route table: %w", err)
@@ -468,7 +465,7 @@ func buildMongoCluster(ctx context.Context, cfg storageconfig.RouteTableConfig, 
 	indexers := map[string]txmongo.IndexManager{}
 	clients := make([]*mongodriver.Client, 0, len(cfg.Endpoints()))
 	for _, endpoint := range sortedEndpointValues(cfg.Endpoints()) {
-		client, err := mongodriver.Connect(ctx, options.Client().ApplyURI(endpoint).SetMonitor(stats.mongoMonitor()))
+		client, err := mongodriver.Connect(ctx, options.Client().ApplyURI(endpoint))
 		if err != nil {
 			disconnectMongoClients(ctx, clients)
 			return nil, nil, nil, fmt.Errorf("storage runtime: connect mongo endpoint %s: %w", endpoint, err)

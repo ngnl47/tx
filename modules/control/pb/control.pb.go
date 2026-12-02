@@ -164,151 +164,6 @@ func (x *LifecycleStatus) GetError() string {
 	return ""
 }
 
-// 存储统计查询不改变生命周期，也不清零累计计数。
-type StorageIOStat struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Backend         string                 `protobuf:"bytes,1,opt,name=backend,proto3" json:"backend,omitempty"`
-	Operation       string                 `protobuf:"bytes,2,opt,name=operation,proto3" json:"operation,omitempty"`
-	Calls           uint64                 `protobuf:"varint,3,opt,name=calls,proto3" json:"calls,omitempty"`
-	Commands        uint64                 `protobuf:"varint,4,opt,name=commands,proto3" json:"commands,omitempty"`
-	Errors          uint64                 `protobuf:"varint,5,opt,name=errors,proto3" json:"errors,omitempty"`
-	TotalDurationNs int64                  `protobuf:"varint,6,opt,name=total_duration_ns,json=totalDurationNs,proto3" json:"total_duration_ns,omitempty"`
-	MaxDurationNs   int64                  `protobuf:"varint,7,opt,name=max_duration_ns,json=maxDurationNs,proto3" json:"max_duration_ns,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
-}
-
-func (x *StorageIOStat) Reset() {
-	*x = StorageIOStat{}
-	mi := &file_modules_control_proto_control_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StorageIOStat) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StorageIOStat) ProtoMessage() {}
-
-func (x *StorageIOStat) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_control_proto_control_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StorageIOStat.ProtoReflect.Descriptor instead.
-func (*StorageIOStat) Descriptor() ([]byte, []int) {
-	return file_modules_control_proto_control_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *StorageIOStat) GetBackend() string {
-	if x != nil {
-		return x.Backend
-	}
-	return ""
-}
-
-func (x *StorageIOStat) GetOperation() string {
-	if x != nil {
-		return x.Operation
-	}
-	return ""
-}
-
-func (x *StorageIOStat) GetCalls() uint64 {
-	if x != nil {
-		return x.Calls
-	}
-	return 0
-}
-
-func (x *StorageIOStat) GetCommands() uint64 {
-	if x != nil {
-		return x.Commands
-	}
-	return 0
-}
-
-func (x *StorageIOStat) GetErrors() uint64 {
-	if x != nil {
-		return x.Errors
-	}
-	return 0
-}
-
-func (x *StorageIOStat) GetTotalDurationNs() int64 {
-	if x != nil {
-		return x.TotalDurationNs
-	}
-	return 0
-}
-
-func (x *StorageIOStat) GetMaxDurationNs() int64 {
-	if x != nil {
-		return x.MaxDurationNs
-	}
-	return 0
-}
-
-type StorageIOSnapshot struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	InstanceId    string                 `protobuf:"bytes,1,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
-	Stats         []*StorageIOStat       `protobuf:"bytes,2,rep,name=stats,proto3" json:"stats,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StorageIOSnapshot) Reset() {
-	*x = StorageIOSnapshot{}
-	mi := &file_modules_control_proto_control_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StorageIOSnapshot) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StorageIOSnapshot) ProtoMessage() {}
-
-func (x *StorageIOSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_control_proto_control_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StorageIOSnapshot.ProtoReflect.Descriptor instead.
-func (*StorageIOSnapshot) Descriptor() ([]byte, []int) {
-	return file_modules_control_proto_control_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *StorageIOSnapshot) GetInstanceId() string {
-	if x != nil {
-		return x.InstanceId
-	}
-	return ""
-}
-
-func (x *StorageIOSnapshot) GetStats() []*StorageIOStat {
-	if x != nil {
-		return x.Stats
-	}
-	return nil
-}
-
 var File_modules_control_proto_control_proto protoreflect.FileDescriptor
 
 const file_modules_control_proto_control_proto_rawDesc = "" +
@@ -317,19 +172,7 @@ const file_modules_control_proto_control_proto_rawDesc = "" +
 	"\x05Empty\"\\\n" +
 	"\x0fLifecycleStatus\x123\n" +
 	"\x05state\x18\x01 \x01(\x0e2\x1d.tx.control.v1.LifecycleStateR\x05state\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\xe5\x01\n" +
-	"\rStorageIOStat\x12\x18\n" +
-	"\abackend\x18\x01 \x01(\tR\abackend\x12\x1c\n" +
-	"\toperation\x18\x02 \x01(\tR\toperation\x12\x14\n" +
-	"\x05calls\x18\x03 \x01(\x04R\x05calls\x12\x1a\n" +
-	"\bcommands\x18\x04 \x01(\x04R\bcommands\x12\x16\n" +
-	"\x06errors\x18\x05 \x01(\x04R\x06errors\x12*\n" +
-	"\x11total_duration_ns\x18\x06 \x01(\x03R\x0ftotalDurationNs\x12&\n" +
-	"\x0fmax_duration_ns\x18\a \x01(\x03R\rmaxDurationNs\"h\n" +
-	"\x11StorageIOSnapshot\x12\x1f\n" +
-	"\vinstance_id\x18\x01 \x01(\tR\n" +
-	"instanceId\x122\n" +
-	"\x05stats\x18\x02 \x03(\v2\x1c.tx.control.v1.StorageIOStatR\x05stats*\xa5\x01\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error*\xa5\x01\n" +
 	"\x0eLifecycleState\x12\x1f\n" +
 	"\x1bLIFECYCLE_STATE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17LIFECYCLE_STATE_RUNNING\x10\x01\x12\x1c\n" +
@@ -339,9 +182,7 @@ const file_modules_control_proto_control_proto_rawDesc = "" +
 	"\x10LifecycleService\x12>\n" +
 	"\x06Status\x12\x14.tx.control.v1.Empty\x1a\x1e.tx.control.v1.LifecycleStatus\x12=\n" +
 	"\x05Drain\x12\x14.tx.control.v1.Empty\x1a\x1e.tx.control.v1.LifecycleStatus\x12C\n" +
-	"\vWaitDrained\x12\x14.tx.control.v1.Empty\x1a\x1e.tx.control.v1.LifecycleStatus2V\n" +
-	"\x10StorageIOService\x12B\n" +
-	"\bSnapshot\x12\x14.tx.control.v1.Empty\x1a .tx.control.v1.StorageIOSnapshotB3Z1github.com/ngnl47/tx/modules/control/pb;controlpbb\x06proto3"
+	"\vWaitDrained\x12\x14.tx.control.v1.Empty\x1a\x1e.tx.control.v1.LifecycleStatusB3Z1github.com/ngnl47/tx/modules/control/pb;controlpbb\x06proto3"
 
 var (
 	file_modules_control_proto_control_proto_rawDescOnce sync.Once
@@ -356,30 +197,25 @@ func file_modules_control_proto_control_proto_rawDescGZIP() []byte {
 }
 
 var file_modules_control_proto_control_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_modules_control_proto_control_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_modules_control_proto_control_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_modules_control_proto_control_proto_goTypes = []any{
-	(LifecycleState)(0),       // 0: tx.control.v1.LifecycleState
-	(*Empty)(nil),             // 1: tx.control.v1.Empty
-	(*LifecycleStatus)(nil),   // 2: tx.control.v1.LifecycleStatus
-	(*StorageIOStat)(nil),     // 3: tx.control.v1.StorageIOStat
-	(*StorageIOSnapshot)(nil), // 4: tx.control.v1.StorageIOSnapshot
+	(LifecycleState)(0),     // 0: tx.control.v1.LifecycleState
+	(*Empty)(nil),           // 1: tx.control.v1.Empty
+	(*LifecycleStatus)(nil), // 2: tx.control.v1.LifecycleStatus
 }
 var file_modules_control_proto_control_proto_depIdxs = []int32{
 	0, // 0: tx.control.v1.LifecycleStatus.state:type_name -> tx.control.v1.LifecycleState
-	3, // 1: tx.control.v1.StorageIOSnapshot.stats:type_name -> tx.control.v1.StorageIOStat
-	1, // 2: tx.control.v1.LifecycleService.Status:input_type -> tx.control.v1.Empty
-	1, // 3: tx.control.v1.LifecycleService.Drain:input_type -> tx.control.v1.Empty
-	1, // 4: tx.control.v1.LifecycleService.WaitDrained:input_type -> tx.control.v1.Empty
-	1, // 5: tx.control.v1.StorageIOService.Snapshot:input_type -> tx.control.v1.Empty
-	2, // 6: tx.control.v1.LifecycleService.Status:output_type -> tx.control.v1.LifecycleStatus
-	2, // 7: tx.control.v1.LifecycleService.Drain:output_type -> tx.control.v1.LifecycleStatus
-	2, // 8: tx.control.v1.LifecycleService.WaitDrained:output_type -> tx.control.v1.LifecycleStatus
-	4, // 9: tx.control.v1.StorageIOService.Snapshot:output_type -> tx.control.v1.StorageIOSnapshot
-	6, // [6:10] is the sub-list for method output_type
-	2, // [2:6] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	1, // 1: tx.control.v1.LifecycleService.Status:input_type -> tx.control.v1.Empty
+	1, // 2: tx.control.v1.LifecycleService.Drain:input_type -> tx.control.v1.Empty
+	1, // 3: tx.control.v1.LifecycleService.WaitDrained:input_type -> tx.control.v1.Empty
+	2, // 4: tx.control.v1.LifecycleService.Status:output_type -> tx.control.v1.LifecycleStatus
+	2, // 5: tx.control.v1.LifecycleService.Drain:output_type -> tx.control.v1.LifecycleStatus
+	2, // 6: tx.control.v1.LifecycleService.WaitDrained:output_type -> tx.control.v1.LifecycleStatus
+	4, // [4:7] is the sub-list for method output_type
+	1, // [1:4] is the sub-list for method input_type
+	1, // [1:1] is the sub-list for extension type_name
+	1, // [1:1] is the sub-list for extension extendee
+	0, // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_modules_control_proto_control_proto_init() }
@@ -393,9 +229,9 @@ func file_modules_control_proto_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_modules_control_proto_control_proto_rawDesc), len(file_modules_control_proto_control_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   4,
+			NumMessages:   2,
 			NumExtensions: 0,
-			NumServices:   2,
+			NumServices:   1,
 		},
 		GoTypes:           file_modules_control_proto_control_proto_goTypes,
 		DependencyIndexes: file_modules_control_proto_control_proto_depIdxs,

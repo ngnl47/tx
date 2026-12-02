@@ -1,0 +1,21 @@
+{"name":"PVP","mode":"encode","iterations":10000,"bodyBytes":19,"nsPerOp":4438.0837999999985,"heapDeltaBytes":-815480}
+{"name":"PVP","mode":"decode","iterations":10000,"bodyBytes":19,"nsPerOp":1275.5069000000049,"heapDeltaBytes":-340928}
+{"name":"Edge","mode":"encode","iterations":10000,"bodyBytes":93,"nsPerOp":16234.038099999996,"heapDeltaBytes":-1944872}
+{"name":"Edge","mode":"decode","iterations":10000,"bodyBytes":93,"nsPerOp":6241.557799999999,"heapDeltaBytes":-320536}
+{"name":"Bag1","mode":"encode","iterations":10000,"bodyBytes":79,"nsPerOp":14022.9422,"heapDeltaBytes":1870192}
+{"name":"Bag1","mode":"decode","iterations":10000,"bodyBytes":79,"nsPerOp":10328.375900000003,"heapDeltaBytes":1041680}
+{"name":"Rank1","mode":"encode","iterations":10000,"bodyBytes":119,"nsPerOp":14274.6304,"heapDeltaBytes":162984}
+{"name":"Rank1","mode":"decode","iterations":10000,"bodyBytes":119,"nsPerOp":6575.255400000015,"heapDeltaBytes":1267520}
+{"name":"Bag100","mode":"encode","iterations":10000,"bodyBytes":2653,"nsPerOp":219868.434,"heapDeltaBytes":656320}
+{"name":"Bag100","mode":"decode","iterations":10000,"bodyBytes":2653,"nsPerOp":170275.59380000003,"heapDeltaBytes":-1784592}
+{"name":"Rank100","mode":"encode","iterations":10000,"bodyBytes":3584,"nsPerOp":91997.24690000003,"heapDeltaBytes":6440376}
+{"name":"Rank100","mode":"decode","iterations":10000,"bodyBytes":3584,"nsPerOp":129259.076,"heapDeltaBytes":-3782936}
+✔ BON TS 编解码基线测量 (7549.365324ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7905.443319

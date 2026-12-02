@@ -94,7 +94,7 @@ tx/
 │   ├── txn/              # [L2] Lockey、Procedure、Undo、同步/异步执行
 │   ├── entitycache/      # [L2] 唯一实体对象、使用期、快照与回收
 │   ├── writeback/        # [L2] 脏根登记、周期写回与最终持久化
-│   └── control/          # 状态查询、排水与存储统计协议
+│   └── control/          # 状态查询与排水协议
 ├── server/               # [L3] 统一服务声明、CMod 能力视图与服务级 due Node
 │   └── services/msgq/    # [L4] Gate 内嵌邮箱的统一注册适配
 ├── runtime/              # [L3] Provider 与执行期能力，不持有第二套连接
@@ -950,7 +950,7 @@ tx/
 ├── internal/framework/shutdown.go   # [L3] 进程级排水、最终写回和依赖关闭
 ├── server/cmod_node.go              # [L3] 原生 Node.Close、正常退出确认与 Destroy
 ├── lifecycle/                      # 准入、任务计数和取消等待
-└── modules/control/                # 状态、排水与只读存储统计
+└── modules/control/                # 状态查询与排水控制
 ```
 
 ```text
@@ -1003,12 +1003,10 @@ tx/
 │   ├── metrics.go
 │   │   ├── Handler                   # 暴露采集入口
 │   │   ├── RegisterMailboxSnapshot   # 登记邮箱统计回调；解除登记不是关闭屏障
-│   │   └── Record*                   # 记录链路阶段、耗时与结果，使用有界标签
+│   │   └── Record*                   # 记录 SID 邮箱发布、耗时及回收，使用有界标签
 │   └── listen.go                     # Listen / Listener.Close：显式 HTTP 监听与关闭
-├── modules/control/                  # 诊断控制协议
-│   ├── lifecycle.go                  # 排水状态及等待
-│   └── storage_io.go                 # 存储 I/O 诊断请求与返回
-└── storage/io_stats.go               # 存储 I/O 统计结构，供验收构建使用
+└── modules/control/                  # 进程控制协议
+    └── lifecycle.go                  # 排水状态及等待
 ```
 
 ```text

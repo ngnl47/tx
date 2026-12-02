@@ -1,0 +1,1522 @@
+{
+  "scope": "BON B5 有限本地正式入口回归，不是 N3 九项重跑或压测",
+  "runs": [
+    {
+      "case": "package",
+      "gameServices": "game,pvp",
+      "managedData": true,
+      "status": "passed",
+      "clientExitCode": 0,
+      "remainingMembers": [],
+      "remainingDueMembers": [],
+      "name": "package",
+      "rawEvidence": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/package.json",
+      "rawSHA256": "b91e6911e65cc2810bec07e8d1b821fdf0c1fafff37d775f075d13519eeece35",
+      "archiveSHA256": "1767e76c9d8867f7f50d57213c84a856f4ee31c656f9252c0a0762dbb727dced",
+      "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc",
+      "clientInputSHA256": "0107fc1c506283d9a15061aa7b9d63314c477f8bc72a363b91d7e2af65b05252",
+      "processes": {
+        "game": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-a": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-b": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login-b": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login-restarted": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login-b-restarted": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-a-restarted": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-b-restarted": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        }
+      },
+      "containers": {
+        "redis": true,
+        "mongo": true,
+        "nats": true,
+        "etcd": true
+      },
+      "client": {
+        "status": "passed",
+        "a": {
+          "accountID": 300000000001,
+          "roleID": 100000000001,
+          "sessionID": 19,
+          "gate": "txgame-test-3448737b-5be8-4f9c-8554-79148488ea3c",
+          "serverID": 1001,
+          "gameOwner": "txgame-test-38c6a814-0ecf-4385-ac2e-63a6fd68d97d",
+          "side": "a",
+          "transport": "websocket",
+          "endpoint": "ws://127.0.0.1:63192",
+          "ack": 18
+        },
+        "b": {
+          "accountID": 300000000002,
+          "roleID": 100000000002,
+          "sessionID": 21,
+          "gate": "txgame-test-5670fac0-7544-483d-9ff2-9209f94d92a8",
+          "serverID": 1001,
+          "gameOwner": "txgame-test-38c6a814-0ecf-4385-ac2e-63a6fd68d97d",
+          "side": "b",
+          "transport": "websocket",
+          "endpoint": "ws://127.0.0.1:63193",
+          "ack": 18
+        },
+        "managedRoles": [
+          {
+            "roleID": 100000000001,
+            "originServerID": 1001,
+            "level": 1,
+            "items": {
+              "2": {
+                "itemId": 2,
+                "quantity": 1
+              }
+            }
+          },
+          {
+            "roleID": 100000000002,
+            "originServerID": 1001,
+            "level": 1,
+            "items": {
+              "1": {
+                "itemId": 1,
+                "quantity": 1
+              }
+            }
+          }
+        ],
+        "managedRanks": [
+          {
+            "list": [
+              {
+                "roleId": 100000000001,
+                "rank": 1,
+                "score": 1,
+                "serverId": 1001,
+                "name": "due-a",
+                "level": 1,
+                "achievedAt": 1795956490345
+              }
+            ],
+            "myRank": {
+              "roleId": 100000000001,
+              "rank": 1,
+              "score": 1,
+              "serverId": 1001,
+              "name": "due-a",
+              "level": 1,
+              "achievedAt": 1795956490345
+            }
+          },
+          {
+            "list": [
+              {
+                "roleId": 100000000001,
+                "rank": 1,
+                "score": 1,
+                "serverId": 1001,
+                "name": "due-a",
+                "level": 1,
+                "achievedAt": 1795956490345
+              },
+              {
+                "roleId": 100000000002,
+                "rank": 2,
+                "score": 1,
+                "serverId": 1001,
+                "name": "due-b",
+                "level": 1,
+                "achievedAt": 1795956490389
+              }
+            ],
+            "myRank": {
+              "roleId": 100000000002,
+              "rank": 2,
+              "score": 1,
+              "serverId": 1001,
+              "name": "due-b",
+              "level": 1,
+              "achievedAt": 1795956490389
+            }
+          }
+        ],
+        "loginReplacements": [
+          {
+            "phase": "login-a-stopped",
+            "fresh": {
+              "accountID": 300000000101,
+              "roleID": 100000000003,
+              "sessionID": 26,
+              "gate": "txgame-test-3448737b-5be8-4f9c-8554-79148488ea3c",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-38c6a814-0ecf-4385-ac2e-63a6fd68d97d",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63192",
+              "ack": 2
+            },
+            "a": {
+              "accountID": 300000000001,
+              "roleID": 100000000001,
+              "sessionID": 19,
+              "gate": "txgame-test-3448737b-5be8-4f9c-8554-79148488ea3c",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-38c6a814-0ecf-4385-ac2e-63a6fd68d97d",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63192",
+              "ack": 6
+            },
+            "b": {
+              "accountID": 300000000002,
+              "roleID": 100000000002,
+              "sessionID": 21,
+              "gate": "txgame-test-5670fac0-7544-483d-9ff2-9209f94d92a8",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-38c6a814-0ecf-4385-ac2e-63a6fd68d97d",
+              "side": "b",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63193",
+              "ack": 6
+            }
+          },
+          {
+            "phase": "login-b-stopped",
+            "fresh": {
+              "accountID": 300000000101,
+              "roleID": 100000000003,
+              "sessionID": 33,
+              "gate": "txgame-test-3448737b-5be8-4f9c-8554-79148488ea3c",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-38c6a814-0ecf-4385-ac2e-63a6fd68d97d",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63192",
+              "ack": 2
+            },
+            "a": {
+              "accountID": 300000000001,
+              "roleID": 100000000001,
+              "sessionID": 19,
+              "gate": "txgame-test-3448737b-5be8-4f9c-8554-79148488ea3c",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-38c6a814-0ecf-4385-ac2e-63a6fd68d97d",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63192",
+              "ack": 7
+            },
+            "b": {
+              "accountID": 300000000002,
+              "roleID": 100000000002,
+              "sessionID": 21,
+              "gate": "txgame-test-5670fac0-7544-483d-9ff2-9209f94d92a8",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-38c6a814-0ecf-4385-ac2e-63a6fd68d97d",
+              "side": "b",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63193",
+              "ack": 7
+            }
+          }
+        ],
+        "rounds": [
+          {
+            "side": "a",
+            "sessionID": 19,
+            "restoreAck": 9,
+            "peerAck": 12,
+            "original": {
+              "seq": 10,
+              "commandHash": 1203136699,
+              "payloadHex": "08010507636f6e74656e740518612d3130303030303030303030312de69caae6b688e8b4b9"
+            },
+            "replay": [
+              {
+                "seq": 10,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518612d3130303030303030303030312de69caae6b688e8b4b9"
+              },
+              {
+                "seq": 11,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518612d3130303030303030303030312de7a6bbe7babfe4b880"
+              },
+              {
+                "seq": 12,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518612d3130303030303030303030312de7a6bbe7babfe4ba8c"
+              }
+            ],
+            "consumed": [
+              "a-100000000001-未消费",
+              "a-100000000001-离线一",
+              "a-100000000001-离线二"
+            ],
+            "slowConsumption": {
+              "heldAck": 7,
+              "consumed": [
+                "a-slow-1",
+                "a-slow-2"
+              ],
+              "finalAck": 9
+            },
+            "finalAck": 12,
+            "nextUpSeq": 8,
+            "sentUp": [
+              8
+            ],
+            "pending": {
+              "sessions": 2,
+              "messages": 3,
+              "bytes": 150,
+              "charged": 342,
+              "reclaimed": 0
+            },
+            "cleared": {
+              "sessions": 2,
+              "messages": 0,
+              "bytes": 0,
+              "charged": 0,
+              "reclaimed": 0
+            }
+          },
+          {
+            "side": "b",
+            "sessionID": 21,
+            "restoreAck": 14,
+            "peerAck": 18,
+            "original": {
+              "seq": 15,
+              "commandHash": 1203136699,
+              "payloadHex": "08010507636f6e74656e740518622d3130303030303030303030322de69caae6b688e8b4b9"
+            },
+            "replay": [
+              {
+                "seq": 15,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518622d3130303030303030303030322de69caae6b688e8b4b9"
+              },
+              {
+                "seq": 16,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518622d3130303030303030303030322de7a6bbe7babfe4b880"
+              },
+              {
+                "seq": 17,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518622d3130303030303030303030322de7a6bbe7babfe4ba8c"
+              }
+            ],
+            "consumed": [
+              "b-100000000002-未消费",
+              "b-100000000002-离线一",
+              "b-100000000002-离线二"
+            ],
+            "slowConsumption": {
+              "heldAck": 12,
+              "consumed": [
+                "b-slow-1",
+                "b-slow-2"
+              ],
+              "finalAck": 14
+            },
+            "finalAck": 17,
+            "nextUpSeq": 13,
+            "sentUp": [
+              13
+            ],
+            "pending": {
+              "sessions": 2,
+              "messages": 3,
+              "bytes": 150,
+              "charged": 342,
+              "reclaimed": 0
+            },
+            "cleared": {
+              "sessions": 2,
+              "messages": 0,
+              "bytes": 0,
+              "charged": 0,
+              "reclaimed": 0
+            }
+          }
+        ],
+        "restart": {
+          "a": {
+            "rejection": "SessionEndedError",
+            "fresh": {
+              "accountID": 300000000001,
+              "roleID": 100000000001,
+              "sessionID": 54,
+              "gate": "txgame-test-de5d8110-e1dd-406e-be07-605e1694d65f",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-38c6a814-0ecf-4385-ac2e-63a6fd68d97d",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63192",
+              "ack": 1
+            },
+            "room": {
+              "roomID": 400000000001,
+              "expiresAt": 1795956557892,
+              "entered": {
+                "roomId": 400000000001,
+                "expiresAt": 1795956557892
+              },
+              "first": {
+                "roomId": 400000000001,
+                "frame": 1,
+                "actions": 1,
+                "ended": false
+              },
+              "second": {
+                "roomId": 400000000001,
+                "frame": 2,
+                "actions": 2,
+                "ended": false
+              },
+              "left": {
+                "roomId": 400000000001
+              },
+              "operationCommand": "PVP_Act",
+              "path": "client→Gate node→Pvp node→Room actor"
+            }
+          },
+          "b": {
+            "rejection": "SessionEndedError",
+            "fresh": {
+              "accountID": 300000000002,
+              "roleID": 100000000002,
+              "sessionID": 56,
+              "gate": "txgame-test-d66ed161-9615-49a0-83f4-f54272097574",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-38c6a814-0ecf-4385-ac2e-63a6fd68d97d",
+              "side": "b",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63193",
+              "ack": 1
+            },
+            "room": {
+              "roomID": 400000000002,
+              "expiresAt": 1795956559998,
+              "entered": {
+                "roomId": 400000000002,
+                "expiresAt": 1795956559998
+              },
+              "first": {
+                "roomId": 400000000002,
+                "frame": 1,
+                "actions": 1,
+                "ended": false
+              },
+              "second": {
+                "roomId": 400000000002,
+                "frame": 2,
+                "actions": 2,
+                "ended": false
+              },
+              "left": {
+                "roomId": 400000000002
+              },
+              "operationCommand": "PVP_Act",
+              "path": "client→Gate node→Pvp node→Room actor"
+            }
+          }
+        },
+        "loggedOut": [
+          54,
+          56
+        ],
+        "final": {
+          "sessions": 0,
+          "messages": 0,
+          "bytes": 0,
+          "charged": 0,
+          "reclaimed": 0
+        }
+      },
+      "managedRoleMongoReadback": {
+        "verified": 2
+      }
+    },
+    {
+      "case": "capacity",
+      "gameServices": "game",
+      "managedData": false,
+      "status": "passed",
+      "clientExitCode": 0,
+      "remainingMembers": [],
+      "remainingDueMembers": [],
+      "name": "capacity",
+      "rawEvidence": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/capacity.json",
+      "rawSHA256": "d189fc0321767ae6a3d8f5ccb1195f64478f4ca0731c9ee6efe5833251fe54d6",
+      "archiveSHA256": "1767e76c9d8867f7f50d57213c84a856f4ee31c656f9252c0a0762dbb727dced",
+      "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc",
+      "clientInputSHA256": "0107fc1c506283d9a15061aa7b9d63314c477f8bc72a363b91d7e2af65b05252",
+      "processes": {
+        "game": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-a": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-b": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        }
+      },
+      "containers": {
+        "redis": true,
+        "mongo": true,
+        "nats": true,
+        "etcd": true
+      },
+      "client": {
+        "status": "passed",
+        "rounds": [
+          {
+            "limit": "messages",
+            "victim": {
+              "accountID": 300000000001,
+              "roleID": 100000000001,
+              "sessionID": 16,
+              "gate": "txgame-test-ba99c62f-2d20-4269-aed2-d57a5c1ca04c",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-2b61b574-7f37-4d81-8c69-93bca9322761",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63506",
+              "ack": 1
+            },
+            "healthy": {
+              "accountID": 300000000002,
+              "roleID": 100000000002,
+              "sessionID": 19,
+              "gate": "txgame-test-ba99c62f-2d20-4269-aed2-d57a5c1ca04c",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-2b61b574-7f37-4d81-8c69-93bca9322761",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63506",
+              "ack": 1035
+            },
+            "fresh": {
+              "accountID": 300000000001,
+              "roleID": 100000000001,
+              "sessionID": 22,
+              "gate": "txgame-test-ba99c62f-2d20-4269-aed2-d57a5c1ca04c",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-2b61b574-7f37-4d81-8c69-93bca9322761",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63506",
+              "ack": 1
+            },
+            "count": 1024,
+            "payloadBytes": 512,
+            "retainedBytes": 524288,
+            "heldAck": 2,
+            "restoreAck": 2,
+            "lastReceivedSeq": 1026,
+            "baseline": {
+              "sessions": 2,
+              "messages": 0,
+              "bytes": 0,
+              "charged": 0,
+              "reclaimed": 0
+            },
+            "full": {
+              "sessions": 2,
+              "messages": 1024,
+              "bytes": 524288,
+              "charged": 589824,
+              "reclaimed": 0
+            },
+            "evicted": {
+              "sessions": 1,
+              "messages": 0,
+              "bytes": 0,
+              "charged": 0,
+              "reclaimed": 0
+            },
+            "rejection": "SessionEndedError",
+            "samples": [
+              {
+                "stage": "before",
+                "seq": 3
+              },
+              {
+                "stage": "half",
+                "seq": 517
+              },
+              {
+                "stage": "full",
+                "seq": 1031
+              },
+              {
+                "stage": "after",
+                "seq": 1034
+              }
+            ]
+          },
+          {
+            "limit": "bytes",
+            "victim": {
+              "accountID": 300000000003,
+              "roleID": 100000000003,
+              "sessionID": 24,
+              "gate": "txgame-test-7060077f-2080-417f-ad0e-b8fe9670fd31",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-2b61b574-7f37-4d81-8c69-93bca9322761",
+              "side": "b",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63507",
+              "ack": 1
+            },
+            "healthy": {
+              "accountID": 300000000004,
+              "roleID": 100000000004,
+              "sessionID": 27,
+              "gate": "txgame-test-7060077f-2080-417f-ad0e-b8fe9670fd31",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-2b61b574-7f37-4d81-8c69-93bca9322761",
+              "side": "b",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63507",
+              "ack": 75
+            },
+            "fresh": {
+              "accountID": 300000000003,
+              "roleID": 100000000003,
+              "sessionID": 30,
+              "gate": "txgame-test-7060077f-2080-417f-ad0e-b8fe9670fd31",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-2b61b574-7f37-4d81-8c69-93bca9322761",
+              "side": "b",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:63507",
+              "ack": 1
+            },
+            "count": 64,
+            "payloadBytes": 16384,
+            "retainedBytes": 1048576,
+            "heldAck": 2,
+            "restoreAck": 2,
+            "lastReceivedSeq": 66,
+            "baseline": {
+              "sessions": 2,
+              "messages": 0,
+              "bytes": 0,
+              "charged": 0,
+              "reclaimed": 0
+            },
+            "full": {
+              "sessions": 2,
+              "messages": 64,
+              "bytes": 1048576,
+              "charged": 1052672,
+              "reclaimed": 0
+            },
+            "evicted": {
+              "sessions": 1,
+              "messages": 0,
+              "bytes": 0,
+              "charged": 0,
+              "reclaimed": 0
+            },
+            "rejection": "SessionEndedError",
+            "samples": [
+              {
+                "stage": "before",
+                "seq": 3
+              },
+              {
+                "stage": "half",
+                "seq": 37
+              },
+              {
+                "stage": "full",
+                "seq": 71
+              },
+              {
+                "stage": "after",
+                "seq": 74
+              }
+            ]
+          }
+        ],
+        "final": {
+          "sessions": 0,
+          "messages": 0,
+          "bytes": 0,
+          "charged": 0,
+          "reclaimed": 0
+        }
+      },
+      "limits": {
+        "time": "2026-11-29T20:49:10.133+08:00",
+        "level": "INFO",
+        "source": "service/service.go:125",
+        "message": "msgq service initialized",
+        "endpoint": "127.0.0.1:63502",
+        "maxBacklogMessages": 1024,
+        "maxBacklogBytes": 1048576,
+        "maxTotalBacklogBytes": 268435456,
+        "replayReclaimWatermark": 201326592
+      }
+    },
+    {
+      "case": "budget",
+      "gameServices": "game",
+      "managedData": false,
+      "status": "passed",
+      "clientExitCode": 0,
+      "remainingMembers": [],
+      "remainingDueMembers": [],
+      "name": "budget",
+      "rawEvidence": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/budget.json",
+      "rawSHA256": "161db7cdb3201f5d2ddffc5ae4af124ff8412b37219a6e10bf1dd9dae2273f9b",
+      "archiveSHA256": "1767e76c9d8867f7f50d57213c84a856f4ee31c656f9252c0a0762dbb727dced",
+      "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc",
+      "clientInputSHA256": "0107fc1c506283d9a15061aa7b9d63314c477f8bc72a363b91d7e2af65b05252",
+      "processes": {
+        "game": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-a": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-b": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        }
+      },
+      "containers": {
+        "redis": true,
+        "mongo": true,
+        "nats": true,
+        "etcd": true
+      },
+      "client": {
+        "old": {
+          "roleID": 100000000001,
+          "sessionID": 15
+        },
+        "fresh": {
+          "roleID": 100000000001,
+          "sessionID": 20
+        },
+        "healthy": {
+          "roleID": 100000000002,
+          "sessionID": 18
+        },
+        "rejection": "SessionEndedError",
+        "empty": {
+          "sessions": 2,
+          "messages": 0,
+          "bytes": 0,
+          "charged": 0,
+          "reclaimed": 0
+        },
+        "pending": {
+          "sessions": 2,
+          "messages": 2,
+          "bytes": 3054,
+          "charged": 3182,
+          "reclaimed": 0
+        },
+        "reclaimed": {
+          "sessions": 1,
+          "messages": 2,
+          "bytes": 1620,
+          "charged": 1748,
+          "reclaimed": 1
+        },
+        "finalA": {
+          "sessions": 1,
+          "messages": 0,
+          "bytes": 0,
+          "charged": 0,
+          "reclaimed": 1
+        },
+        "finalB": {
+          "sessions": 1,
+          "messages": 0,
+          "bytes": 0,
+          "charged": 0,
+          "reclaimed": 0
+        },
+        "healthyConsumed": [
+          {
+            "seq": 1,
+            "command": "GlobalNotify"
+          },
+          {
+            "seq": 2,
+            "command": "System_PublishNotifyResp"
+          },
+          {
+            "seq": 3,
+            "command": "System_Pong"
+          },
+          {
+            "seq": 4,
+            "command": "System_SubscribeNotifyResp"
+          },
+          {
+            "seq": 5,
+            "command": "System_PublishNotifyResp"
+          },
+          {
+            "seq": 6,
+            "command": "System_PublishNotifyResp"
+          },
+          {
+            "seq": 7,
+            "command": "GlobalNotify"
+          },
+          {
+            "seq": 8,
+            "command": "System_PublishNotifyResp"
+          },
+          {
+            "seq": 9,
+            "command": "System_PublishNotifyResp"
+          },
+          {
+            "seq": 10,
+            "command": "GlobalNotify"
+          },
+          {
+            "seq": 11,
+            "command": "System_PublishNotifyResp"
+          }
+        ],
+        "baseline": {},
+        "first": {
+          "itemId": 1,
+          "quantity": 1
+        },
+        "missed": {
+          "itemId": 1,
+          "quantity": 1
+        },
+        "covered": {
+          "itemId": 1,
+          "quantity": 1
+        },
+        "snapshot": {
+          "1": 3
+        },
+        "incremental": {
+          "itemId": 1,
+          "quantity": 1
+        },
+        "view": {
+          "1": 4
+        },
+        "readback": {
+          "1": 4
+        },
+        "freshConsumed": [
+          {
+            "seq": 1,
+            "command": "GlobalNotify"
+          },
+          {
+            "seq": 2,
+            "command": "System_PublishNotifyResp"
+          },
+          {
+            "seq": 3,
+            "command": "System_Pong"
+          },
+          {
+            "seq": 4,
+            "command": "Bag_ClaimResp"
+          },
+          {
+            "seq": 5,
+            "command": "System_PublishNotifyResp"
+          },
+          {
+            "seq": 6,
+            "command": "System_SubscribeNotifyResp"
+          },
+          {
+            "seq": 7,
+            "command": "Bag_ClaimResp"
+          },
+          {
+            "seq": 8,
+            "command": "GlobalNotify"
+          },
+          {
+            "seq": 9,
+            "command": "System_PublishNotifyResp"
+          },
+          {
+            "seq": 10,
+            "command": "Bag_GetResp"
+          },
+          {
+            "seq": 11,
+            "command": "Bag_ClaimResp"
+          },
+          {
+            "seq": 12,
+            "command": "GlobalNotify"
+          },
+          {
+            "seq": 13,
+            "command": "System_PublishNotifyResp"
+          },
+          {
+            "seq": 14,
+            "command": "Bag_GetResp"
+          },
+          {
+            "seq": 15,
+            "command": "GlobalNotify"
+          }
+        ]
+      }
+    },
+    {
+      "case": "lifecycle",
+      "gameServices": "game",
+      "managedData": false,
+      "status": "passed",
+      "clientExitCode": 0,
+      "remainingMembers": [],
+      "remainingDueMembers": [],
+      "name": "lifecycle",
+      "rawEvidence": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/lifecycle.json",
+      "rawSHA256": "d82cd1737f1eddca7b23d3ae7de76d477bf32d4f3d5957b97e9a337be71b84c2",
+      "archiveSHA256": "1767e76c9d8867f7f50d57213c84a856f4ee31c656f9252c0a0762dbb727dced",
+      "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc",
+      "clientInputSHA256": "0107fc1c506283d9a15061aa7b9d63314c477f8bc72a363b91d7e2af65b05252",
+      "processes": {
+        "game": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "pvp": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-a": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-b": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        }
+      },
+      "containers": {
+        "redis": true,
+        "mongo": true,
+        "nats": true,
+        "etcd": true
+      },
+      "client": {
+        "passed": true,
+        "roleID": 100000000001,
+        "roomID": 400000000001,
+        "reloadedQuantity": 1,
+        "final": {
+          "roomId": 400000000001,
+          "frame": 60,
+          "actions": 4,
+          "ended": true
+        }
+      },
+      "lifecycle": {
+        "initial": {
+          "roleID": 100000000001,
+          "roomID": 400000000001,
+          "expiresAt": 1795956676079
+        },
+        "retained": {
+          "roleID": 100000000001,
+          "sessionID": 19,
+          "newSessionID": 21,
+          "quantity": 1
+        },
+        "ended": {
+          "roleID": 100000000001
+        },
+        "roomEndedReleased": 1,
+        "reloaded": {
+          "roleID": 100000000001,
+          "quantity": 1
+        },
+        "roleReusedAcrossSessions": 1,
+        "roleNodeClosed": 1
+      }
+    },
+    {
+      "case": "package",
+      "gameServices": "game",
+      "managedData": false,
+      "status": "passed",
+      "clientExitCode": 0,
+      "remainingMembers": [],
+      "remainingDueMembers": [],
+      "name": "split",
+      "rawEvidence": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/split.json",
+      "rawSHA256": "2d4039b1e1ab049ead304c8f028b8044cc21d2a2f22607fff44b40bad1c843b3",
+      "archiveSHA256": "1767e76c9d8867f7f50d57213c84a856f4ee31c656f9252c0a0762dbb727dced",
+      "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc",
+      "clientInputSHA256": "b17db60a4c313f7abd6ab9e91bd07e9fd4f13f482bef5aaef4449f556dafc799",
+      "processes": {
+        "game": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "pvp": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-a": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-b": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login-b": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login-restarted": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "login-b-restarted": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-a-restarted": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        },
+        "gate-b-restarted": {
+          "exitCode": 0,
+          "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+        }
+      },
+      "containers": {
+        "redis": true,
+        "mongo": true,
+        "nats": true,
+        "etcd": true
+      },
+      "client": {
+        "status": "passed",
+        "a": {
+          "accountID": 300000000001,
+          "roleID": 100000000001,
+          "sessionID": 22,
+          "gate": "txgame-test-6c71c9e4-5a5d-47c8-8850-9d834d1d6347",
+          "serverID": 1001,
+          "gameOwner": "txgame-test-9a7fd274-cf4c-4633-8da2-38e5f49e94f9",
+          "side": "a",
+          "transport": "websocket",
+          "endpoint": "ws://127.0.0.1:64132",
+          "ack": 14
+        },
+        "b": {
+          "accountID": 300000000002,
+          "roleID": 100000000002,
+          "sessionID": 24,
+          "gate": "txgame-test-00bbebba-b122-4af0-9ca7-dec86dd262b7",
+          "serverID": 1001,
+          "gameOwner": "txgame-test-9a7fd274-cf4c-4633-8da2-38e5f49e94f9",
+          "side": "b",
+          "transport": "websocket",
+          "endpoint": "ws://127.0.0.1:64133",
+          "ack": 14
+        },
+        "managedRoles": [],
+        "managedRanks": [],
+        "loginReplacements": [
+          {
+            "phase": "login-a-stopped",
+            "fresh": {
+              "accountID": 300000000101,
+              "roleID": 100000000003,
+              "sessionID": 30,
+              "gate": "txgame-test-6c71c9e4-5a5d-47c8-8850-9d834d1d6347",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-9a7fd274-cf4c-4633-8da2-38e5f49e94f9",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:64132",
+              "ack": 2
+            },
+            "a": {
+              "accountID": 300000000001,
+              "roleID": 100000000001,
+              "sessionID": 22,
+              "gate": "txgame-test-6c71c9e4-5a5d-47c8-8850-9d834d1d6347",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-9a7fd274-cf4c-4633-8da2-38e5f49e94f9",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:64132",
+              "ack": 2
+            },
+            "b": {
+              "accountID": 300000000002,
+              "roleID": 100000000002,
+              "sessionID": 24,
+              "gate": "txgame-test-00bbebba-b122-4af0-9ca7-dec86dd262b7",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-9a7fd274-cf4c-4633-8da2-38e5f49e94f9",
+              "side": "b",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:64133",
+              "ack": 2
+            }
+          },
+          {
+            "phase": "login-b-stopped",
+            "fresh": {
+              "accountID": 300000000101,
+              "roleID": 100000000003,
+              "sessionID": 38,
+              "gate": "txgame-test-6c71c9e4-5a5d-47c8-8850-9d834d1d6347",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-9a7fd274-cf4c-4633-8da2-38e5f49e94f9",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:64132",
+              "ack": 2
+            },
+            "a": {
+              "accountID": 300000000001,
+              "roleID": 100000000001,
+              "sessionID": 22,
+              "gate": "txgame-test-6c71c9e4-5a5d-47c8-8850-9d834d1d6347",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-9a7fd274-cf4c-4633-8da2-38e5f49e94f9",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:64132",
+              "ack": 3
+            },
+            "b": {
+              "accountID": 300000000002,
+              "roleID": 100000000002,
+              "sessionID": 24,
+              "gate": "txgame-test-00bbebba-b122-4af0-9ca7-dec86dd262b7",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-9a7fd274-cf4c-4633-8da2-38e5f49e94f9",
+              "side": "b",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:64133",
+              "ack": 3
+            }
+          }
+        ],
+        "rounds": [
+          {
+            "side": "a",
+            "sessionID": 22,
+            "restoreAck": 5,
+            "peerAck": 8,
+            "original": {
+              "seq": 6,
+              "commandHash": 1203136699,
+              "payloadHex": "08010507636f6e74656e740518612d3130303030303030303030312de69caae6b688e8b4b9"
+            },
+            "replay": [
+              {
+                "seq": 6,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518612d3130303030303030303030312de69caae6b688e8b4b9"
+              },
+              {
+                "seq": 7,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518612d3130303030303030303030312de7a6bbe7babfe4b880"
+              },
+              {
+                "seq": 8,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518612d3130303030303030303030312de7a6bbe7babfe4ba8c"
+              }
+            ],
+            "consumed": [
+              "a-100000000001-未消费",
+              "a-100000000001-离线一",
+              "a-100000000001-离线二"
+            ],
+            "slowConsumption": {
+              "heldAck": 3,
+              "consumed": [
+                "a-slow-1",
+                "a-slow-2"
+              ],
+              "finalAck": 5
+            },
+            "finalAck": 8,
+            "nextUpSeq": 4,
+            "sentUp": [
+              4
+            ],
+            "pending": {
+              "sessions": 2,
+              "messages": 3,
+              "bytes": 150,
+              "charged": 342,
+              "reclaimed": 0
+            },
+            "cleared": {
+              "sessions": 2,
+              "messages": 0,
+              "bytes": 0,
+              "charged": 0,
+              "reclaimed": 0
+            }
+          },
+          {
+            "side": "b",
+            "sessionID": 24,
+            "restoreAck": 10,
+            "peerAck": 14,
+            "original": {
+              "seq": 11,
+              "commandHash": 1203136699,
+              "payloadHex": "08010507636f6e74656e740518622d3130303030303030303030322de69caae6b688e8b4b9"
+            },
+            "replay": [
+              {
+                "seq": 11,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518622d3130303030303030303030322de69caae6b688e8b4b9"
+              },
+              {
+                "seq": 12,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518622d3130303030303030303030322de7a6bbe7babfe4b880"
+              },
+              {
+                "seq": 13,
+                "commandHash": 1203136699,
+                "payloadHex": "08010507636f6e74656e740518622d3130303030303030303030322de7a6bbe7babfe4ba8c"
+              }
+            ],
+            "consumed": [
+              "b-100000000002-未消费",
+              "b-100000000002-离线一",
+              "b-100000000002-离线二"
+            ],
+            "slowConsumption": {
+              "heldAck": 8,
+              "consumed": [
+                "b-slow-1",
+                "b-slow-2"
+              ],
+              "finalAck": 10
+            },
+            "finalAck": 13,
+            "nextUpSeq": 9,
+            "sentUp": [
+              9
+            ],
+            "pending": {
+              "sessions": 2,
+              "messages": 3,
+              "bytes": 150,
+              "charged": 342,
+              "reclaimed": 0
+            },
+            "cleared": {
+              "sessions": 2,
+              "messages": 0,
+              "bytes": 0,
+              "charged": 0,
+              "reclaimed": 0
+            }
+          }
+        ],
+        "restart": {
+          "a": {
+            "rejection": "SessionEndedError",
+            "fresh": {
+              "accountID": 300000000001,
+              "roleID": 100000000001,
+              "sessionID": 60,
+              "gate": "txgame-test-a4faf4cc-13a1-4ab8-b24c-8b3d12373acc",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-9a7fd274-cf4c-4633-8da2-38e5f49e94f9",
+              "side": "a",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:64132",
+              "ack": 1
+            },
+            "room": {
+              "roomID": 400000000001,
+              "expiresAt": 1795956802886,
+              "entered": {
+                "roomId": 400000000001,
+                "expiresAt": 1795956802886
+              },
+              "first": {
+                "roomId": 400000000001,
+                "frame": 1,
+                "actions": 1,
+                "ended": false
+              },
+              "second": {
+                "roomId": 400000000001,
+                "frame": 2,
+                "actions": 2,
+                "ended": false
+              },
+              "left": {
+                "roomId": 400000000001
+              },
+              "operationCommand": "PVP_Act",
+              "path": "client→Gate node→Pvp node→Room actor"
+            }
+          },
+          "b": {
+            "rejection": "SessionEndedError",
+            "fresh": {
+              "accountID": 300000000002,
+              "roleID": 100000000002,
+              "sessionID": 62,
+              "gate": "txgame-test-388f6da8-a6fc-4b48-865c-1647c7bdd90b",
+              "serverID": 1001,
+              "gameOwner": "txgame-test-9a7fd274-cf4c-4633-8da2-38e5f49e94f9",
+              "side": "b",
+              "transport": "websocket",
+              "endpoint": "ws://127.0.0.1:64133",
+              "ack": 1
+            },
+            "room": {
+              "roomID": 400000000002,
+              "expiresAt": 1795956805133,
+              "entered": {
+                "roomId": 400000000002,
+                "expiresAt": 1795956805133
+              },
+              "first": {
+                "roomId": 400000000002,
+                "frame": 1,
+                "actions": 1,
+                "ended": false
+              },
+              "second": {
+                "roomId": 400000000002,
+                "frame": 2,
+                "actions": 2,
+                "ended": false
+              },
+              "left": {
+                "roomId": 400000000002
+              },
+              "operationCommand": "PVP_Act",
+              "path": "client→Gate node→Pvp node→Room actor"
+            }
+          }
+        },
+        "loggedOut": [
+          60,
+          62
+        ],
+        "final": {
+          "sessions": 0,
+          "messages": 0,
+          "bytes": 0,
+          "charged": 0,
+          "reclaimed": 0
+        }
+      }
+    }
+  ],
+  "specials": [
+    {
+      "name": "stale-ack",
+      "log": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/bon-b5-stale-ack.log",
+      "sha256": "4a2eaf49df50b9e19ba483eab1f278552752ecc41499f9b4b87e95c0e6b2a832",
+      "tail": [
+        "WARN[2026/11/29 20:48:32.060643] proxy.go:116 trigger event failed, cid: 1, uid: 0, event: connect, err: not found event",
+        "WARN[2026/11/29 20:48:32.086831] proxy.go:116 trigger event failed, cid: 1, uid: 1001, event: reconnect, err: not found event",
+        "WARN[2026/11/29 20:48:32.113848] proxy.go:116 trigger event failed, cid: 2, uid: 0, event: connect, err: not found event",
+        "WARN[2026/11/29 20:48:32.119161] proxy.go:116 trigger event failed, cid: 2, uid: 1001, event: reconnect, err: not found event",
+        "--- PASS: TestNetworkPVPDeliveryAndSIDReplay (0.25s)",
+        "    --- PASS: TestNetworkPVPDeliveryAndSIDReplay/ws (0.25s)",
+        "PASS",
+        "ok  \ttxgame-server/services/gate\t0.300s"
+      ]
+    },
+    {
+      "name": "stale-ack-race",
+      "log": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/bon-b5-stale-ack-race.log",
+      "sha256": "c7c216c828added2fc182f50cc4b77225cd35efec1857d0bc1584ab48f48aee5",
+      "tail": [
+        "WARN[2026/11/29 20:49:03.916156] client_conn.go:455 retry dial failed: dial tcp 192.168.50.136:63527: connect: connection refused",
+        "WARN[2026/11/29 20:49:03.916445] client_conn.go:455 retry dial failed: dial tcp 192.168.50.136:63527: connect: connection refused",
+        "WARN[2026/11/29 20:49:03.916481] client_conn.go:455 retry dial failed: dial tcp 192.168.50.136:63527: connect: connection refused",
+        "WARN[2026/11/29 20:49:03.918641] client_conn.go:455 retry dial failed: dial tcp 192.168.50.136:63527: connect: connection refused",
+        "--- PASS: TestNetworkPVPDeliveryAndSIDReplay (1.11s)",
+        "    --- PASS: TestNetworkPVPDeliveryAndSIDReplay/ws (1.11s)",
+        "PASS",
+        "ok  \ttxgame-server/services/gate\t2.316s"
+      ]
+    },
+    {
+      "name": "bon",
+      "log": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/bon-b5-bon.log",
+      "sha256": "f0eed5dab78f571b77ebe8570a229392c1ea00b6870be4d2ee0e84f70c57ede9",
+      "tail": [
+        "?   \tgithub.com/ngnl47/tx/protocol/bon\t[no test files]",
+        "ok  \tgithub.com/ngnl47/tx/tests\t0.132s"
+      ]
+    },
+    {
+      "name": "bon-race",
+      "log": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/bon-b5-bon-race.log",
+      "sha256": "ec45c159bb1be8af123228a77df1cdd860e129d8b5778096a6946b3c9019f8a4",
+      "tail": [
+        "?   \tgithub.com/ngnl47/tx/protocol/bon\t[no test files]",
+        "ok  \tgithub.com/ngnl47/tx/tests\t1.284s"
+      ]
+    },
+    {
+      "name": "txgen",
+      "log": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/bon-b5-txgen.log",
+      "sha256": "3460c1e429ef694cef89e47089d5fe5003454b9d184a9cdc34faac87f863812a",
+      "tail": [
+        "ok  \tgithub.com/ngnl47/txgen/configgen\t0.023s",
+        "ok  \tgithub.com/ngnl47/txgen/gen\t0.021s",
+        "ok  \tgithub.com/ngnl47/txgen/tests\t96.135s",
+        "?   \tgithub.com/ngnl47/txgen/tests/input/cmd_shared\t[no test files]",
+        "?   \tgithub.com/ngnl47/txgen/tests/input/data\t[no test files]",
+        "?   \tgithub.com/ngnl47/txgen/tests/output/cmd\t[no test files]",
+        "?   \tgithub.com/ngnl47/txgen/tests/output/cmd_shared\t[no test files]",
+        "?   \tgithub.com/ngnl47/txgen/tests/output/data\t[no test files]"
+      ]
+    },
+    {
+      "name": "server-compile",
+      "log": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/bon-b5-server-compile.log",
+      "sha256": "7cb4e947b5424320c04929db894c572b36504431b6b84ec58a3ee5713f302a31",
+      "tail": [
+        "ok  \ttxgame-server/services/sched/handler\t0.418s [no tests to run]",
+        "?   \ttxgame-server/services/sched/modules\t[no test files]",
+        "ok  \ttxgame-server/services/sched/modules/internal/scheduler\t0.411s [no tests to run]",
+        "?   \ttxgame-server/services/testkit\t[no test files]",
+        "ok  \ttxgame-server/services/tests/duegame\t0.270s [no tests to run]",
+        "ok  \ttxgame-server/services/tests/tasks\t0.227s [no tests to run]",
+        "ok  \ttxgame-server/tests\t(cached) [no tests to run]",
+        "ok  \ttxgame-server/tests/integration\t0.115s [no tests to run]"
+      ]
+    },
+    {
+      "name": "client-final",
+      "log": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/bon-b5-client-final.log",
+      "sha256": "c81535de72ce9e73b8bdfa9be04edd952dfdee65116564e85d7ef1fe0a42e49a",
+      "tail": [
+        "ℹ tests 176",
+        "ℹ suites 0",
+        "ℹ pass 175",
+        "ℹ fail 0",
+        "ℹ cancelled 0",
+        "ℹ skipped 1",
+        "ℹ todo 0",
+        "ℹ duration_ms 43169.68589"
+      ]
+    },
+    {
+      "name": "client-final-build",
+      "log": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/bon-b5-client-final-build.log",
+      "sha256": "876b892ef2c148dc29692b59f94d078e8960712b16aa9755acb5db4fd6323ca6",
+      "tail": [
+        "✓ 1821 modules transformed.",
+        "rendering chunks...",
+        "computing gzip size...",
+        "dist/index.html                   0.45 kB │ gzip:  0.29 kB",
+        "dist/assets/index-C-G3tJvF.css   10.86 kB │ gzip:  3.01 kB",
+        "dist/assets/index-Bn2zPSf3.js   132.69 kB │ gzip: 47.38 kB",
+        "",
+        "✓ built in 858ms"
+      ]
+    },
+    {
+      "name": "transports-final",
+      "log": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/evidence/bon-b5-transports-final.log",
+      "sha256": "8ae2a32c485969d043b15e554c31f91e0703f595a9c462acda1124b28880d856",
+      "tail": [
+        "ℹ tests 4",
+        "ℹ suites 0",
+        "ℹ pass 4",
+        "ℹ fail 0",
+        "ℹ cancelled 0",
+        "ℹ skipped 0",
+        "ℹ todo 0",
+        "ℹ duration_ms 611.872462"
+      ]
+    }
+  ],
+  "sourceManifest": {
+    "path": "/Users/a47/workspace/txgame/dist/bon-b5-20261129/source-manifest.json",
+    "sha256": "c8f49e9f27eff842d2b0b4b8bb60c9a4b3ff616d1a221de823263cefa4ee34bd"
+  },
+  "buildIdentity": {
+    "archiveSHA256": "1767e76c9d8867f7f50d57213c84a856f4ee31c656f9252c0a0762dbb727dced",
+    "binarySHA256": "2b75b6f9f5f7e9bc75443adfbf024651dbf187c62bcdc05b176067cdf66ec8dc"
+  },
+  "clientSourceNote": "受管数据/容量/预算/生命周期使用初次新增 Rank 断言的源码；最终仅将列表查找 item.roleId 改为 item?.roleId 适配生成 nullable 类型。最终类型构建及4项相关测试通过，并以最终源码补验 split；各轮 clientInputSHA256 分列，不声称相同客户端源码。"
+}

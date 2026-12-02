@@ -20,7 +20,7 @@
 
 | fork 改动 | 正式调用/生效路径 | 回归用例或文件 | 当前保留原因 |
 |---|---|---|---|
-| Redis `BindNodeIfAbsent` | tx `modules/actor/location`；txgame `internal/duecluster/location.go` | Due `TestBindNodeIfAbsent`；应用 `TestNativeRoleFirstBindingRace`、`TestNativePrepareCompetition` | Account／Role 多入口首次绑定只有一个获胜 NID；Room 新 ID 由建房方独占使用原生 BindNode，不再依赖此扩展 |
+| Redis `BindNodeIfAbsent` | tx `modules/actor/location`；txgame `internal/routing/resolve.go` | Due `TestBindNodeIfAbsent`；应用 `TestNativeRoleFirstBindingRace`、`TestNativePrepareCompetition` | Account／Role 多入口首次绑定只有一个获胜 NID；Room 新 ID 由建房方独占使用原生 BindNode，不再依赖此扩展 |
 | Locator Watch 取消关闭订阅 | CModCluster 构造的 Redis Locator | Due `TestLocatorWatchClose` | 取消能中断阻塞 Receive，停止订阅和退出协程 |
 | Linker 发送前有限重定位、条件失效缓存 | Gate 原生 receive/deliver → NodeLinker | Due `TestGateRelocateBeforeSend`；应用 `native_login_origin_test.go` | 漏通知且旧端点不存在时，首次发送前重查一次；发送后不重投，不按成员缺席自动改派 |
 

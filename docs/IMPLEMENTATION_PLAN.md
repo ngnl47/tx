@@ -1,5 +1,11 @@
 # 当前基线与后续验收计划
 
+## BON 优化与后续主线
+
+当前按[统一实施计划](client-protocol-txbot-plan.md)记录BON、txbot与Due基座验收。BON与有限链路已收口，发生器及跨机阶段容量已有实测证据。2026-12-03用户确认实例欠费待回收，云端测试已结束；保留[压测报告](../../txbot/docs/acceptance/cloud-final-report-20261202.md)的原始通过/失败边界。前30秒细分复验仅完成本地准备、未云端发流，不计作实测。本地观测隔离、工具退役与文档收口已完成，不自动恢复压测、租机或进入KCP；Protobuf feature仍仅保存进度。
+
+本地观测隔离范围：tx 不承载压测存储 I/O 计时或专属查询；txgame 保留离线快照差分与有效断言，txbot 负责发生器和外部取证。验证状态见[观测隔离收口](client-protocol-txbot-plan.md#压测观测隔离收口2026-12-03)与[在线指标收口](client-protocol-txbot-plan.md#在线指标与验收导航收口2026-12-03)。在线指标保留 SID 邮箱及 Go/进程观测，压测分片汇总由 txbot 承接。[CLI 断言与共享工具收尾](client-protocol-txbot-plan.md#离线汇总与断言归属2026-12-03)已完成本地回归和命令包测试编译；正式打包继续复用 `build.sh`，功能验收及纯统计断言保留。已有云端报告保持原构建边界，不因本地清理补记性能结果。
+
 ## 当前主线
 
 以 Due 为底座，tx 提供数据、会话及生命周期增强。当前只维护 txgame/txclient；服务级 Node、进程级排水、WS Gate、SID 邮箱、原生 Actor 分派与实体归属以[主线计划](due-native-routing-plan.md)为唯一契约来源。
@@ -37,3 +43,15 @@ Due 官方基线为 v2.6.8，运行依赖使用 `due-for-tx` 的 `feature/tx-int
 - [JetStream 部署与可靠性边界](deployment/jetstream-tasks.md)
 
 框架数据契约继续见[实体访问](entity-access-acceptance.md)、[缓存管理](entity-cache-management-acceptance.md)。应用与生成器待办由各工程维护，不把原型报告作为当前执行入口。
+
+BON B0 本地回归与测量证据见 [基线记录](acceptance/bon-baseline-20261129.md)；不代表正式包或集群压测结果。
+
+BON B1 编码优化及容量持有取舍见 [对照记录](acceptance/bon-b1-20261129.md)。
+
+BON B2 零值强类型直接解码已保留，契约与测量见 [记录](acceptance/bon-b2-20261129.md)。
+
+BON B3 类型约束与 TS 直接解码已完成，动态对象能力保留，见 [结果](acceptance/bon-b3-20261129.md)。
+
+BON B4 条目级增量隔离验证完成，复用 GDView/BON，未改正式协议；见 [验收边界与结果](acceptance/bon-b4-20261129.md)。B5 结果另列如下。
+
+BON B5 已完成：五个同包场景、32 条正常进程退出、两角色 Mongo 读回及旧 CID Ack 普通/race 专项通过；适用构建与剩余边界见 [收口记录](acceptance/bon-b5-20261129.md)。未做 txbot/KCP 或压测，未提交。

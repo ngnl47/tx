@@ -22,7 +22,6 @@ func (server *Server) startControl(endpoint string) error {
 	}
 	controlServer, err := startControlServer(server.runtime.lifecycle, endpoint, controlServerOptions{
 		Lifecycle: newDrainCoordinator(server, server.config.Runtime.Lifecycle.DrainTimeout),
-		StorageIO: server,
 		OnFailure: server.reportFatal,
 	})
 	if err != nil {

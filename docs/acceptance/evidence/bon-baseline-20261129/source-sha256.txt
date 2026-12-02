@@ -1,0 +1,5 @@
+783c2dc0d311f9fc7d150236a793a3b611ee205884c914e4d379f40173633297  tx/protocol/bon/bon.go
+25d29734892a926a9565e192318098abbba5a5c376a9d51b36b5c6c8dca23160  tx/tests/bon_baseline_test.go
+b5ea0804d16017a3e854b9e79fae6c8b440a8adc2528f9f121223dffab7af6ab  txclient/src/protocol/codec.ts
+d879a18a189b9d037d7cf9d2b10fd1833dd2d64852ed2912d5d31378c46c807b  txclient/src/protocol/schema.ts
+7e2f58a7ad28fc9957af26d0f57dffb657d88728fa644a813456603fc64331d0  txclient/tests/bon-baseline.test.ts

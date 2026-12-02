@@ -35,11 +35,30 @@ func Marshal(value any) ([]byte, error) {
 	if err := writer.writeReflect(reflect.ValueOf(value)); err != nil {
 		return nil, err
 	}
-	return writer.result(), nil
+	// writer 每次独立创建，直接交出缓冲；后续编码不再持有或复用它。
+	return writer.bytes, nil
 }
 
 // Unmarshal 将完整载荷解码到 target；target 必须是非 nil 指针。
 func Unmarshal(payload []byte, target any) error {
+	// 只优化零值容器；临时结果成功后交付，失败仍由通用路径保持原有行为。
+	destination := reflect.ValueOf(target)
+	if destination.Kind() == reflect.Pointer && !destination.IsNil() {
+		value := destination.Elem()
+		switch value.Kind() {
+		case reflect.Struct, reflect.Map, reflect.Slice, reflect.Array:
+			if value.Type() != timeType && !(value.Kind() == reflect.Slice && value.Type().Elem().Kind() == reflect.Uint8) && value.IsZero() {
+				output := reflect.New(value.Type()).Elem()
+				// IsZero 包含浮点负零；保留缺失字段的原始位模式。
+				output.Set(value)
+				reader := newReader(payload)
+				if err := reader.readInto(output, 0); err == nil && reader.done() {
+					value.Set(output)
+					return nil
+				}
+			}
+		}
+	}
 	reader := newReader(payload)
 	value, err := reader.readValue()
 	if err != nil {
@@ -70,10 +89,6 @@ type writer struct {
 
 func newWriter() *writer {
 	return &writer{bytes: make([]byte, 0, 256), strings: make(map[string]int)}
-}
-
-func (writer *writer) result() []byte {
-	return append([]byte(nil), writer.bytes...)
 }
 
 func (writer *writer) writeReflect(value reflect.Value) error {
@@ -138,8 +153,12 @@ func (writer *writer) writeReflect(value reflect.Value) error {
 		if value.Type().Elem().Kind() == reflect.Uint8 {
 			writer.writeType(typeBinary)
 			writer.writeNatural(value.Len())
-			for index := 0; index < value.Len(); index++ {
-				writer.writeByte(byte(value.Index(index).Uint()))
+			if value.Kind() == reflect.Slice {
+				writer.bytes = append(writer.bytes, value.Bytes()...)
+			} else {
+				for index := 0; index < value.Len(); index++ {
+					writer.writeByte(byte(value.Index(index).Uint()))
+				}
 			}
 			return nil
 		}
@@ -156,15 +175,15 @@ func (writer *writer) writeReflect(value reflect.Value) error {
 			return nil
 		}
 		writer.writeType(typeDocument)
-		keys := value.MapKeys()
-		writer.writeNatural(len(keys))
-		for _, key := range keys {
-			name, err := mapKeyString(key)
+		writer.writeNatural(value.Len())
+		iterator := value.MapRange()
+		for iterator.Next() {
+			name, err := mapKeyString(iterator.Key())
 			if err != nil {
 				return err
 			}
 			writer.writeString(name)
-			if err := writer.writeReflect(value.MapIndex(key)); err != nil {
+			if err := writer.writeReflect(iterator.Value()); err != nil {
 				return err
 			}
 		}
@@ -394,14 +413,11 @@ func (reader *reader) readValueAtDepth(depth int) (any, error) {
 }
 
 func (reader *reader) readDocument(depth int) (map[string]any, error) {
-	count, err := reader.readNatural()
+	count, err := reader.readContainerCount(typeDocument)
 	if err != nil {
 		return nil, err
 	}
-	// 每个成员至少包含一个两字节的字符串键和一个一字节的值类型。
-	if count > reader.remaining()/3 {
-		return nil, fmt.Errorf("bon: document length %d exceeds remaining payload", count)
-	}
+
 	document := make(map[string]any, count)
 	for index := 0; index < count; index++ {
 		key, err := reader.readValueAtDepth(depth)
@@ -422,14 +438,11 @@ func (reader *reader) readDocument(depth int) (map[string]any, error) {
 }
 
 func (reader *reader) readArray(depth int) ([]any, error) {
-	count, err := reader.readNatural()
+	count, err := reader.readContainerCount(typeArray)
 	if err != nil {
 		return nil, err
 	}
-	// 每个元素至少需要一个值类型字节，先拒绝不可能的数量再分配切片。
-	if count > reader.remaining() {
-		return nil, fmt.Errorf("bon: array length %d exceeds remaining payload", count)
-	}
+
 	values := make([]any, count)
 	for index := range values {
 		value, err := reader.readValueAtDepth(depth)
