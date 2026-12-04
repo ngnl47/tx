@@ -1,8 +1,10 @@
 # BON 优化、txbot 与 Due 基座压测实施计划
 
+2026-12-05，G4 已完成 KCP、Room actor 回收、Gate→Pvp、Game↔Pvp 及 SID/Ack 的本机定向补验。[G4 正式入口普通/race 记录](acceptance/t2-g4-formal-20261205.md)。
+
 更新：2026-12-03。状态：B0～B5 与 txbot T0 已按本页边界完成，T1-A/B/C 已完成。本页是后续主线的唯一批次入口；实施时逐批更新状态和证据，不自动跨批、不自动提交。
 
-当前状态：BON与server/internal专项已收口；txbot已完成有限链路、发生器、跨机编排及阶段容量实测。2026-12-03用户确认云实例欠费待回收，本阶段云端测试结束。本地压测观测隔离、工具退役与活动文档已收口，已有证据按原构建保留；不再连接旧实例、上传、发流或自动租机。下文早期批次的“下一步”“尚未”仅描述当批边界，不作为继续执行授权；以本节及“云端测试结束与未完成边界”为准。T2 KCP仍后置。
+当前状态：BON与server/internal专项已收口；txbot已完成有限链路、发生器、跨机编排及阶段容量实测。2026-12-03用户确认云实例欠费待回收，本阶段云端测试结束。本地压测观测隔离、工具退役与活动文档已收口，已有证据按原构建保留；不再连接旧实例、上传、发流或自动租机。五个工程已合回各自主线并切出 `feature/pvp-kcp`；Due fork 保持原分支策略。[T2 计划](#t2-常驻客户端与-kcp-接入)的 T2-A/B 已实现常驻资源、玩家 API 与 stdin/stdout 驱动，完成针对性本地回归；T2-C 已整理[客户端纯消息协议与 KCP 接线提案](t2c-kcp-protocol-proposal.md)，已按当前共识明确唯一 Handler 来源、响应归属和客户端通道边界；T2-D1 声明与输出隔离已完成，见[本地回归](acceptance/t2-d1-declarations-20261203.md)；D2-A/B/C 已完成；D3-A/B 已完成针对性本地回归，E 正式入口有限本地验收已完成。T2-F 的 F1～F6 已完成本地功能与正式入口验收，见[F6](acceptance/t2-f6-formal-20261204.md)。后续提交与推送由用户操作。下文早期批次的“下一步”“尚未”仅描述当批边界，不作为继续执行授权；以本节、T2 计划及“云端测试结束与未完成边界”为准。
 
 压测证据仅维护本阶段 2026-12-01～03 的报告、结构化结果及原构建取证；9 月、11 月旧实现的云测与配套性能诊断不再保留。N2/N3、BON 等功能验收与局部基准按各自适用构建保留，不因日期较早删除，也不视为当前云端性能证明。
 
@@ -51,9 +53,9 @@
 
 目标：保留 Go 声明与 GD 数据复用，减少 BON 链路不必要的复制、对象构造和客户端接入负担；先以证据收口，再建设 txbot，最后验收 Due 基座的 txgame 容量。
 
-固定顺序：**BON 优化与正式入口回归 → txbot 有限联通及发生器校准 → txgame 集群压测**。PVP KCP 是 txbot 后续独立接入批次，不阻塞先完成大厅链路。
+已完成阶段按 **BON 优化与正式入口回归 → txbot 有限联通及发生器校准 → txgame 集群阶段压测** 推进。下一阶段 T2 按 **常驻客户端核心 → stdin/stdout 控制 → KCP 接入契约 → 有限直连与恢复验收** 推进；当前只授权修订计划，不恢复压测。
 
-当前 `feature/bon-optimization` 从各工程本地主干建立，没有合入 Protobuf feature，也没有整文件回退：
+BON 批次从各工程本地主干建立，没有合入 Protobuf feature，也没有整文件回退；下表保留该批起点，不是当前 KCP 分支基线：
 
 | 工程 | BON 起点 | 已保存的 Protobuf feature 提交 |
 |---|---|---|
@@ -151,13 +153,13 @@ Protobuf 迁移暂停，进度留在 `feature/protobuf-client`；不把其中的
 
 ## BON 之后：txbot 与压测
 
-T0 与 T1-A/B/C 已完成；T3 按下文分批推进，T2 KCP 后置；本次仅修订计划，不授权实现或运行压测。
+T0、T1-A/B/C 与 T3 的有限验证、跨机阶段实测已完成，云端阶段结束。T2-A/B 已完成常驻客户端与命令控制；T2-C 契约已确认，T2-D1 声明与输出隔离已完成，见[本地回归](acceptance/t2-d1-declarations-20261203.md)；KCP 服务端 D2-A/B/C 已实现，txbot 战斗接线仍待 D3，不运行压测。
 
 | 批次 | 内容 | 进入与通过标准 |
 |---|---|---|
 | T0 独立 Go 客户端产物（完成） | txgen 从同一 Go 声明输出 client 请求/响应/push、可达数据及命令映射，复用 tx 的 BON 编码能力 | 不导入服务端或 GD Store 运行时；先确认独立协议 module 的目录与依赖，不手写第二份 DTO；Go↔TS 字节互通 |
 | T1 txbot 大厅有限联通（完成） | Due WS Client、HTTP Login、选角、控制路由、请求相关性、SID/Ack | 真实公网型 Gate 接入；短断回放、重启重登、顺序与资源释放通过；不作为集群 Node、不接 NATS、不做行为树 |
-| T2 PVP KCP 契约与有限联通（后置） | 先确认下节六项前置边界，再接 Pvp node 的公网 KCP Server 与 txbot KCP Client | 两个宿主定向入房、操作、通知、离开及结束；不串房，不覆盖大厅绑定，不从内部 RPC 冒充直连 |
+| T2 常驻客户端与 KCP 接入（A/B 完成，D1 已完成） | A 常驻核心；B stdin/stdout；C 接入契约评审；D KCP 正常链路；E 恢复与正式入口验收 | 人工、外部脚本和内部场景共用玩家操作 API；两个宿主定向入房、不串房、不覆盖大厅绑定；不从内部 RPC 冒充直连 |
 | T3 发生器正确性与校准 | 固定速率、多连接、独立统计、发送与响应时间分段、正常退出 | 完整计划分母；未发送、准入失败、发送结果未知、超时、完成分别记录；不重投；先证明发生器有足够预算 |
 | L1 Due 基座 txgame 压测 | 大厅与 KCP 战斗分别定义负载，按档位扩大 | 首轮建议 2000 连接，逐步至 5000/万连；正式窗口 180 秒，原万连上下行 20/50、完成率≥99.99%、响应 P99<60ms、零丢弃不放宽；明确实际部署、P 值及资源预算后执行 |
 | L2 容量与稳态 | 达标后寻找压力上限及长期稳定性 | 与固定目标验收分开报告；保留完整分母、实际用核、排队、GC、客户端调度、正常退出和恢复证据，不把主动超载结果冒充基线达标 |
@@ -214,35 +216,211 @@ cd txgame/gen
 
 验证：2026-11-30，txgen `go test ./tests ./gen -count=1`、txgame/gen `go test ./...` 通过，覆盖各目标隔离、组合一致、输入覆盖、模块路径和输出冲突预检。三目标实际生成成功，既有 126 个 Go/TS 产物与改造前逐文件摘要一致。独立客户端编译及 Go/TS 互通沿用 T0 用例并已复验通过；不据此宣称网络接入或性能结果。最终审查补齐了跨包同名类型、匿名字段展开重名和符号链接目录重叠反例，均先复现失败再修复通过。匿名字段展开后 Go 字段重名会在写入前明确拒绝，不隐式改名。
 
+## T2 常驻客户端与 KCP 接入
+
+2026-12-03 确认：首期由外部脚本启动并持有 txbot，通过 stdin/stdout 驱动；人工在终端输入同一命令格式，内部场景直接调用同一套 Go 玩家操作 API。T2-A/B 已支持常驻控制，D2/D3 已实现下列 battle/KCP 职责，E 已完成有限正式入口验收。T2-C 的 Actor 声明、DTO、调用示例、响应归属与分派边界见[声明提案](t2c-kcp-protocol-proposal.md)。
+
+### 范围与流程
+
+- txbot 持有玩家连接及客户端已观察到的状态；指令驱动不等于行为树。本批不增加行为树、脚本解释器、远程控制服务、Unix Socket、NATS 控制或 txbot Node。
+- 常驻模式启动只创建共享客户端资源，登录由操作发起；允许多个独立玩家句柄，单次操作完成不关闭连接。现有有限场景自行决定何时结束，保留原验收入口与有效断言。
+- 登录仍经过 Login、账号票据和选角。玩家句柄是进程内名称，RoleID 是选角目标，ServerID 是逻辑服参数；仅提供 UID 不构成认证，也不能绕过角色归属校验。
+- 建房复用 Role actor 校验、现有宿主选择和内部 RPC。房间初始化成功、确认可进入后，才下发实际 KCP 端点和有期限的入房凭据。建房结果未知时不自动重投、不另选宿主重复创建。
+- 参考《休闲对战游戏_Golang服务端面试问答》的“二面 02/04”接入边界：房间先就绪、凭据核验成员与对局、新连接接管隔离旧连接。匹配、容量预占、分配状态机和相关集群节点不纳入，也不据参考文档增加业务重试或改变既定房间生命周期。
+- KCP 使用普通 txbot 核心能力，`scenarios/battle` 只组织有限步骤与断言。txbench 后续可复用这些 API，发流计划、分片、统计和抽样不进入核心模块；本批不新增 KCP 压测。
+
+```text
+人工输入 / 外部脚本进程管道 → internal/control ─┐
+内部场景 scenarios/lobby、replay、battle ──────────┼→ 玩家操作 API
+独立 txbench 装配（后续复用）──────────────────┘      │
+                              ┌─────────────────────┴───────────────────┐
+                              ↓                                         ↓
+                  大厅 session → Due WS Client             battle → Due KCP Client
+                              ↓                                         ↓
+                 Gate node → Game node / Role actor          Pvp node → Room actor
+                              │ 内部 RPC 建房、授权                     ↑
+                              └─────────────────────────────────────────┘
+```
+
+### 包职责与复用边界
+
+下列为 D3-A/B 完成后的当前职责树；追帧复用现有 battle/player 包。
+
+```text
+txbot/
+├── cmd/txbot/main.go          普通入口、运行模式、信号和退出码
+├── internal/app/             共享 HTTP/Due Client、玩家句柄和统一关闭
+├── internal/control/         逐行 JSON、命令分派、有界输出及取消
+├── internal/config/          接入和模式参数，不放压测计划
+├── internal/report/          保留有限场景结果，不承担命令执行
+├── modules/
+│   ├── player/               可持续使用的玩家操作 API，组合大厅与战斗能力
+│   ├── login/                HTTP 登录、票据和公开 Gate 地址
+│   ├── transport/            Due WS/KCP 物理连接与帧回调，不解释入房或 SID
+│   ├── session/              大厅接入、SID、累计 Ack 和短断恢复
+│   └── battle/               战斗准入、时间校准、选帧、有界帧消费与连接替换
+├── scenarios/                通过玩家 API 编排 lobby/replay/battle 有限场景
+├── gen/cmd、gen/data          同源生成协议与 BON，不手写第二份 DTO
+├── cmd/txbench、internal/bench/  独立压测入口与调度统计，核心不能反向依赖
+└── tests/                    外部脚本驱动与正式入口有限验收
+```
+
+- T2-A 已将 `internal/app/runtime.go` 的共享资源、具名玩家及关闭生命周期与 `app.go` 的有限场景编排分开。玩家 API 提供登录选角、生成协议请求/发送、事件消费、断开恢复及关闭；建房、进入、离开继续走正式业务入口，KCP 玩家能力已在 D3-A 加入。
+- 内部场景直接使用强类型 Go 参数与结果；`internal/control` 只将 JSON 转为同一 API 调用。不得让场景或 txbench 通过 JSON/stdin 往返调用核心，也不在控制层复制登录、BON、Seq/Ack 或重连状态机。
+- 当前 `modules/session/session.go`、`submit.go` 承载大厅异步请求、有界发送和 SID 信封。战斗会话只接纳一个同步操作，直接复用 transport 原生收发与资源包装，不创建第二条异步发送循环；没有共同调度状态机可提取，不新增 exchange 层。SID/Ack 仍只归 session。
+- Due 继续持有物理连接、帧解析和底层发送队列；txbot 仅实现各自应用协议关联与完成语义，不为保留旧实现增加适配层。
+- 共享 Due Packet 配置在进程装配时初始化一次，WS/KCP 连接分别持有并关闭。操作完成、物理断线和玩家对象释放是不同边界；调用超时不能解释为原生网络 I/O 已结束。
+- txbot 不依赖 txgame-server，不直连内部 RPC，不持有权威战斗状态。txgame 负责 Pvp node 接入与业务校验，txgen 负责同源产物；若出现 tx runtime 缺口或必须扩大 Due fork，先说明并确认。
+
+### stdin/stdout 控制契约
+
+- 外部脚本启动子进程并持续持有管道；人工输入同一逐行 JSON。首期不增加第二种命令语法或远程接管入口。已使用 `--run-mode stdio`，避开 Due 原生 `--mode`；现有场景入口继续可用。
+- 命令包含关联 `id`、操作 `op`、玩家句柄 `player` 和相应参数。`id` 只关联本地结果，不是 Due Seq、SID Ack、战斗帧号或服务端幂等键；同一在途 id 不允许重复执行，不维护无限增长的历史 id 表。
+- 输出区分 `result` 与 `event`，多玩家结果和主动通知允许交错，通过 id/玩家句柄关联。请求型操作返回实际响应或错误；单向发送只能报告本地发送结果，不能伪装成 Room actor 已执行。
+- stdout 只写逐行 JSON，由单一写出方避免交错；人工提示、应用及 Due 日志写 stderr。结果与事件不回显票据、恢复凭据或战斗密钥，入房凭据由玩家模块持有。
+- 指令读取、执行和输出均有界。命令等待不能阻止其他玩家指令及退出处理；同一玩家指令按输入顺序执行，排队计入操作期限；取消/退出不排在玩家操作队列中。复用有界请求能力，不为控制入口建设压测调度器。
+- 输入单行 1 MiB，在途指令 32、玩家 64（含正在登录），输出 128 条/4 MiB（含当前写入），单条写入期限 5 秒；T2-B 已用契约测试固定边界。队列满或管道损坏要显式失败并启动关闭，不能无声丢事件、无限积压或在网络回调中阻塞写 stdout。操作等待期限与原生资源实际退出分开记录，不将等待到期当作关闭完成。
+- 大厅 Ack 继续确认 txbot 消费进度。stdout 成功写出不等于外部脚本完成业务处理，不增加脚本级 Ack/持久回放，不承诺脚本崩溃后恢复全部事件。
+- stdin EOF、显式退出或进程信号均停止新指令，处置有界在途操作，关闭玩家战斗/大厅连接，最后关闭共享客户端。需要持续收通知的脚本应保持 stdin 打开。单条业务失败可返回结果后继续；输出损坏或关闭失败使进程非零退出，强杀不算正常收尾。
+
+大厅调用使用生成命令名和生成结构，不增加 room.create 业务别名；D3 已补齐 battle.enter/probe/input/read/confirm/catchup 等玩家操作，复用同一核心。下面仅展示大厅控制，完整战斗命令见 txbot 使用说明。
+
+```json
+{"id":"1","op":"player.login","player":"p1","credential":"debug:alice"}
+{"id":"2","op":"player.call","player":"p1","command":"Bag_Get","args":{}}
+{"id":"3","op":"player.disconnect","player":"p1"}
+{"id":"4","op":"player.restore","player":"p1"}
+```
+
+同一 player 保留操作顺序；外部脚本应保持 stdin 打开并按 result 推进，不将 EOF 当作“等待全部命令完成”。生成请求的 JSON 结构、全部指令、默认上限与恢复边界见 [txbot 使用说明](../../txbot/README.md#t2-b-stdinstdout-控制)。
+
+### 实施批次与验收
+
+T2-A/B 已完成；T2-C 已按客户端纯消息协议边界修订声明提案，D2 已有安全 KCP、准入与关闭本地证据；T2-D1 已完成，D2-A/B/C 已完成；D3-A/B 已完成针对性本地回归，E 正式入口有限本地验收已完成。后续实施批次先补关键契约断言，再修改实现，完成针对性回归后更新证据；不得跨批自动推进。提交与推送由用户执行。
+
+| 批次 | 文件与交付范围 | 通过标准 |
+| --- | --- | --- |
+| T2-A 常驻玩家核心（已完成） | `internal/app/app.go` 与新增 `runtime.go`、`modules/player/player.go` 与新增 `client.go`；迁移 `scenarios/lobby`、`replay` 的实际调用 | 常驻核心启动不隐式登录或跑 Bag/Rank；场景复用玩家 API；多玩家独立，操作后连接保留；指定角色校验、取消、关闭保持原语义；SID/Ack 与回放断言保留 |
+| T2-B stdin/stdout 驱动（已完成） | `cmd/txbot/main.go`、`internal/config/config.go`，新增 `internal/control/stdio.go`、对应测试及 `tests/control-process.py` | 脚本持有一个真实 txbot 进程逐步登录、请求、接收通知；第二玩家可独立操作；stdout 无日志混入；错误指令、在途重复 id、输入/输出超限、慢读端、断管、EOF、退出可控；人工与脚本共用解析，场景共用 API |
+| T2-C KCP 接线契约评审（方案已修订） | [声明与响应归属](t2c-kcp-protocol-proposal.md)：Actor 接口唯一生成 Handler；客户端纯协议；内部 RPC/Gate/KCP 各回原调用方，主动通知显式选择目标；本地通道标记与静默消费/Ack 分离 | 使用 invokeFrom client/cluster/local 与独立下行 resp；复用同一邮箱和显式登记集合；安全握手/凭据组合在 D2 前核定 |
+| T2-D1 声明与输出隔离（已完成） | txgen 解析、服务端与客户端投影、模板和 tests；txgame 声明及正式登记；Go/TS 生成目标 | client-only 按返回类型推导响应；cluster/local mode；local-only 无参数跳过 BON；客户端无服务路由策略；Gate 显式选方法，既有 SID/Ack 与命令保持；[本批回归通过](acceptance/t2-d1-declarations-20261203.md) |
+| T2-D2/D3 KCP 正常功能（D2 与 D3-A/B 完成） | `modules/transport/kcp.go`、`modules/battle/`、`modules/player/battle.go`、`scenarios/battle`；txgame 的 `gen/cmd/{role_fightroom,fightroom}.go`、Game 调用方、`server/services/pvp`、接入配置与生成产物 | 普通 txbot 的场景与外部指令均完成建房、入房、操作、状态接收及离开；实际 KCP 端点可连接；Room actor 准入有效；共用收发核心，大厅绑定与 SID 不变；三类响应不串路，主动通知不回退或双发，本地通道不进入协议 |
+| T2-E 恢复、结束与正式入口（已完成） | 同一普通源码构建的场景与stdin驱动，见[有限验收](acceptance/t2-e-formal-20261203.md) | 本机独立Pvp进程A→B、两玩家各自房间不串帧、真实追帧、原60秒截止和正常退出；SID/Ack/回放保留。迟到结果和旧代次按核心用例证据区分；组合装配未在本轮复验，不声称验证同房间多人玩法 |
+
+T2-A/B 回归放在对应 app/player/control 包，外部进程断言放 `tests/`；复用 session 普通/race 用例，不复制 SID 故障矩阵。T2-D/E 房间准入和生命周期断言归 txgame，客户端消费及脚本协议断言归 txbot。基础验证入口为 txbot 的 `go test ./...` 和受影响包的 `go test -race`；协议变更通过 txgame/gen 固定导出入口生成，并验证产物整包编译、Go/TS BON 互通及受影响的 txgame 正式装配。T2-A 的命令、构建摘要、有效断言与实际结果见[本地验收](../../txbot/docs/acceptance/t2a-20261203.md)，T2-B 的控制进程证据见[本地验收](../../txbot/docs/acceptance/t2b-20261203.md)，T2-C 为已确认契约，T2-D1 回归见[有效证据](acceptance/t2-d1-declarations-20261203.md)；D2-A/B/C 已有定向本地证据，D3-A/B 已完成针对性本地回归，E 已完成[有限本地验收](acceptance/t2-e-formal-20261203.md)。
+
+### T2-A 当前交付
+
+- Runtime 只装配共享 HTTP/Due Client 和具名玩家，不隐式登录或执行场景。Login 先占用句柄，网络接入不持全局锁；Release 取消正在登录的玩家并等待关闭，Close 拒绝新接入，等待玩家收尾后关闭共享资源。
+- `player.Client` 封装 session 与恢复端点，提供 Call、Submit、Role、Ack、FlushAck、Disconnect、Restore 和 Close。既有 SID/Ack、请求关联和取消仍由 session 维护；不增加第二套状态机。成功登录的 context 到期不自动关闭玩家。
+- `LoginOptions.RoleID=0` 保留首个角色/无角色建角流程；指定角色先校验账号归属，不能凭任意 UID 绕过认证。失败接入自动关闭半成品，清理错误随操作返回。
+- 大厅、回放、Gate 重启用例已迁移；txbench 同步使用玩家 API，负载调度只依赖 Submit，不回传压测参数到核心。不新增单向发送协议、stdin/stdout 控制、KCP、battle 或 exchange 空包。
+- 全包测试、app/player/session/load 定向 race 以及本地正式入口大厅、回放、Gate 重启重登完成；完整断言和实际构建边界见[验收记录](../../txbot/docs/acceptance/t2a-20261203.md)。旧云测性能结果不适用于本次新构建。
+- T2-A 原构建证据保持不变；随后 T2-B 已完成控制接线，见下节。未连接云端、不压测、不提交或推送。
+
+### T2-B 当前交付
+
+- `internal/control` 负责命令转换、有界并发与输出；输入使用生成 Go 请求类型，最终调用 Runtime/玩家 API。没有修改 session 收发、SID/Ack、BON、tx runtime 或 Due fork。
+- 支持登录、请求/响应调用、状态、Ack、断开/恢复、释放、取消与退出；单向消息、KCP 和业务流程别名不纳入。角色身份与凭据仍由 player/session 管理，控制层仅记录本地玩家名额。
+- stdout 只输出结构化结果/主动事件；Unix 标准描述符适配使阻塞管道能被 Close 唤醒，日志进入 stderr。输入输出均有界，单条错误可继续，通道失败结束进程；Ack 不代表外部脚本持久消费。
+- 全包、定向 race、真实子进程 EOF/exit/信号/断管/慢读与本地正式双玩家、SID 回放验收见 [T2-B 证据](../../txbot/docs/acceptance/t2b-20261203.md)。Linux 为交叉编译，不当作运行验证。
+- T2-B 证据仅覆盖已实现的 WS 与控制功能；后续 T2-C 提案见下节，不将其计入本批实测。
+
+### T2-C 契约与实施顺序
+
+- **Actor 接口是唯一 Handler 声明来源**，继续嵌入业务片段；DTO 只描述数据。`@invokeFrom client/cluster/local` 声明调用入口，独立下行使用 `@resp:"说明"` 登记命令，移除 principal。实际身份验证仍属于接入和业务，不将目标实体 ID 当操作者。
+- 客户端 Go/TS 只输出 DTO、可达 data、RouteID、请求响应/独立下行映射与 BON；不输出 ToService/Stateful、Actor/Store/Provider、标脏或网络调用流程。txbot 手写 Call/Submit、登录和 SID/Ack 保留。
+- 仅 client 方法不写 mode，以返回值确定关联响应；cluster/local 必须声明 call/tell，local 仅 tell。仅 local-only 方法可使用 `Tick() error`，生成 Data:nil，省去 BON 编码与 Parse；有参数 local 保持现有路径。D1 未迁移业务 Room Tick；后续按下列分批计划迁移，不宣称已有高频 Tick 优化实测。
+- 请求 Seq 与响应映射不能以 TCP 顺序替代。`@route` 留在服务端，应用显式选择 Gate 接入方法；当前 Gate node→Pvp node 入口保留，后续 Join/Resume/LeaveBattle 只登记 KCP。
+- 内部 RPC 回原业务调用方，Gate 响应回原 SID，KCP 响应回原连接与代次；主动通知显式选择大厅或战斗目标，不自动回退或双发。客户端本地标记 lobby/battle，静默展示仍消费数据再 Ack，消费失败不确认，不增加线上来源字段。
+- **D1 已完成**：声明、唯一 Handler 来源、无参数 local、客户端独立编译/互通、服务端变更不影响客户端产物及显式入口集合已有断言；声明、模板、正式调用方与产物已迁移。不保留旧注解、外部 mode 或服务路由字段兼容层，见[实际回归](acceptance/t2-d1-declarations-20261203.md)。
+- **D2 进行中**：Pvp node 已接安全 KCP、准入和原调用响应；公私钥由 YAML 配置，正常关闭与正式集成补验已完成，见 [D2-B 证据](acceptance/t2-d2b-kcp-close-20261203.md)；仍使用同一 Room actor 邮箱及独立业务实例状态，不覆盖大厅绑定。runtime/fork 缺口先说明。
+- **D2当批边界：D3 与 E 尚未开始**：txbot 玩家核心接战斗连接，再做恢复、结束和正式入口有限验收；不提前建设匹配、容量预占、压测调度、UI 或行为树。完整范围见[接线提案](t2c-kcp-protocol-proposal.md)。
+
+### T2-D/E 后续分批实施计划（2026-12-03 确认）
+
+目标：在 Pvp node 建立 Fightroom 单队列、独立生命周期、KCP 直连和 50ms 乐观封帧，txbot 复用玩家核心完成时间同步、选帧与有界重连补帧。详细契约见[房间执行与帧同步](t2c-kcp-protocol-proposal.md#六fightroom-执行与帧同步契约)。
+
+状态：D2-A 已实现并通过针对性本地回归，见[队列与生命周期证据](acceptance/t2-d2a-room-20261203.md)；D2-B 原连接宽限回收已完成，见[关闭补验证据](acceptance/t2-d2b-kcp-close-20261203.md)。D2-C 已完成，见[封帧证据](acceptance/t2-d2c-frames-20261203.md)；D3-A 已完成战斗会话和时间校准，见 [本地证据](acceptance/t2-d3a-battle-20261203.md)；D3-B 已完成针对性本地回归，见[恢复证据](acceptance/t2-d3b-recovery-20261203.md)，E 已完成[有限本地验收](acceptance/t2-e-formal-20261203.md)。按批补关键失败断言、实施、定向普通/race 回归、更新实际证据，不跨批自动推进。提交和推送由用户操作。不连接云实例、不压测；不改 Due fork，tx runtime 缺口先说明。
+
+| 批次 | 修改位置与交付 | 核心验收 |
+| --- | --- | --- |
+| D2-A 房间执行与生命周期（已完成） | txgame `server/services/pvp/modules/internal/room/` 增加 Fightroom 队列、SModState、Fightrole/ModState；迁移 `handler/`、Manager 与 Tick 的状态访问，公开入口仍经 `modules` | 请求、Tick、断连及结算串行；队列有界；入队不等于执行成功；等待结果、取消和关闭无循环等待；已接纳房间任务有明确终态 |
+| D2-B KCP 退出与回收（已完成） | Pvp `battle.go`、`network/`、房间及 battle 模块；复用当前安全握手和 YAML 公私钥；按成员和连接代数收敛状态所有权 | Join/Resume/Leave、凭据拒绝、旧连接隔离；Leave 生效后原连接保留有限宽限；结算回收结束再释放房间；补验当前 LeaveResp 失败及关闭 race |
+| D2-C 统一封帧（已完成） | 房间 SModFrame、Fightrole.ModFrame、executor 原生 ticker；`txgame/gen/cmd/fightroom.go` 声明并生成各端协议，不手改产物 | 50ms 统一封帧；目标帧窗口、截止等号、重复/缺失/迟到输入、稳定排序、连续帧号；以可控时间验证，不依靠睡眠碰边界 |
+| D3-A txbot 战斗会话与选帧（已完成） | txbot 现有 transport/battle/player、control/scenarios；复用 Due Client/收发核心；声明时间探测与时间轴协议 | 建房后 KCP 进入；四时间戳扣除服务端停留时间；RTT/抖动及时间映射；目标帧公式、超窗拒绝、异常样本及重连校准；人工/脚本/场景共用操作 API |
+| D3-B 有界历史与追帧（已完成） | SModFrame 确认历史、ModFrame 玩家恢复进度；txbot 战斗会话和补帧协议，见[实施步骤](t2-d3b-implementation-plan.md) | 房间队列中确定恢复边界，历史接续实时帧无缺口；连续收到与执行进度分开；旧代次进度无效；历史不足明确失败；补帧不阻塞实时封帧 |
+| E 正式本地收口（已完成） | txgame/txbot 正式装配、两玩家各自房间、本机两Pvp进程，见[本轮证据](acceptance/t2-e-formal-20261203.md) | 大厅登录→建房→KCP 进入→同步选帧→输入广播→重连补帧→离开/结算回收；不串房、不重投、不重建旧局；保留大厅 SID/Ack/回放断言 |
+
+每批执行步骤：
+
+- [ ] 在所属工程补上表关键行为的失败断言，记录与当前实现的差异。
+- [ ] 迁移唯一状态所有者和正式调用方，同批删除被替代的直接修改/重复状态路径，不恢复兼容层。
+- [ ] 协议变化时从 txgame/gen 固定导出入口生成 Go/TS，验证产物整包编译和 BON 互通；不得由 DTO 另生成第二套 Handler。
+- [ ] 从 txgame/server、txbot 各受影响模块运行定向 `go test` 与 `go test -race`；生成器变更在 txgen/tests 验证。最后 E 才运行完整有限本地流程。
+- [ ] 将实际命令、构建身份、结果及未验证边界记入证据；旧 D2 失败不能被新方案文字覆盖。
+
+参数边界：帧间隔固定为本次验证的 50ms。队列容量、未来窗口、历史容量、补帧批量和退出宽限在所属批次实施前明确有限值及耗尽行为，记录为示例契约，不宣称经过容量测试；不为尚未确定的参数预建公共配置系统。D2-A 已采用128条等待任务、队满立即拒绝、开始前取消不执行和关闭耗尽已接纳任务；D2-B 采用2秒固定宽限、1秒 Tick 检查；首次发送尝试结束后计时，重复 Leave 不延期，缺失完成事实按请求 deadline＋2秒兜底，无 deadline 的内部调用默认5秒请求期限。结算保留清理 Tick 至回收结束；调度可能晚于截止，不承诺硬实时或客户端必达。
+
+范围外：匹配、容量预占、新调度节点、压测调度器、可信战斗模拟、客户端预测回滚、可信快照生成、持久化录像与完整战斗重演。首期只验证输入编排和历史窗口内恢复，不承诺任意断线时长可恢复。房间业务回收状态不扩展为 tx 通信 Actor 的通用 Closing 状态机。
+
+### D2-C 实施结果（2026-12-03）
+
+SModFrame 统一50ms封帧，ModFrame 维护接纳进度；原生 ticker 在房间执行者中唤醒，不为 Tick 再套一个模块或第二条状态队列。协议由同一 Actor 接口生成 `PVP_Input` 和独立下行 `PVP_Frames`；仅选入 Pvp node 的 KCP 集合。Gate 继续只开放原 Play，内部 RPC 的 Act 与大厅 SID/Ack 不变。
+
+- 固定示例边界：未来8帧，每玩家每帧最多8条一次性指令，历史256帧（12.8秒），广播批次最多32帧；未作容量结论。ModFrame 的 InputSeq 在新接入代次重置，CommandID 整局严格递增。每个有效新输入可替换同帧持续控制；一次性指令累加、限额检查成功才推进进度，缺失控制清零。
+- 帧 epoch 为本地业务实例建立时刻，使用单调时钟；Game 原创建时间仍决定业务截止，不因建房延迟或重连延长。到期前完整50ms区间封定；不补造实例建立前的帧，不在提前退出后虚构未来确认帧。
+- 输入实际入桶前推进截止帧，等号算迟到；排队不延长期限。排空已接纳任务，取消创建的空实例仍由 Tick 回收。发送在队列外执行，有限历史不足时明确结束该局并记录原因；没有自动重投或历史缺口伪装。
+- txgen 补齐普通嵌套 DTO 的客户端可达类型投影，保留命令别名、可见性及 data/cmd 同名边界；客户端没有 GD 存储代码。各端通过固定脚本再生成。
+
+本地结果、适用源码和未验证边界见[封帧验收](acceptance/t2-d2c-frames-20261203.md)。D3-A 已完成 KCP 核心、公钥 YAML、时间探测及选帧；D3-B 的应用消费进度和追帧协议已通过针对性本地回归，见[恢复证据](acceptance/t2-d3b-recovery-20261203.md)。D2-C 历史证据不冒充 D3-A 验收。
+
+
 ## Pvp node KCP 直连前置条件
 
-1. **公开端点和装配**：Pvp 服务自行装配 Due 原生 KCP Server，公网地址与内部 Node RPC 地址分开声明、登记和下发。若复用 Gate Component 作为同进程接入适配，需明确它与 Pvp Node 的唯一目标关系，不能额外选房或建立第二套房间目录；也不把大厅 Gate 重新改成多 Server。
-2. **准入与路由**：Role actor 仍校验并通过内部 RPC 在选定 Pvp node 创建 Room actor/业务房间。进入响应下发实际宿主 KCP 端点与有期限的战斗凭据。凭据绑定玩家、Room 和对局/宿主身份；服务端核对成员关系，不能信任客户端自行填的 RoomID/UID。
-3. **独立连接身份**：大厅 UID→Gate/Game 绑定不能被战斗接入覆盖。必须先验证 Due 公开接口如何建立战斗连接与 Room actor 的局部映射、如何定向下行，再决定接入组件。此处仍是设计门槛，不宣称只加 KCP listener 即可。
-4. **下行所有权**：大厅系统通知继续走 Gate SID 邮箱；战斗实时状态直达 KCP 连接。明确 FightRoom_State 是否改为直连或按入口选择接收对象，防止同一战斗状态双路重复。不得假定 KCP 发送成功等于客户端消费。
-5. **恢复与结束**：建议首期战斗重连重新验资格、读取当前房间快照，不另加战斗 SID 回放；房间结束/宿主重启返回明确结束或不可用，不能因通信重连重建旧对局。此契约待确认，大厅回放不变。
-6. **网络与协议**：确认 Due KCP 的帧模式、正文上限和加密认证能力；UDP 公网可达后才能验收。5G/Wi-Fi 地址变化不视为自动无感承诺，另作功能验证。无需先建设容量预占系统，有限验收使用现有宿主选择；生产容量策略后置。
+1. **装配与地址**：txgame 是工程名，只有 Pvp node 装配 Due 原生 KCP Server，Game node 不开 KCP。KCP 端点与内部 Node RPC 地址分开登记、下发；不增加中转 Gate node，也不把大厅 Gate 改成多 Server。
+2. **实体归属与准入**：Role actor 继续校验、选择实际宿主并内部 RPC 建房。通过独立 Access/GrantAccess 流程取得已有房间的实际端点和限时凭据，不强制迁移业务入口，不新增第二套 RoomID 目录。凭据发放成功不保证稍后仍可加入，Join/Resume 再检查状态与成员。
+3. **本地连接身份**：KCP 直连不写玩家 UID→Gate/Pvp node 的 Locator，也不建立 Gate 用的 BindActor 关系。Conn.Bind 若使用，只绑定本地连接身份。接入代次只用于本地连接替换和旧操作隔离；RoomID 实体归属、玩家大厅绑定与战斗连接是三个边界。
+4. **邮箱与下行**：内部 RPC 和直连操作投递同一个 Room actor 邮箱；内部结果回 RPC 调用方，Gate 请求回原 SID，KCP 请求回原连接/代次。本地 Actor.Deliver 不自动回复 KCP，复用现有结果关联能力。主动通知显式选择大厅或战斗接收目标，不双发、不自动回退。既有 Gate node→Pvp node 路径保留，SID 邮箱语义不变；客户端本地通道标记和静默展示不改变消费/Ack。
+5. **恢复与结束**：短断/地址变化采用新 KCP 连接、有效凭据、Resume 与当前快照，不承诺自动迁移地址，不增加战斗 SID 回放。旧接入不能修改或解除新接入；房间状态、成员、业务截止决定准入，不因通信重连重新创建旧局。房间保留低频 Tick 和兜底结束检查，显式销毁 Room actor，不恢复通用空闲卸载。
+6. **网络与安全**：Due 原生 KCP Server 不自动具备集群 Gate 安全握手；已确认 YAML 公私钥及原生安全握手；D2 接线与关闭边界见专项证据，不自制加密、不把 Ticket 等同加密链路。复用进程级 Packet 正文上限，UDP 可达后进行有限验收；匹配、容量预占、调度节点和 KCP 压测均后置。
 
 目标流程：
 
 ```text
 HTTP Login → txbot → WS Gate node → Game node / Role actor
-                                        │ 校验、选择宿主、内部 RPC
+                                        │ 校验、选择宿主、内部 RPC 建房/授权
                                         ↓
                                   Pvp node / Room actor
-                                        │ 返回直连准入信息
+                                        │ 实际端点、限时凭据
                      txbot ← Gate node ← Role actor
                        │
-                       └─ KCP 公网接入 → 验资格/绑定 → 同一 Room actor
-                                           ↑            │
-                                           └── 状态 ────┘
+                       └─ KCP 直连 Pvp node → 原生 Room actor 邮箱
+                               │              │ 校验对局、成员、接入代次
+                               └← 请求响应 / 状态通知 ← 独立业务房间
 ```
 
-上图是待实现目标，不是当前链路证据。当前客户端经 Gate node 直达 Pvp node 的路径继续可用。
+上图的接入、输入与时间校准已由 D3-A 接线，追帧由 D3-B 接入。控制、状态声明与请求关联见[完整例子](t2c-kcp-protocol-proposal.md#三调用与时序)；KCP 的实际结果见 [D3-A 证据](acceptance/t2-d3a-battle-20261203.md)，不能用旧 WS 回归替代。
 
 ## 当前下一步
 
-B0～B3 已完成，证据见 [B0](acceptance/bon-baseline-20261129.md)、[B1](acceptance/bon-b1-20261129.md)、[B2](acceptance/bon-b2-20261129.md)、[B3](acceptance/bon-b3-20261129.md)。B4 条目级隔离证据见 [B4](acceptance/bon-b4-20261129.md)。B5 正式入口与剩余边界见 [B5](acceptance/bon-b5-20261129.md)。T0 与 T1-A/B/C 已完成，T3-A/B/C、D1 与 D2 同机有限编排已完成；跨机部署、取证与阶段容量实测已完成，结果见下文“云端测试结束与未完成边界”；未达标与未验证项不标记为通过。不自动实施KCP或恢复云测。
+### T2-G 状态归属与可信调用入口（2026-12-05，G1/G2/G3 完成，G4 已完成）
+
+2026-12-05 确认 [G3/G4 步骤与验收断言](t2-room-ownership-plan.md#g3)：来源由可信接收入口建立，统一为 client/cluster/local；KCP 使用生成的 client 集合，删除手写名单与整组 true 选择。Gate 仍显式登记当前 Play 等既有方法，不自动开放战斗连接方法。复用同一 DTO、Handler、Due 邮箱与 Fightroom 队列，保留房间凭据/连接代次鉴权、原路响应、SID/Ack和取消排水；不新增传输实现或扩大 fork。G3 已实施，普通/race、客户端产物不变与依赖跳过见 [G3 本地记录](acceptance/t2-g3-invocation-20261205.md)；G4 已完成。
+
+按 [实施计划](t2-room-ownership-plan.md)推进：Due KCP 继续负责物理连接，生成分派连接 Room actor；Fightroom/Fightrole 统一持有凭据、当前业务连接代次、退出与通知资格，删除独立 Battle 模块的重复成员状态。G1 同批迁移业务状态、正式调用与有效断言并删除旧实现，G2 定向补验真实 KCP 和关闭排水。保留首次已有房间/可信身份预检、原连接响应、取消与已接纳任务、SID/Ack；G1/G2 不改协议或扩大 fork；KCP 白名单收敛另按下方 G3/G4 推进。G1 已完成状态与正式调用迁移，删除独立 Battle 模块；结果及未验证边界见 [G1 记录](acceptance/t2-g1-ownership-20261204.md)。G2 已完成两项正式用例及 txbot battle/player/control 的普通/race 定向回归，见 [G2 记录](acceptance/t2-g2-formal-20261204.md)，未重复整套 F6。
+
+### T2-F 开放房间与整局恢复（2026-12-04，F1～F6 完成）
+
+按本轮共识选择开放房间 debug 模式，详细契约、流程、声明、F1～F6批次及验收范围见[实施计划](t2-open-room-plan.md)。新增pvp.map、创建者房主/默认红方、加入指定红蓝、准备到期不足人数仍可开始和房主提前开战；新增开放列表与当前对局查询，复用现有Locator/Registry。内部创建改为Create，KCP准入改为PVP_Connect，房主手动开战为FightRoom_StartFight，不留旧名别名。服务端保存整局历史，客户端仍有界分批消费，补齐长恢复和新客户端从0恢复入口。
+
+F1 已完成 Excel 配置、红蓝枚举、Go/TS 配置产物与针对性本地回归，见[F1 证据](acceptance/t2-f1-config-20261204.md)。统一枚举声明接线已完成，步骤见 [F1-E](t2-open-room-plan.md#f1e)，结果见 [本地证据](acceptance/t2-f1e-enums-20261204.md)：config 阶段从 Luban 枚举集合全量生成一个 data 输入声明文件，随后显式运行 GD/协议生成；不增加逐枚举配置或运行时依赖。F1-E 已通过三端隔离编译、BON 互通及应用再生成；F2 已接入配置快照、阵营、准备/开战及协议更名，见 [F2 本地证据](acceptance/t2-f2-room-20261204.md)；F3 已接入开放列表、业务加入与当前对局查询，见 [F3 本地证据](acceptance/t2-f3-directory-20261204.md)；F4 已完成整局历史、有界实时交接及 CommandID 上界恢复，见 [F4 本地证据](acceptance/t2-f4-history-20261204.md)；F5 已完成玩家冷恢复与同房间双玩家编排及针对性本地回归，见 [F5 本地证据](acceptance/t2-f5-pair-20261204.md)；F6 已完成同一普通源码构建的正式有限本地验收，见[F6 证据](acceptance/t2-f6-formal-20261204.md)；双地图、指定阵营、同房间双玩家、长断线/新登录恢复、SID/Ack和宿主排水均有本轮结果。F 阶段六工程原构建交付与建房预检失败的空 Actor 回收补验见[收口清单](acceptance/t2-f-delivery-20261204.md)；F6 保留原构建边界，KCP 白名单收敛按 [G3/G4](t2-room-ownership-plan.md#g3)推进：G3 已完成，G4 已完成。职责调整见上方 T2-G，G1 状态迁移和 G2 定向补验均已完成；不自动压测或提交。准备计时、实际开战计时与回收分离；历史T2-A～E证据仍按原构建有效，不覆盖新规则。后续交付继续展示实际相关代码、简要流程图和验证边界。
+
+### 已完成基线与待执行范围
+
+T2-D1 已完成，实际范围和回归见[有效证据](acceptance/t2-d1-declarations-20261203.md)。D2 已接安全 KCP 与准入，D2-A/B/C 已完成房间队列、原连接宽限、统一封帧及正式补验，见 [D2-C 证据](acceptance/t2-d2c-frames-20261203.md)；D3-A/B 已完成针对性本地回归，E 已按[有限验收计划](t2-e-implementation-plan.md)完成本地收口。T2-A～E 原构建见[原交付核对](acceptance/t2-delivery-20261203.md)；包含 F1～F6 及收尾定向回归的[F 阶段六工程原构建清单](acceptance/t2-f-delivery-20261204.md)已同步。当前功能主线已完成本地验收；不自动扩大 fork 或启动压测。提交和推送由用户操作。
+
+B0～B3 已完成，证据见 [B0](acceptance/bon-baseline-20261129.md)、[B1](acceptance/bon-b1-20261129.md)、[B2](acceptance/bon-b2-20261129.md)、[B3](acceptance/bon-b3-20261129.md)。B4 条目级隔离证据见 [B4](acceptance/bon-b4-20261129.md)。B5 正式入口与剩余边界见 [B5](acceptance/bon-b5-20261129.md)。T0 与 T1-A/B/C 已完成，T3-A/B/C、D1 与 D2 同机有限编排已完成；跨机部署、取证与阶段容量实测已完成，结果见下文“云端测试结束与未完成边界”；未达标与未验证项不标记为通过。后续 KCP 玩法扩展另行评审，不自动恢复云测。
 
 ### T1 分层与分批实施
 
@@ -565,3 +743,25 @@ trace 观察到约 37 ms 的客户端定时唤醒迟到，发生在 Submit 之�
 4. 精确性能上限、长期稳态、登录400～500次/秒及KCP等未验收目标，保持原缺口。
 
 保留原始报告、结构化结果、构建身份与本地归档；历史实测和本地准备目录分开，不删改失败结果，不生成虚构的本轮云测数据。未来若恢复，先重新确认资源、目标与验收口径，不复用旧实例地址直接执行。
+
+
+## T2 D3-A 原构建交付与边界（2026-12-03）
+
+- 由 txbot `modules/player` 暴露 EnterBattle/ProbeBattle/BattleInput/DisconnectBattle/LeaveBattle，stdio 和 scenarios/battle 复用；Runtime 共享 WS/KCP Due Client。普通大厅 session 与 SID/Ack 未改，txbench 只机械调整 Networks 参数，不接入战斗调度。
+- `modules/battle` 单个同步操作在途、无后台发送队列；两种会话共用 transport 原生收发和资源包装。当前没有可共同抽出的异步调度状态机，不新增通用 exchange 层或复制大厅 SID 逻辑。
+- Actor 接口新增 PVP_Probe；接收边界与房间队列完成边界记录相对单调 epoch 的微秒时间，返回时间轴/帧间隔/已封帧/未来窗口/终局帧。同源生成 Go/TS 产物，不改变注解或生成器。
+- 选帧严格使用下一截止帧；扣除服务端探测停留时间、平滑 RTT/抖动/偏移，Q=10ms、M=2ms。2秒内校准有效，调用者主动探测刷新；异常样本不污染已有校准；校准过期后，时间轴一致且满足绝对时限的新样本可以重新建立 RTT 基线。超未来窗或终局帧明确失败，不改帧重投。新连接强制重校准；InputSeq 重置，存活玩家对象的 CommandID 跨房间也不复用。
+- 证据：[D3-A 本地回归](acceptance/t2-d3a-battle-20261203.md)。范围含正式 Login/Gate/Game/Pvp 及 txbot 场景/控制接口；不含弱网、网络对称性证明、性能预算或云测。s3 后编码/返回/发送等待仍包含在扣除后 RTT 估计中。
+- D3-A 当批尚未接入 D3-B：连续收到 V、已执行 E、恢复边界 H 与有界追帧；当前 Resume 不能称为战斗状态恢复完成。本批不增加战斗 SID、FIN 或 ACK 协议，不扩大 Due fork，提交推送由用户操作。
+
+## T2 D3-B 原构建交付与边界（2026-12-03）
+
+服务端复用房间队列、共享256帧历史、当前连接登记；恢复时原子固定H，显式Catchup每批最多32帧，Progress确认V/E并控制战斗输入准入。Join从0帧恢复，Resume只使用当前保留状态的同房间时间轴和E；错误或过期历史不会替换健康连接。
+
+txbot的battle核心统一合并历史与实时帧，有界保留至消费者确认E；Read/Catchup/Confirm由player API、stdio和有限场景共用，不由收包回调假定战斗执行成功。取消、断连和上报超时保留已经执行的E，旧代次确认不能污染新连接。大厅SID/Ack不变。
+
+[实施清单](t2-d3b-implementation-plan.md)与[本批有效证据](acceptance/t2-d3b-recovery-20261203.md)记录D3-B实际命令和构建。后续E的普通源码构建、场景与stdin驱动、两玩家各自房间和两宿主验证已完成，结果独立见[E证据](acceptance/t2-e-formal-20261203.md)，不将D3-A/B旧运行结果计作E新结果。未连接云端、未压测。
+
+## T2-E 原构建验收范围（2026-12-03）
+
+T2-E 原构建已完成有限场景与stdin正式入口的本地增强验收，见[本轮证据](acceptance/t2-e-formal-20261203.md)；编排与反例步骤见[实施清单](t2-e-implementation-plan.md)。两玩家各自单成员房间、同机两个Pvp进程A→B交接、原SID回放与Ack、原60秒截止、旧房间拒绝均有实际结果。此处以当前正式业务准入为边界，不扩展多人组队协议，也不宣称跨物理机或同房间多人战斗通过。生产核心、协议、Due fork未改；后续玩法/弱网/容量工作需另定范围，不自动开启压测。

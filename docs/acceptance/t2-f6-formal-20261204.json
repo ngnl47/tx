@@ -1,0 +1,833 @@
+{
+  "status": "passed",
+  "kind": "formal-source-entry",
+  "scenario": "battle",
+  "containers": {
+    "redis": {
+      "id": "cecdeadedc8efd7409d7d41c7815f229dabd0999f433b908b183da4d45802bf9",
+      "image": "redis:8.8",
+      "stopped": true
+    },
+    "mongo": {
+      "id": "42f81c97d0b1ca54773644d94aae2d14f78a844519643e3606583395ea0b8944",
+      "image": "mongo:8.0",
+      "stopped": true
+    },
+    "nats": {
+      "id": "b0d6d85dcfb953fa07c99749f4d3ff1a242d234b7421994432860e2b2a00d8fd",
+      "image": "nats:2.14.6-alpine",
+      "stopped": true
+    },
+    "etcd": {
+      "id": "0af57e20c795326499f9f21fa5a8c9bc9cc042c5243f3fa0565791c667f10904",
+      "image": "quay.io/coreos/etcd:v3.5.15",
+      "stopped": true
+    }
+  },
+  "processes": {
+    "pvp": {
+      "pid": 94019,
+      "exitCode": 0
+    },
+    "game": {
+      "pid": 94020,
+      "exitCode": 0
+    },
+    "gate": {
+      "pid": 94021,
+      "exitCode": 0
+    },
+    "login": {
+      "pid": 94022,
+      "exitCode": 0
+    },
+    "pvp-b": {
+      "pid": 94075,
+      "exitCode": 0
+    }
+  },
+  "driversSHA256": {
+    "lobby-local.py": "98291e96c5833da34dffd6de2868273a8b60b2a228bef5d9e3cc0ae2fdea4afb",
+    "control-process.py": "3add2edf76fec7e41e4bb5f03f7871a2968608d7e333a5dc6791f74bcd1f19cc"
+  },
+  "clientEntry": "cmd/txbot",
+  "goVersion": "go version go1.27.0 darwin/amd64",
+  "serverSHA256": "2f7d3bb35156d065107175654a6aba18c1266b27334cab06fecc8057f65215fb",
+  "txbotSHA256": "fbcf9bd08199dd50cebdc30ceb34aa355d36ab68eef5f227d9e30a665744e69a",
+  "assets": {
+    "sha256": "06018f8f280145a5b8dc6f71e71987e539436ff06f886969ec82059d29d61aa8",
+    "files": {
+      "assets-a/debug/app.yml": "277629305f8ad09c74947884130b35ac0b75f2b464b82869c5b4293e63fb37b7",
+      "assets-a/debug/mongodb-alias.yml": "b01fb6ba2c6a66eaa40ec6e0b25b6b0aeedced931b09e5cd588d7bb8c0b00e19",
+      "assets-a/debug/mongodb.yml": "4eb8fee9382cf0b6b768bcefc734e8559a3242f29a6c5d7faacf90fec8519b4d",
+      "assets-a/debug/redis-alias.yml": "3b9bb7de2273a42a3fa83c335c16e4400364b9fc486b2b74638d6a18ff89d86c",
+      "assets-a/debug/redis.yml": "d3cbfdc71adb4e68f12ba2b52cd230406273e5bf4a254acd385d98b4b29a28bb",
+      "assets-a/debug/runtime.yml": "b7c6d1fc181e282168c5fdfde97300b8ff690a6171d2fd571c0875ca4b5e4ace",
+      "assets-b/debug/app.yml": "27ce4c6f9fa1535b79e93dbf7e5e160eb926f03d59d172794b404ef823f6bcd9",
+      "assets-b/debug/mongodb-alias.yml": "b01fb6ba2c6a66eaa40ec6e0b25b6b0aeedced931b09e5cd588d7bb8c0b00e19",
+      "assets-b/debug/mongodb.yml": "4eb8fee9382cf0b6b768bcefc734e8559a3242f29a6c5d7faacf90fec8519b4d",
+      "assets-b/debug/redis-alias.yml": "3b9bb7de2273a42a3fa83c335c16e4400364b9fc486b2b74638d6a18ff89d86c",
+      "assets-b/debug/redis.yml": "d3cbfdc71adb4e68f12ba2b52cd230406273e5bf4a254acd385d98b4b29a28bb",
+      "assets-b/debug/runtime.yml": "b7c6d1fc181e282168c5fdfde97300b8ff690a6171d2fd571c0875ca4b5e4ace"
+    }
+  },
+  "businessConfig": {
+    "sha256": "a441219c0470b090282649671124b0ac883c4a685a36f81caf3dc9a9985a1a58",
+    "files": {
+      "beijing/battle_tbrule.json": "1f95c4225c2efbc46b4db7f48cdc3b4c20280fa7da4d4607dc4247bade1e992a",
+      "beijing/item_tbbase.json": "3398d76b792c53af87e15b582f94d5a4c8757658b1e9828870ce14dd3c9ce694",
+      "beijing/manifest.json": "91512a0708f7d8d5be2be50721045f15f3660cc5b5612f0322999d6607068617",
+      "beijing/pvp_tbmap.json": "188088a7b941ac381474f17e9543aefc857045cfe89cd3e0b7e4487d4475aa96",
+      "beijing/server_list.json": "a00fef24e87e7ccd5a6eb05b31cf0db23eb0b2a9dd4d8ea981e59ea565b5569b",
+      "beijing/world_tbbinding.json": "72fc89c47fdc5d8af299e5713eae339ffbc179fae40e098e4f617eeb7f4d27ef",
+      "pacific/battle_tbrule.json": "852cfc0d1850902ecccf6754bdfeb46256a63da400ce53411c235ce5f5fc5ab6",
+      "pacific/item_tbbase.json": "3398d76b792c53af87e15b582f94d5a4c8757658b1e9828870ce14dd3c9ce694",
+      "pacific/manifest.json": "299743506d5ee2c4e84444025b1a973fa7349d78c5ecbeac91ce1eff45e19a34",
+      "pacific/pvp_tbmap.json": "188088a7b941ac381474f17e9543aefc857045cfe89cd3e0b7e4487d4475aa96",
+      "pacific/server_list.json": "3080ebe1c0824b1717b0a27f5550d1b17837be94725135548156bff04c318673",
+      "pacific/world_tbbinding.json": "72fc89c47fdc5d8af299e5713eae339ffbc179fae40e098e4f617eeb7f4d27ef",
+      "utc/battle_tbrule.json": "d31383dfbbb9a50b45f3c29650b2787fa4add48586cdc7e80f274b8b714ef546",
+      "utc/item_tbbase.json": "3398d76b792c53af87e15b582f94d5a4c8757658b1e9828870ce14dd3c9ce694",
+      "utc/manifest.json": "ce31239d10eae1fd548c0c49993dd9042939cc2cdb6a17f64c74d10bdc9d526b",
+      "utc/pvp_tbmap.json": "188088a7b941ac381474f17e9543aefc857045cfe89cd3e0b7e4487d4475aa96",
+      "utc/server_list.json": "7f8de0fdbbb194d3d422a07c663dfdef1bce6e9ee8ee8f9dbd88d25fe75c4ae7",
+      "utc/world_tbbinding.json": "72fc89c47fdc5d8af299e5713eae339ffbc179fae40e098e4f617eeb7f4d27ef"
+    }
+  },
+  "topologyA": [
+    {
+      "id": "txgame-4783a522-0b02-4c0d-b2fb-018a729a49bd",
+      "services": [
+        "login"
+      ],
+      "endpoint": "127.0.0.1:60547",
+      "status": "running"
+    },
+    {
+      "id": "txgame-566f167f-067b-4840-9925-cfbaed4cf8bc",
+      "services": [
+        "game"
+      ],
+      "endpoint": "127.0.0.1:60543",
+      "status": "running"
+    },
+    {
+      "id": "txgame-62414677-78df-4088-8ad9-5a4993e9e569",
+      "services": [
+        "pvp"
+      ],
+      "endpoint": "127.0.0.1:60544",
+      "status": "running"
+    },
+    {
+      "id": "txgame-d29c05a8-ac1c-4d04-8591-b9a4500ac918",
+      "services": [
+        "gate"
+      ],
+      "endpoint": "127.0.0.1:60545",
+      "endpoints": {
+        "gate.websocket": "127.0.0.1:60549"
+      },
+      "status": "running"
+    }
+  ],
+  "topologyAB": [
+    {
+      "id": "txgame-4783a522-0b02-4c0d-b2fb-018a729a49bd",
+      "services": [
+        "login"
+      ],
+      "endpoint": "127.0.0.1:60547",
+      "status": "running"
+    },
+    {
+      "id": "txgame-566f167f-067b-4840-9925-cfbaed4cf8bc",
+      "services": [
+        "game"
+      ],
+      "endpoint": "127.0.0.1:60543",
+      "status": "running"
+    },
+    {
+      "id": "txgame-62414677-78df-4088-8ad9-5a4993e9e569",
+      "services": [
+        "pvp"
+      ],
+      "endpoint": "127.0.0.1:60544",
+      "status": "running"
+    },
+    {
+      "id": "txgame-8eefd880-81b6-4ef5-908e-599bb916edff",
+      "services": [
+        "pvp"
+      ],
+      "endpoint": "127.0.0.1:60555",
+      "status": "running"
+    },
+    {
+      "id": "txgame-d29c05a8-ac1c-4d04-8591-b9a4500ac918",
+      "services": [
+        "gate"
+      ],
+      "endpoint": "127.0.0.1:60545",
+      "endpoints": {
+        "gate.websocket": "127.0.0.1:60549"
+      },
+      "status": "running"
+    }
+  ],
+  "topologyB": [
+    {
+      "id": "txgame-4783a522-0b02-4c0d-b2fb-018a729a49bd",
+      "services": [
+        "login"
+      ],
+      "endpoint": "127.0.0.1:60547",
+      "status": "running"
+    },
+    {
+      "id": "txgame-566f167f-067b-4840-9925-cfbaed4cf8bc",
+      "services": [
+        "game"
+      ],
+      "endpoint": "127.0.0.1:60543",
+      "status": "running"
+    },
+    {
+      "id": "txgame-8eefd880-81b6-4ef5-908e-599bb916edff",
+      "services": [
+        "pvp"
+      ],
+      "endpoint": "127.0.0.1:60555",
+      "status": "running"
+    },
+    {
+      "id": "txgame-d29c05a8-ac1c-4d04-8591-b9a4500ac918",
+      "services": [
+        "gate"
+      ],
+      "endpoint": "127.0.0.1:60545",
+      "endpoints": {
+        "gate.websocket": "127.0.0.1:60549"
+      },
+      "status": "running"
+    }
+  ],
+  "rawDirectory": "/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txbot-battle-p1a__vom",
+  "source": {
+    "tx": {
+      "sha256": "0fff681fbb520a84cb75f3e7ce67fa568085d911ee7031b6db79d983e48eabea",
+      "fileCount": 434
+    },
+    "txgame": {
+      "sha256": "cca87c3b0f55408732fd12a883bb6a4657c34d0abb9cdbfc656ec1d67b1fc637",
+      "fileCount": 538
+    },
+    "txbot": {
+      "sha256": "528c30930bc7fbc62bdfeb7419b73f5d93f112fda622f5ae7d06afcd09f70d99",
+      "fileCount": 83
+    },
+    "due-for-tx": {
+      "sha256": "5f75b9530451ff1d934b3115bae9da18f1606f2717d7399020fe7913cfab00f3",
+      "fileCount": 714
+    }
+  },
+  "clients": {
+    "new-account": {
+      "exitCode": 0,
+      "result": {
+        "status": "passed",
+        "steps": [
+          "HTTP Login",
+          "AccountReady",
+          "CreateRole",
+          "Role Ready",
+          "Role actor creates room",
+          "KCP Connect during preparation",
+          "owner starts fight + calibration",
+          "continuous frames consumed and recovery boundary confirmed",
+          "probe networkRTT=15574us serverDwell=37us",
+          "input confirmed in PVP_Frames",
+          "new ticket + KCP Resume + recalibration",
+          "continuous frames consumed and recovery boundary confirmed",
+          "probe networkRTT=20841us serverDwell=47us",
+          "input confirmed in PVP_Frames",
+          "Leave response before local close",
+          "lobby SID unchanged + Ack sent"
+        ],
+        "durationNs": 532164749
+      }
+    },
+    "pair-1001-2": {
+      "exitCode": 0,
+      "mapID": 1001,
+      "peerTeam": 2,
+      "result": {
+        "status": "passed",
+        "steps": [
+          "HTTP Login",
+          "AccountReady",
+          "CreateRole",
+          "Role Ready",
+          "create/list/join: owner red, peer selected team",
+          "owner starts early; both receive identical frame payloads",
+          "peer continues beyond 256 frames; owner resumes with original SID",
+          "new login queries current room; cold catchup from E=0 and recalibration",
+          "owner leaves; peer still sends and consumes; both lobby sessions remain usable"
+        ],
+        "durationNs": 15466565293
+      }
+    },
+    "pair-1002-1": {
+      "exitCode": 0,
+      "mapID": 1002,
+      "peerTeam": 1,
+      "result": {
+        "status": "passed",
+        "steps": [
+          "HTTP Login",
+          "AccountReady",
+          "CreateRole",
+          "Role Ready",
+          "create/list/join: owner red, peer selected team",
+          "owner starts early; both receive identical frame payloads",
+          "peer continues beyond 256 frames; owner resumes with original SID",
+          "new login queries current room; cold catchup from E=0 and recalibration",
+          "owner leaves; peer still sends and consumes; both lobby sessions remain usable"
+        ],
+        "durationNs": 15495682525
+      }
+    },
+    "control": {
+      "exitCode": 0,
+      "result": {
+        "status": "passed",
+        "steps": [
+          "单进程独立登录两个玩家，stdout 仅协议",
+          "生成请求、连续指令、主动 event 与结果关联",
+          "原 SID 与最后 Ack 恢复三条离线通知；恢复后继续请求与确认",
+          "玩家 API：KCP Connect/Probe/Input/Resume/Catchup/Progress/Leave，连续帧显式消费，旧新会话隔离，大厅 SID 保留",
+          "map1002单人不足额到期自动开战，房间覆盖2秒准备/3秒战斗，持续消费至结束",
+          "A宿主：两个玩家各自房间输入隔离，跨玩家入房拒绝后原连接可用",
+          "A正常排水收到最终状态；B存活时旧房间恢复被拒绝",
+          "B宿主：新房可操作，持续消费至原60秒截止；结束后输入与恢复拒绝",
+          "Pvp宿主退出与房间结束后，大厅请求和累计Ack继续可用",
+          "释放单玩家不影响另一玩家；错误指令后继续操作",
+          "保留玩家时 stdin EOF 正常关闭；日志进入 stderr"
+        ],
+        "resumeProgress": {
+          "before": {
+            "generation": 1,
+            "roomId": 400000000004,
+            "timelineId": "ZZ7LGZB7JRYFJENDIPIFERPCMP",
+            "receivedFrame": 2,
+            "executedFrame": 2,
+            "recoveryFrame": 0,
+            "inputReady": true
+          },
+          "restored": {
+            "generation": 2,
+            "roomId": 400000000004,
+            "timelineId": "ZZ7LGZB7JRYFJENDIPIFERPCMP",
+            "receivedFrame": 2,
+            "executedFrame": 2,
+            "recoveryFrame": 8,
+            "inputReady": false
+          },
+          "caughtUp": {
+            "generation": 2,
+            "roomId": 400000000004,
+            "timelineId": "ZZ7LGZB7JRYFJENDIPIFERPCMP",
+            "receivedFrame": 8,
+            "executedFrame": 8,
+            "recoveryFrame": 8,
+            "inputReady": true
+          },
+          "historyPulls": 1
+        },
+        "expectedFailures": [
+          {
+            "op": "battle.input",
+            "player": "p1",
+            "error": {
+              "code": "operation_failed",
+              "message": "操作未成功；不自动重投"
+            }
+          },
+          {
+            "op": "battle.enter",
+            "player": "p1",
+            "error": {
+              "code": "operation_failed",
+              "message": "操作未成功；不自动重投"
+            }
+          },
+          {
+            "op": "battle.resume",
+            "player": "p1",
+            "error": {
+              "code": "operation_failed",
+              "message": "操作未成功；不自动重投"
+            }
+          },
+          {
+            "op": "battle.resume",
+            "player": "p2",
+            "error": {
+              "code": "operation_failed",
+              "message": "操作未成功；不自动重投"
+            }
+          },
+          {
+            "op": "battle.input",
+            "player": "p2",
+            "error": {
+              "code": "operation_failed",
+              "message": "操作未成功；不自动重投"
+            }
+          },
+          {
+            "op": "battle.resume",
+            "player": "p2",
+            "error": {
+              "code": "operation_failed",
+              "message": "操作未成功；不自动重投"
+            }
+          }
+        ],
+        "automaticRoom": {
+          "prepared": {
+            "map": {
+              "mapID": 1002,
+              "name": "四人竞技场",
+              "playerCount": 4,
+              "prepareSeconds": 2,
+              "battleSeconds": 3,
+              "clientMapResource": "arena_square",
+              "allowUnderfilledStart": true,
+              "allowOwnerStart": false
+            },
+            "ownerRoleID": 100000000006,
+            "members": [
+              {
+                "roleID": 100000000006,
+                "team": 1,
+                "left": false
+              }
+            ],
+            "stage": "preparing",
+            "createdAt": 1796384017737,
+            "prepareEndsAt": 1796384019737,
+            "battleStartsAt": 0,
+            "battleEndsAt": 0,
+            "roomId": 400000000005,
+            "frame": 0,
+            "actions": 0,
+            "ended": false
+          },
+          "started": {
+            "map": {
+              "mapID": 1002,
+              "name": "四人竞技场",
+              "playerCount": 4,
+              "prepareSeconds": 2,
+              "battleSeconds": 3,
+              "clientMapResource": "arena_square",
+              "allowUnderfilledStart": true,
+              "allowOwnerStart": false
+            },
+            "ownerRoleID": 100000000006,
+            "members": [
+              {
+                "roleID": 100000000006,
+                "team": 1,
+                "left": false
+              }
+            ],
+            "stage": "fighting",
+            "createdAt": 1796384017737,
+            "prepareEndsAt": 1796384019737,
+            "battleStartsAt": 1796384019739,
+            "battleEndsAt": 1796384022739,
+            "roomId": 400000000005,
+            "frame": 0,
+            "actions": 0,
+            "ended": false
+          },
+          "endedObservedAt": 1796384022743
+        },
+        "hostARooms": {
+          "p1": 400000000006,
+          "p2": 400000000007
+        },
+        "hostBRoom": {
+          "map": {
+            "mapID": 1001,
+            "name": "双人训练场",
+            "playerCount": 2,
+            "prepareSeconds": 600,
+            "battleSeconds": 60,
+            "clientMapResource": "arena_training",
+            "allowUnderfilledStart": true,
+            "allowOwnerStart": true
+          },
+          "ownerRoleID": 100000000007,
+          "members": [
+            {
+              "roleID": 100000000007,
+              "team": 1,
+              "left": false
+            }
+          ],
+          "stage": "fighting",
+          "createdAt": 1796384025671,
+          "prepareEndsAt": 1796384625671,
+          "battleStartsAt": 1796384025805,
+          "battleEndsAt": 1796384085805,
+          "roomId": 400000000008,
+          "frame": 0,
+          "actions": 0,
+          "ended": false,
+          "startSentAt": 1796384025802,
+          "startReceivedAt": 1796384025806,
+          "endedObservedAt": 1796384085903
+        },
+        "exitCode": 0
+      }
+    }
+  },
+  "controlTranscript": {
+    "sha256": "20246a6d29520dc7fe616d96fc56489366b864ecc0ddae467c6f2ecea2825201",
+    "records": 3968
+  },
+  "sharedDriversSHA256": {
+    "due_dual.py": "e63e6392a353fcd29dce5d9aecafdb768f40aeb0dd201fda6b3989144e54b362",
+    "due_evidence.py": "a02ffd575262bead38d2c1f376e6cb00884bfba3f2e96a3b3787f8fc6d136d94"
+  },
+  "preReviewPassedRun": {
+    "directory": "/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txbot-battle-pqjnwk5z",
+    "evidenceSHA256": "b897fe30ee7d713ac0a59e188882c37bd8bca6b7b10464480ecfdef3cfa8405d",
+    "note": "普通流程通过；最终证据改用审查后严格截止与准备期断言的run7"
+  },
+  "failedAttempts": [
+    {
+      "directory": "/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txbot-battle-jfykoz0j",
+      "reason": "Game路由选择表遗漏StartFight及List/Join/Current",
+      "evidenceSHA256": "1152d83ffdf81a37c99bb1a8ff9b2d94cedab7ac79d97ab1ac8609614b6882c7",
+      "serverSHA256": "604e98e60efcb45238d1b7d1ffedddcded4cad4ae687c483ef5a039fc9b304fd",
+      "txbotSHA256": "6901f1aecec5c91cca9777c3ec2eb1d5b01177d9656f4f38d2e107fdc8c40a67",
+      "driversSHA256": {
+        "lobby-local.py": "98291e96c5833da34dffd6de2868273a8b60b2a228bef5d9e3cc0ae2fdea4afb",
+        "control-process.py": "c7c4b81169813ad4cfefe39390b118c735aaf8edbe1a7388f9d5444f47f93908"
+      },
+      "error": "txbot failed; see new-account.log",
+      "processes": {
+        "pvp": {
+          "pid": 92152,
+          "exitCode": 0
+        },
+        "game": {
+          "pid": 92153,
+          "exitCode": 0
+        },
+        "gate": {
+          "pid": 92154,
+          "exitCode": 0
+        },
+        "login": {
+          "pid": 92155,
+          "exitCode": 0
+        }
+      },
+      "containers": {
+        "redis": {
+          "id": "3a8f9d9b8f33fe3c8bc7397747b7d8cc052d91fb5254c8e35f57dc786fad87a1",
+          "image": "redis:8.8",
+          "stopped": true
+        },
+        "mongo": {
+          "id": "973504d6495e1be4b02edca39020ad43b6c858ff4a4b11e1456f70c0a47f4fac",
+          "image": "mongo:8.0",
+          "stopped": true
+        },
+        "nats": {
+          "id": "1b7476035b5474ab88729d6121bc7675a3835e28ee9d30dbe2ff40dba2a5fbff",
+          "image": "nats:2.14.6-alpine",
+          "stopped": true
+        },
+        "etcd": {
+          "id": "45aaeb01ad1be0ad3918f8a40fb583752ab74f125420155c4a33f80beb2fec72",
+          "image": "quay.io/coreos/etcd:v3.5.15",
+          "stopped": true
+        }
+      }
+    },
+    {
+      "directory": "/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txbot-battle-ufmcjm3x",
+      "reason": "双玩家场景误把发现索引短暂不可见判为失败",
+      "evidenceSHA256": "e2fedc0705eb822508548fc7f30ceb6e09f4f4f365fb1658bd98894b1dfc13b6",
+      "serverSHA256": "2f7d3bb35156d065107175654a6aba18c1266b27334cab06fecc8057f65215fb",
+      "txbotSHA256": "6901f1aecec5c91cca9777c3ec2eb1d5b01177d9656f4f38d2e107fdc8c40a67",
+      "driversSHA256": {
+        "lobby-local.py": "98291e96c5833da34dffd6de2868273a8b60b2a228bef5d9e3cc0ae2fdea4afb",
+        "control-process.py": "9ab2caeb9678977205441e974358d13a2dca34def9e5faf311d7b0a305ba4f67"
+      },
+      "error": "双玩家验收失败，见pair-1001-2.log",
+      "processes": {
+        "pvp": {
+          "pid": 92575,
+          "exitCode": 0
+        },
+        "game": {
+          "pid": 92576,
+          "exitCode": 0
+        },
+        "gate": {
+          "pid": 92577,
+          "exitCode": 0
+        },
+        "login": {
+          "pid": 92578,
+          "exitCode": 0
+        }
+      },
+      "containers": {
+        "redis": {
+          "id": "fd0c30a094d1551f12282b72209bf90583302093966adff96709bdde481c2aff",
+          "image": "redis:8.8",
+          "stopped": true
+        },
+        "mongo": {
+          "id": "7bcd39499aea6d3a9d254930c5e3ecc7888ad2b21c747bf27d7667faacdcab9a",
+          "image": "mongo:8.0",
+          "stopped": true
+        },
+        "nats": {
+          "id": "27774846d1c341a2bdcaaf233f751f0d2475f0464c4329eeebb30012692e10c8",
+          "image": "nats:2.14.6-alpine",
+          "stopped": true
+        },
+        "etcd": {
+          "id": "34308acebd083c61bf0cda1c369a0571cacca24f1fd522e8aa1ce7794fab72c3",
+          "image": "quay.io/coreos/etcd:v3.5.15",
+          "stopped": true
+        }
+      }
+    },
+    {
+      "directory": "/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txbot-battle-z673rgs7",
+      "reason": "Leave后立即Create遇到尚未清理的角色关联",
+      "evidenceSHA256": "1f4d430405542f9c46c9a90a43c832754208bb19aa3f2b7cc97ab2c6af7ab8a9",
+      "serverSHA256": "2f7d3bb35156d065107175654a6aba18c1266b27334cab06fecc8057f65215fb",
+      "txbotSHA256": "fbcf9bd08199dd50cebdc30ceb34aa355d36ab68eef5f227d9e30a665744e69a",
+      "driversSHA256": {
+        "lobby-local.py": "98291e96c5833da34dffd6de2868273a8b60b2a228bef5d9e3cc0ae2fdea4afb",
+        "control-process.py": "9ab2caeb9678977205441e974358d13a2dca34def9e5faf311d7b0a305ba4f67"
+      },
+      "error": "KCP控制验收提前退出，见control.log",
+      "processes": {
+        "pvp": {
+          "pid": 92900,
+          "exitCode": 0
+        },
+        "game": {
+          "pid": 92908,
+          "exitCode": 0
+        },
+        "gate": {
+          "pid": 92909,
+          "exitCode": 0
+        },
+        "login": {
+          "pid": 92910,
+          "exitCode": 0
+        }
+      },
+      "containers": {
+        "redis": {
+          "id": "f4c353dad39077dda6e161b21545a8b693077dfb40a0649b72769a8cd30541ed",
+          "image": "redis:8.8",
+          "stopped": true
+        },
+        "mongo": {
+          "id": "e63f4b314c98f0679682140053be222abc9fda9a27289b504a63bc4770c53395",
+          "image": "mongo:8.0",
+          "stopped": true
+        },
+        "nats": {
+          "id": "1546867e451725a877daa52aa53e9885d0ff251079cefe159cedebdfe58c8b1f",
+          "image": "nats:2.14.6-alpine",
+          "stopped": true
+        },
+        "etcd": {
+          "id": "297965cd20d7a64f00a4d1f705135bad233c83cf7b6614b6bb902e568a6bfeeb",
+          "image": "quay.io/coreos/etcd:v3.5.15",
+          "stopped": true
+        }
+      }
+    },
+    {
+      "directory": "/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txbot-battle-6xj1vwmq",
+      "reason": "单次Current仍可观察到异步清理前状态",
+      "evidenceSHA256": "d20980ce92e202ce638b33da08f064c3b061f89b00483c01e273d9bba222b4a3",
+      "serverSHA256": "2f7d3bb35156d065107175654a6aba18c1266b27334cab06fecc8057f65215fb",
+      "txbotSHA256": "fbcf9bd08199dd50cebdc30ceb34aa355d36ab68eef5f227d9e30a665744e69a",
+      "driversSHA256": {
+        "lobby-local.py": "98291e96c5833da34dffd6de2868273a8b60b2a228bef5d9e3cc0ae2fdea4afb",
+        "control-process.py": "70b6374dfa8e253c11eb5dff69c9fa02a603b16864b9552cfa50b0e44b39e897"
+      },
+      "error": "KCP控制验收提前退出，见control.log",
+      "processes": {
+        "pvp": {
+          "pid": 93102,
+          "exitCode": 0
+        },
+        "game": {
+          "pid": 93103,
+          "exitCode": 0
+        },
+        "gate": {
+          "pid": 93104,
+          "exitCode": 0
+        },
+        "login": {
+          "pid": 93105,
+          "exitCode": 0
+        }
+      },
+      "containers": {
+        "redis": {
+          "id": "6e8749da27472c5d20d6ed7c93426e97e3b63f1a5a22110a0063e790df55dae4",
+          "image": "redis:8.8",
+          "stopped": true
+        },
+        "mongo": {
+          "id": "29e751004f9ac6c938ec2d1fcbfd888a81c279c38caff3531730af9cf4ee7fd9",
+          "image": "mongo:8.0",
+          "stopped": true
+        },
+        "nats": {
+          "id": "921e0e541fd5551f3fe6319f66bf7bb8aaf68f50a535867ce1b5ce8767df2e7d",
+          "image": "nats:2.14.6-alpine",
+          "stopped": true
+        },
+        "etcd": {
+          "id": "6b779d1540b9681f58ce91d64f5baea51d9531bc5ea9b3e409229145d4a626fe",
+          "image": "quay.io/coreos/etcd:v3.5.15",
+          "stopped": true
+        }
+      }
+    },
+    {
+      "directory": "/var/folders/gq/xxck3g710bq4w3q85kq21jfm0000gn/T/txbot-battle-wk1kc_4d",
+      "reason": "旧排水断言要求拒绝结果前已经收到最终通知",
+      "evidenceSHA256": "3eb06d7c32ab17af908601923ef3b163d14b75df31701a5a0e604fee2d9ec4e8",
+      "serverSHA256": "2f7d3bb35156d065107175654a6aba18c1266b27334cab06fecc8057f65215fb",
+      "txbotSHA256": "fbcf9bd08199dd50cebdc30ceb34aa355d36ab68eef5f227d9e30a665744e69a",
+      "driversSHA256": {
+        "lobby-local.py": "98291e96c5833da34dffd6de2868273a8b60b2a228bef5d9e3cc0ae2fdea4afb",
+        "control-process.py": "bd74eff823358273de8c850b5ef102d588ae8d39dd84a5d59643092c2c49006d"
+      },
+      "error": "KCP双宿主控制验收失败，见control.log",
+      "processes": {
+        "pvp": {
+          "pid": 93264,
+          "exitCode": 0
+        },
+        "game": {
+          "pid": 93265,
+          "exitCode": 0
+        },
+        "gate": {
+          "pid": 93266,
+          "exitCode": 0
+        },
+        "login": {
+          "pid": 93267,
+          "exitCode": 0
+        },
+        "pvp-b": {
+          "pid": 93337,
+          "exitCode": 0
+        }
+      },
+      "containers": {
+        "redis": {
+          "id": "6f181353588b95f089334ab1e3e495aefcfb960a272df1c1ba4792c879714492",
+          "image": "redis:8.8",
+          "stopped": true
+        },
+        "mongo": {
+          "id": "facc7dccde8fbc084ec50911b93913454a45d92d10d9a092a163f97c9d8d3025",
+          "image": "mongo:8.0",
+          "stopped": true
+        },
+        "nats": {
+          "id": "e5d0cb3b4d658f9eb4fae0d87799afa97fe504c161e572523fb9f1a1d10a4b7d",
+          "image": "nats:2.14.6-alpine",
+          "stopped": true
+        },
+        "etcd": {
+          "id": "f7736122c580c711a5b4a6c26954bd8dff595a0623027aaf9d8b49e5c5da58ce",
+          "image": "quay.io/coreos/etcd:v3.5.15",
+          "stopped": true
+        }
+      }
+    }
+  ],
+  "localRegression": {
+    "python-final.log": {
+      "sha256": "55e5b05bf748ce8e5b9f5a989c020e16a0dc67f7d6171dbc397e817334487574",
+      "result": "..........\n----------------------------------------------------------------------\nRan 10 tests in 0.178s\n\nOK\n"
+    },
+    "list-green.log": {
+      "sha256": "7d450d23a8219f98e17b0bfca92af8cc0184547747468777f3a35c1b54e77005",
+      "result": "ok  \tgithub.com/ngnl47/txbot/scenarios/battle\t0.037s\n"
+    },
+    "list-race.log": {
+      "sha256": "eacb7796e9b6d34aebc33b83fc06acc0141e730817d7d5a0a10b21e434e6c902",
+      "result": "ok  \tgithub.com/ngnl47/txbot/scenarios/battle\t1.148s\n"
+    },
+    "bot-test.log": {
+      "sha256": "e32f3a61eb3f07f545272039c9c5980bc57e1349c96508cf0664d041253bacd3",
+      "result": "ok  \tgithub.com/ngnl47/txbot/modules/battle\t0.029s\nok  \tgithub.com/ngnl47/txbot/modules/player\t0.030s\nok  \tgithub.com/ngnl47/txbot/scenarios/battle\t0.044s\nok  \tgithub.com/ngnl47/txbot/internal/control\t0.049s\nok  \tgithub.com/ngnl47/txbot/internal/app\t0.030s\n"
+    },
+    "bot-race.log": {
+      "sha256": "4ab289c7fbf72fc28667a95e9d93c4df326dabb04dee843a11357d4d4e791615",
+      "result": "ok  \tgithub.com/ngnl47/txbot/modules/battle\t1.074s\nok  \tgithub.com/ngnl47/txbot/modules/player\t1.066s\nok  \tgithub.com/ngnl47/txbot/scenarios/battle\t1.153s\nok  \tgithub.com/ngnl47/txbot/internal/control\t1.091s\n"
+    },
+    "gate-test.log": {
+      "sha256": "ddbce7fa30c4c6e1a96dd631366a5c00c02b086c193fa7abd44c9874115147cb",
+      "result": "ok  \ttxgame-server/services/gate\t0.217s\n"
+    },
+    "gate-race.log": {
+      "sha256": "b271c48fc42c1479243da424b2c3bd4c1da6ae1a78aa03250e5ed348ffd59bfd",
+      "result": "ok  \ttxgame-server/services/gate\t1.694s\n"
+    },
+    "pvp-test.log": {
+      "sha256": "4febe727a88b3ec3e12eca3d1a9bcefd3b413ad1551630f6d2affcb9a0fd2378",
+      "result": "ok  \ttxgame-server/services/pvp/network\t21.667s\nok  \ttxgame-server/services/pvp/modules/internal/room\t2.068s\nok  \ttxgame-server/services/pvp/modules/internal/battle\t10.156s\n"
+    },
+    "pvp-race.log": {
+      "sha256": "19b57a434941ed3c109d2d953977ffc6601b66a63baf915c9a17ae3ca6556ac5",
+      "result": "ok  \ttxgame-server/services/pvp/network\t23.855s\nok  \ttxgame-server/services/pvp/modules/internal/room\t3.233s\nok  \ttxgame-server/services/pvp/modules/internal/battle\t11.264s\n"
+    },
+    "game-test.log": {
+      "sha256": "3f21f8952e253bbfe4c81a878b252e4bcb57287d1fa367eff715494f19a8d9ef",
+      "result": "ok  \ttxgame-server/services/game\t0.039s\n"
+    },
+    "bot-compile.log": {
+      "sha256": "0b557979ca27adbee6fd6736c65a6370325241c98a68ce7997e36dfde9f0fca6",
+      "result": "ok  \tgithub.com/ngnl47/txbot/cmd/txbench\t(cached) [no tests to run]\nok  \tgithub.com/ngnl47/txbot/cmd/txbot\t0.023s [no tests to run]\n?   \tgithub.com/ngnl47/txbot/gen/cmd\t[no test files]\n?   \tgithub.com/ngnl47/txbot/gen/data\t[no test files]\nok  \tgithub.com/ngnl47/txbot/internal/app\t(cached) [no tests to run]\nok  \tgithub.com/ngnl47/txbot/internal/bench\t(cached) [no tests to run]\nok  \tgithub.com/ngnl47/txbot/internal/bench/load\t(cached) [no tests to run]\nok  \tgithub.com/ngnl47/txbot/internal/bench/report\t(cached) [no tests to run]\nok  \tgithub.com/ngnl47/txbot/internal/bench/runfile\t(cached) [no tests to run]\nok  \tgithub.com/ngnl47/txbot/internal/config\t(cached) [no tests to run]\nok  \tgithub.com/ngnl47/txbot/internal/control\t(cached) [no tests to run]\n?   \tgithub.com/ngnl47/txbot/internal/report\t[no test files]\nok  \tgithub.com/ngnl47/txbot/modules/battle\t(cached) [no tests to run]\n?   \tgithub.com/ngnl47/txbot/modules/login\t[no test files]\nok  \tgithub.com/ngnl47/txbot/modules/player\t(cached) [no tests to run]\nok  \tgithub.com/ngnl47/txbot/modules/session\t(cached) [no tests to run]\n?   \tgithub.com/ngnl47/txbot/modules/transport\t[no test files]\nok  \tgithub.com/ngnl47/txbot/scenarios/battle\t0.024s [no tests to run]\n?   \tgithub.com/ngnl47/txbot/scenarios/lobby\t[no test files]\n?   \tgithub.com/ngnl47/txbot/scenarios/replay\t[no test files]\nok  \tgithub.com/ngnl47/txbot/scenarios/traffic\t(cached) [no tests to run]\nok  \tgithub.com/ngnl47/txbot/tests\t(cached) [no tests to run]\n"
+    }
+  },
+  "scope": {
+    "kind": "ordinary-source-entry",
+    "configuration": "debug rendered to loopback with isolated local dependencies",
+    "fullPackageArchive": false,
+    "cloud": false,
+    "loadTest": false,
+    "weakNetworkInjection": false,
+    "dueForkChanged": false
+  }
+}

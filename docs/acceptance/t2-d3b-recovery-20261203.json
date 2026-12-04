@@ -1,0 +1,445 @@
+{
+  "date": "2026-12-03",
+  "status": "passed_targeted_local",
+  "scope": "D3-B bounded recovery; source workspace, ordinary and race Go tests; not E full-process acceptance",
+  "goVersion": "go version go1.27.0 darwin/amd64",
+  "nodeVersion": "v26.0.0",
+  "repositories": {
+    "tx": {
+      "head": "eebb3383595d035f63e5a716222891b8b66b07e2",
+      "branch": "feature/pvp-kcp"
+    },
+    "txgame": {
+      "head": "8f9e1ec0e6c3c8f63ac984951d76e63dfad9ae86",
+      "branch": "feature/pvp-kcp"
+    },
+    "txbot": {
+      "head": "2968b1d346c400dc01193a30ae2f81954d64ab8f",
+      "branch": "feature/pvp-kcp"
+    },
+    "txclient": {
+      "head": "942ea482523f88c79902969561f903d3b3c8a985",
+      "branch": "feature/pvp-kcp"
+    },
+    "txgen": {
+      "head": "b8ecc2a01650d7d231da8d9acf659b7d9f9b903d",
+      "branch": "feature/pvp-kcp"
+    },
+    "due-for-tx": {
+      "head": "a55dceb08c5be921b43f598bfcd02172e8217da8",
+      "branch": "feature/tx-integration"
+    }
+  },
+  "checks": [
+    {
+      "directory": "txgame/gen",
+      "command": "./export-txgame.sh",
+      "result": "passed",
+      "log": "/private/tmp/tx-d3b/generate-game.log",
+      "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "summary": []
+    },
+    {
+      "directory": "txgame/gen",
+      "command": "./export-txbot.sh",
+      "result": "passed",
+      "log": "/private/tmp/tx-d3b/generate-bot.log",
+      "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "summary": []
+    },
+    {
+      "directory": "txbot",
+      "command": "GOCACHE=/private/tmp/tx-go-build go test ./... -count=1",
+      "result": "passed",
+      "log": "/private/tmp/tx-d3b/bot-all.log",
+      "logSha256": "e452894f1a41ecadcec28dcabdec40525ad5ea825bd426bebabb5a481dde8781",
+      "summary": [
+        "ok  \tgithub.com/ngnl47/txbot/internal/control\t0.092s",
+        "?   \tgithub.com/ngnl47/txbot/internal/report\t[no test files]",
+        "ok  \tgithub.com/ngnl47/txbot/modules/battle\t0.051s",
+        "?   \tgithub.com/ngnl47/txbot/modules/login\t[no test files]",
+        "ok  \tgithub.com/ngnl47/txbot/modules/player\t0.064s",
+        "ok  \tgithub.com/ngnl47/txbot/modules/session\t0.083s",
+        "?   \tgithub.com/ngnl47/txbot/modules/transport\t[no test files]",
+        "?   \tgithub.com/ngnl47/txbot/scenarios/battle\t[no test files]",
+        "?   \tgithub.com/ngnl47/txbot/scenarios/lobby\t[no test files]",
+        "?   \tgithub.com/ngnl47/txbot/scenarios/replay\t[no test files]",
+        "ok  \tgithub.com/ngnl47/txbot/scenarios/traffic\t0.062s",
+        "ok  \tgithub.com/ngnl47/txbot/tests\t0.045s"
+      ]
+    },
+    {
+      "directory": "txbot",
+      "command": "GOCACHE=/private/tmp/tx-go-build go test -race ./... -count=1",
+      "result": "passed",
+      "log": "/private/tmp/tx-d3b/bot-reviewed-race.log",
+      "logSha256": "e421be40982aa6173bb622c946184aa94f41f1a3ede03da09c33eb95bcfadbf3",
+      "summary": [
+        "ok  \tgithub.com/ngnl47/txbot/internal/control\t1.180s",
+        "?   \tgithub.com/ngnl47/txbot/internal/report\t[no test files]",
+        "ok  \tgithub.com/ngnl47/txbot/modules/battle\t1.153s",
+        "?   \tgithub.com/ngnl47/txbot/modules/login\t[no test files]",
+        "ok  \tgithub.com/ngnl47/txbot/modules/player\t1.155s",
+        "ok  \tgithub.com/ngnl47/txbot/modules/session\t1.188s",
+        "?   \tgithub.com/ngnl47/txbot/modules/transport\t[no test files]",
+        "ok  \tgithub.com/ngnl47/txbot/scenarios/battle\t1.140s",
+        "?   \tgithub.com/ngnl47/txbot/scenarios/lobby\t[no test files]",
+        "?   \tgithub.com/ngnl47/txbot/scenarios/replay\t[no test files]",
+        "ok  \tgithub.com/ngnl47/txbot/scenarios/traffic\t1.148s",
+        "ok  \tgithub.com/ngnl47/txbot/tests\t1.055s"
+      ]
+    },
+    {
+      "directory": "txgame/server",
+      "command": "GOCACHE=/private/tmp/tx-go-build TX_ETCD_ENDPOINT=127.0.0.1:2379 go test ./services/pvp/... -count=1 -timeout=120s",
+      "result": "passed",
+      "log": "/private/tmp/tx-d3b/pvp-all.log",
+      "logSha256": "21b4e69e56b7e9ecd6edfc9a35798b30b5e263792bf385fd48351bf0fe071458",
+      "summary": [
+        "ok  \ttxgame-server/services/pvp\t7.695s",
+        "ok  \ttxgame-server/services/pvp/handler\t2.041s",
+        "ok  \ttxgame-server/services/pvp/modules\t0.126s",
+        "ok  \ttxgame-server/services/pvp/modules/internal/battle\t10.161s",
+        "ok  \ttxgame-server/services/pvp/modules/internal/room\t0.076s",
+        "ok  \ttxgame-server/services/pvp/network\t21.954s"
+      ]
+    },
+    {
+      "directory": "txgame/server",
+      "command": "GOCACHE=/private/tmp/tx-go-build TX_ETCD_ENDPOINT=127.0.0.1:2379 go test -race ./services/pvp/... -count=1 -timeout=120s",
+      "result": "passed",
+      "log": "/private/tmp/tx-d3b/pvp-final-race.log",
+      "logSha256": "9c0de075d89cf8310b2677194d92fdb42471cdabc0affd5d4cb592fdd5f42776",
+      "summary": [
+        "ok  \ttxgame-server/services/pvp\t9.075s",
+        "ok  \ttxgame-server/services/pvp/handler\t3.079s",
+        "ok  \ttxgame-server/services/pvp/modules\t1.308s",
+        "ok  \ttxgame-server/services/pvp/modules/internal/battle\t11.213s",
+        "ok  \ttxgame-server/services/pvp/modules/internal/room\t3.137s",
+        "ok  \ttxgame-server/services/pvp/network\t23.282s"
+      ]
+    },
+    {
+      "directory": "txgame/server",
+      "command": "GOCACHE=/private/tmp/tx-go-build go test ./... -run '^$'",
+      "result": "passed",
+      "log": "/private/tmp/tx-d3b/game-final-compile.log",
+      "logSha256": "22e3acff7211b96d15e960996362f587efb89178685faca04cd5223fa2de03a3",
+      "summary": [
+        "ok  \ttxgame-server/services/pvp/modules/internal/battle\t0.034s [no tests to run]",
+        "ok  \ttxgame-server/services/pvp/modules/internal/room\t0.036s [no tests to run]",
+        "ok  \ttxgame-server/services/pvp/network\t(cached) [no tests to run]",
+        "ok  \ttxgame-server/services/sched\t(cached) [no tests to run]",
+        "ok  \ttxgame-server/services/sched/handler\t(cached) [no tests to run]",
+        "?   \ttxgame-server/services/sched/modules\t[no test files]",
+        "ok  \ttxgame-server/services/sched/modules/internal/scheduler\t(cached) [no tests to run]",
+        "?   \ttxgame-server/services/testkit\t[no test files]",
+        "ok  \ttxgame-server/services/tests/duegame\t0.052s [no tests to run]",
+        "ok  \ttxgame-server/services/tests/tasks\t0.051s [no tests to run]",
+        "ok  \ttxgame-server/tests\t(cached) [no tests to run]",
+        "ok  \ttxgame-server/tests/integration\t0.054s [no tests to run]"
+      ]
+    },
+    {
+      "directory": "txbot",
+      "command": "node --import ../txclient/node_modules/tsx/dist/loader.mjs tests/protocol-cross.ts",
+      "result": "passed",
+      "log": "/private/tmp/tx-d3b/protocol-cross.log",
+      "logSha256": "d189353256428b07fc13f11b1a8e48b4803febbed4d2f31c4277228873ba534e",
+      "summary": [
+        "Bag/Rank/PVP 及嵌套确认帧 Go↔TS BON 互通及全部命令映射通过"
+      ]
+    },
+    {
+      "directory": "txclient",
+      "command": "npm test",
+      "result": "passed",
+      "log": "/private/tmp/tx-d3b/client-test.log",
+      "logSha256": "c3b4cecd0d5c45e0b6fa4a19009929503faf008709d24f1546cabbf8867c170c",
+      "summary": [
+        "✔ WebSocket CLI 可显式允许空账号建角 (3.054251ms)",
+        "✔ WebSocket CLI 解析一次性命令所需参数 (2.25329ms)",
+        "✔ WebSocket CLI 拒绝缺少命令和非法时间参数 (0.714442ms)",
+        "✔ WebSocket CLI 拒绝未知参数和非对象请求体 (0.242807ms)",
+        "ℹ tests 110",
+        "ℹ suites 0",
+        "ℹ pass 109",
+        "ℹ fail 0",
+        "ℹ cancelled 0",
+        "ℹ skipped 1",
+        "ℹ todo 0",
+        "ℹ duration_ms 9110.177582"
+      ]
+    },
+    {
+      "directory": "txclient",
+      "command": "npm run build",
+      "result": "passed",
+      "log": "/private/tmp/tx-d3b/client-build.log",
+      "logSha256": "45d62422dfa4a5c4753a0453d88da213e7af37ea48015cf626da888cbf7f2bda",
+      "summary": [
+        "> vue-tsc --noEmit && vite build",
+        "",
+        "vite v8.2.2 building client environment for production...",
+        "transforming...",
+        "✓ 1821 modules transformed.",
+        "rendering chunks...",
+        "computing gzip size...",
+        "dist/index.html                   0.45 kB │ gzip:  0.28 kB",
+        "dist/assets/index-C-G3tJvF.css   10.86 kB │ gzip:  3.01 kB",
+        "dist/assets/index-Dgsrpctf.js   136.05 kB │ gzip: 48.34 kB",
+        "",
+        "✓ built in 433ms"
+      ]
+    }
+  ],
+  "changedSourceSha256": [
+    {
+      "repo": "txgame",
+      "path": "gen/cmd/fightroom.go",
+      "sha256": "6a6ae8d67dfb46daada3dafa1572beeae0c125c8c9cac0234f74ee769bcd1e07"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_Catchup.go",
+      "sha256": "0d137abe50a63b9b794a29a3f51ec9321f6a254e8aa03eca07e77c8af84339ce"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_CatchupResp.go",
+      "sha256": "d49a143ec3c7c5804063ec257e5df830b1c4c9ff650fb7a5e79167b4f08c4cf8"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_CatchupRespProvider.go",
+      "sha256": "3e00f96d0a5aec13d6dccb5b251fa66cba949a415158ccef53a51f610fb908dd"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_Frames.go",
+      "sha256": "394d6f6fac042e7828d9bc213705e37906c0bbe5a4f9e7644b25535ed2cbfc4c"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_FramesProvider.go",
+      "sha256": "794da412433156b278c6e098a825fd21a9bf6848a00d0840a2428336194c652d"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_JoinResp.go",
+      "sha256": "3120ec77dac408698f653394601fbd3738d84cc3450b4a83b0f4882937fa85fd"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_JoinRespProvider.go",
+      "sha256": "68f1e7158e12502037f8d75946a0b77457086f40979267bc16fc7b83bdbc34d1"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_Progress.go",
+      "sha256": "ceec66d29da52b74faa1f203c32eef7b0864fc17a6aa32de2b75a9e28978300f"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_ProgressResp.go",
+      "sha256": "d3c37036ba5cfaad745adc6e5b265ea0a8f952a8442fe77068d9241a23411926"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_ProgressRespProvider.go",
+      "sha256": "e16467fa6e5e76193f7bdab3e42e4a5213808acb5d7d0e7203b54de680e4e46d"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_Resume.go",
+      "sha256": "5f9ef3751a3eb838c092e1dd1ff65b714065821e60fc8a535a0b51b49014b781"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_ResumeResp.go",
+      "sha256": "27ca224d0102784fb4789a9cb2374f4160b0a590100fcc65862f3667bceacaf7"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/PVP_ResumeRespProvider.go",
+      "sha256": "f644a768ffbde4ee29b2374c8524093c8ed3073f3938b40a313e3310ebf43de0"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/cmd_Fightroom.go",
+      "sha256": "71c0a6052ef209a5cb88564aea31795fb18ad9a076a7399807db0c0e6c7b6019"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/cmd_body.go",
+      "sha256": "f6d71f23f9f6c495d022253d95a88d1f3191c3988fb65332f7167a51f8e03a20"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/gen/cmd/cmd_registry.go",
+      "sha256": "dfc0cd72f9c52f26ed1ed7dcbff76367bfcd75ea5b076e8abf484e8175f18dbc"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/battle.go",
+      "sha256": "f0b7edb5c61a2c94af471e9592576e0686771090f98e67acb7362a7d057f2452"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/handler/battle.go",
+      "sha256": "18569e9edf65053f472c26a89a0060cef126cb0d4d32aae2510ae838a2e00b89"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/kcp_integration_test.go",
+      "sha256": "49bc6232e6ea9699e66c8d3b77a3e65ad5fbc8d19f05c8b3979ee74d0a3afe18"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/modules/internal/battle/module.go",
+      "sha256": "46faafd3f49eaa573f7f724669ca22d50ee64746ba8d82943d228979d7e2b3d8"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/modules/internal/room/connections.go",
+      "sha256": "1c0b2ddfac2a546422825e12d6115f5b1a67dab4ff4ea615e13826a3ff76a4c3"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/modules/internal/room/connections_test.go",
+      "sha256": "fe3bdc9a83ec761f66473bd6bd743672177c7393b909daab9a14ea82af8495a4"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/modules/internal/room/frame.go",
+      "sha256": "9808d011df9a1d1e947a66f0ea7a25bee2b69b694ebf7a6858ff3c9f10668228"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/modules/internal/room/manager.go",
+      "sha256": "b7b47e1ee327df9f78642ec850b309b2621b6778976d869c4d7e55d1c7a8d1c1"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/modules/internal/room/module.go",
+      "sha256": "a2293b6900588546ed0fa8a5d6f283ab813dc3c478608d5fa631b2a6b1835bb4"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/modules/internal/room/recovery.go",
+      "sha256": "0207d032ccab1a20d3637e5eaa9e05e8f093eb1496cdea0e690fed813a0116da"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/modules/internal/room/recovery_test.go",
+      "sha256": "d4a4b59a192ea7a65ac55fc6524a1ed27fbb1d7cef4c783cc0c0797123a5703b"
+    },
+    {
+      "repo": "txgame",
+      "path": "server/services/pvp/modules/room.go",
+      "sha256": "e551f53296fe5791146ccef13ceaf2724c98e84c8a0ad984125029ebb614b841"
+    },
+    {
+      "repo": "txbot",
+      "path": "gen/cmd/cmd_registry.go",
+      "sha256": "b6e15af33d93464b8dedaa634d99da2c7e0bd47134053b30a7483183f137acd8"
+    },
+    {
+      "repo": "txbot",
+      "path": "gen/cmd/types.go",
+      "sha256": "5b712d234115f37c75229f9782f7e5593f70def015ac8b512dd0a949b7c1eab5"
+    },
+    {
+      "repo": "txbot",
+      "path": "internal/app/app.go",
+      "sha256": "f15fedf0fa87e177c5c39d4141aef8c0e160c76569a941c66007a43de8afdb8a"
+    },
+    {
+      "repo": "txbot",
+      "path": "internal/control/command.go",
+      "sha256": "2c9213bf9d47fe54a9f2d41b4874cb3b5a65fa62c081aabc353542afd8d9f846"
+    },
+    {
+      "repo": "txbot",
+      "path": "internal/control/command_test.go",
+      "sha256": "78461ba3f229ff1b6196c6b4abf3a63e241ea5d6c070d6559684561eb12e0e84"
+    },
+    {
+      "repo": "txbot",
+      "path": "modules/battle/clock.go",
+      "sha256": "6810250a0da25ac9628ae717fd05d6a8d7bcb5b4762e93490e121b09e74cfd8e"
+    },
+    {
+      "repo": "txbot",
+      "path": "modules/battle/frames.go",
+      "sha256": "4a2e0fe1e5dfaa84c81a088a14ad7428df33b5f1ec4b89d214e59452ef9b3c72"
+    },
+    {
+      "repo": "txbot",
+      "path": "modules/battle/frames_test.go",
+      "sha256": "1038597b542bce318b044a83f8b3169471a4b4462099ce20abb59a45511294ac"
+    },
+    {
+      "repo": "txbot",
+      "path": "modules/battle/recovery.go",
+      "sha256": "2c6d490be982c704233328a087c86506356dd37d3d265e2c5829b60874a05ede"
+    },
+    {
+      "repo": "txbot",
+      "path": "modules/battle/session.go",
+      "sha256": "77ea5a91d15841df0948b03e5aeaa3fc97f26432169d2cea7e01303d2f900198"
+    },
+    {
+      "repo": "txbot",
+      "path": "modules/battle/session_test.go",
+      "sha256": "adf556aab8f83bc756ffc168deea60309044b9bba37edaa12eaed6fde8434ef8"
+    },
+    {
+      "repo": "txbot",
+      "path": "modules/player/battle.go",
+      "sha256": "cfbc710ec4bea435097768d154f86b68f555643741b93277a5f6f97daf36e634"
+    },
+    {
+      "repo": "txbot",
+      "path": "scenarios/battle/battle.go",
+      "sha256": "9ef72d8f8b5ce26e8ecc81d7d09973e76c7edb2d9484de3acc6663b0980fe60b"
+    },
+    {
+      "repo": "txbot",
+      "path": "scenarios/battle/battle_test.go",
+      "sha256": "fbaaa3369d4ae61163406c1803386242ff3c9180fa45a3fe9d11be1a73bf0d1a"
+    },
+    {
+      "repo": "txbot",
+      "path": "tests/control-process.py",
+      "sha256": "387d87a3f17b7a1e8e2f8e897853610c0b12647301c0be9bf0fc1f521c7cd2cd"
+    },
+    {
+      "repo": "txbot",
+      "path": "tests/protocol-cross.ts",
+      "sha256": "581984b1b6fafcdca400396d5b9844cd376ae175c307ed92df327dbc61b30dc1"
+    },
+    {
+      "repo": "txbot",
+      "path": "tests/protocol_test.go",
+      "sha256": "f136896cbc8156411d7fc95185ad9c74243f494ed3c9653d888831401b360f0e"
+    },
+    {
+      "repo": "txclient",
+      "path": "src/gen/cmd.ts",
+      "sha256": "62c97da56ec9043fec3753b9a9b8a39f40db9bfe4d9287f5ddde0a14d48a75f7"
+    },
+    {
+      "repo": "txclient",
+      "path": "src/gen/schema.ts",
+      "sha256": "67cd8637b12d7e93a0eb441f294ce37c39c72e420df17257bf6627ee863d23fa"
+    }
+  ],
+  "boundaries": [
+    "No E ordinary archive, multi-player/two-host or updated control-process execution",
+    "No real battle simulation, snapshot or cross-process recovery",
+    "No cloud or load test; no commit/push",
+    "No changes to Due fork, tx runtime or txgen implementation",
+    "TS suite: 109 passed, 1 pre-existing conditional skipped; total 110"
+  ]
+}

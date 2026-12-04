@@ -1,0 +1,78 @@
+{
+  "status": "passed",
+  "kind": "formal-source-entry",
+  "scenario": "battle",
+  "serverSHA256": "46c7bccf8f4069c23ab9ef50a87d18a99e111c23ec12e4deaa7491714499aab9",
+  "txbotSHA256": "512f1ced91f0cc896b90acfd68f1873401309a9474fc963f0348e0832346c285",
+  "processes": {
+    "pvp": {
+      "pid": 4161,
+      "exitCode": 0
+    },
+    "game": {
+      "pid": 4162,
+      "exitCode": 0
+    },
+    "gate": {
+      "pid": 4166,
+      "exitCode": 0
+    },
+    "login": {
+      "pid": 4168,
+      "exitCode": 0
+    }
+  },
+  "scope": "D3-A 本地有限请求，非压测；无 D3-B 追帧",
+  "scenarioSteps": [
+    "HTTP Login",
+    "AccountReady",
+    "CreateRole",
+    "Role Ready",
+    "Role actor creates room",
+    "KCP Join + calibration",
+    "probe networkRTT=21838us serverDwell=38us",
+    "input confirmed in PVP_Frames",
+    "new ticket + KCP Resume + recalibration",
+    "probe networkRTT=21722us serverDwell=46us",
+    "input confirmed in PVP_Frames",
+    "Leave response before local close",
+    "lobby SID unchanged + Ack sent"
+  ],
+  "controlSteps": [
+    "单进程独立登录两个玩家，stdout 仅协议",
+    "生成请求、连续指令、主动 event 与结果关联",
+    "原 SID 与最后 Ack 恢复三条离线通知；恢复后继续请求与确认",
+    "玩家 API：KCP Join/Probe/Input/Resume/Leave，统一帧实收，旧新会话隔离，大厅 SID 保留",
+    "释放单玩家不影响另一玩家；错误指令后继续操作",
+    "保留玩家时 stdin EOF 正常关闭；日志进入 stderr"
+  ],
+  "containersStopped": {
+    "redis": true,
+    "mongo": true,
+    "nats": true,
+    "etcd": true
+  },
+  "sourceDigests": {
+    "txbot": {
+      "folders": [
+        "modules",
+        "internal",
+        "scenarios",
+        "gen/cmd",
+        "gen/data"
+      ],
+      "goFiles": 67,
+      "sha256": "b59bf0b9357f98ccf39533e35680c5576c2e54219868ad5622172e151d1874d7"
+    },
+    "txgame": {
+      "folders": [
+        "server/services/pvp",
+        "server/gen/cmd",
+        "gen/cmd"
+      ],
+      "goFiles": 157,
+      "sha256": "66c9d9c4430f61fe5812ea5e2119a0591ef13402d0749e93f713946747e42884"
+    }
+  },
+  "sourceDigestMethod": "排序后的仓库相对路径+NUL+原始内容+NUL；仅指定目录 Go 文件"
+}
