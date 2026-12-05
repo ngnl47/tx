@@ -1,6 +1,6 @@
 # T2-F 六工程交付与收口
 
-本文记录 F1～F6 六工程原构建及当批收尾结果。后续构建的证据分别见 [G3 来源与分派记录](t2-g3-invocation-20261205.md)、[G4 正式入口记录](t2-g4-formal-20261205.md)和[同局原票恢复专项](../t2-room-ownership-plan.md#ticket-resume)。
+本文记录 F1～F6 六工程原构建及当批收尾结果。后续构建的证据分别见 [G3 来源与分派记录](t2-g3-invocation-20261205.md)、[G4 正式入口记录](t2-g4-formal-20261205.md)和[同局原票恢复专项](../../../txgame/docs/acceptance/README.md#ticket-resume)。
 
 日期：2026-12-04。F1～F6 已完成配置、开放房间、整局历史、txbot 恢复及正式有限本地验收。本次追加 Create 预检失败的空 Room actor 回收和针对性回归，修正活动导航。没有重复整套 F6、扩大 Due fork、压测、提交或推送。
 
@@ -32,7 +32,7 @@ txbot 玩家 API / stdin / 有限场景
 
 | 工程 / 分支 / HEAD | 待交付内容 | 当前入口 |
 | --- | --- | --- |
-| tx / feature/pvp-kcp / `eebb3383595d035f63e5a716222891b8b66b07e2` | T2声明、分批计划、当前职责和验收证据；无运行时代码改动 | [主线](../IMPLEMENTATION_PLAN.md)、[F计划](../t2-open-room-plan.md) |
+| tx / feature/pvp-kcp / `eebb3383595d035f63e5a716222891b8b66b07e2` | T2声明、分批计划、当前职责和验收证据；无运行时代码改动 | [主线](../IMPLEMENTATION_PLAN.md)、[开放房间契约](../../../txgame/docs/pvp-kcp.md#开放房间与当前对局) |
 | txgen / feature/pvp-kcp / `b8ecc2a01650d7d231da8d9acf659b7d9f9b903d` | Actor唯一Handler声明源、纯客户端协议、显式路由、无参local tell；配置导出附带统一枚举输入，Go/TS可达类型投影 | [工程说明](../../../txgen/README.md)、[枚举证据](t2-f1e-enums-20261204.md) |
 | txgame / feature/pvp-kcp / `8f9e1ec0e6c3c8f63ac984951d76e63dfad9ae86` | 配置/同源协议、Role actor建房编排、目录关联、Pvp node安全KCP、房间队列/阶段/阵营/封帧/恢复；补齐预检失败Actor回收及 G1 房间接入状态归属，G2 正式定向补验 | [接入说明](../../../txgame/docs/pvp-kcp.md)、[回归入口](../../../txgame/server/services/pvp/create_cleanup_integration_test.go) |
 | txbot / feature/pvp-kcp / `2968b1d346c400dc01193a30ae2f81954d64ab8f` | 常驻Runtime、共享玩家API、stdio、Due KCP、选帧/消费/恢复；开放房间、冷恢复、双玩家有限场景与正式编排 | [用法](../../../txbot/README.md)、[玩家核心](../../../txbot/modules/player) |

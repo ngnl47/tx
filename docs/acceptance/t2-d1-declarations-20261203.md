@@ -41,4 +41,4 @@ D1 功能及上述回归已完成。独立只读 `ponytail-review` 已完成，�
 
 本轮 tx 仅修改文档，Due fork 无改动。没有连接云实例、实施 KCP、运行压测或提交/推送。SID 邮箱、累计 Ack、短断回放及已开始 Handler/Procedure/写回排水边界保留；没有用本地回归替代 KCP、完整正式入口或云端性能验证。
 
-D2/D3/E 未开始。下一步先核定房间凭据与 Due 原生安全握手组合，再实施 Pvp node KCP；txbot 战斗连接复用现有玩家核心，恢复与结束另批验收。范围以 [T2 主线](../client-protocol-txbot-plan.md#t2-常驻客户端与-kcp-接入)和[接线提案](../t2c-kcp-protocol-proposal.md)为准。
+D2/D3/E 未开始。下一步先核定房间凭据与 Due 原生安全握手组合，再实施 Pvp node KCP；txbot 战斗连接复用现有玩家核心，恢复与结束另批验收。范围以 [T2 主线](../client-protocol-txbot-plan.md#t2-常驻客户端与-kcp-接入)和[声明与响应契约](../../../txgen/docs/due-native-declarations.md#响应与主动通知)为准。

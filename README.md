@@ -18,7 +18,7 @@
 | 确认已完成能力与下一阶段计划 | [当前计划](docs/IMPLEMENTATION_PLAN.md)、[N2/N3 总表](docs/due-native-routing-plan.md) |
 | 升级 Due 时核对增强与修复 | [fork 保留清单](docs/due-fork-retention.md)、[官方示例对比](docs/due-official-examples-review.md) |
 
-当前活动示例为 txgame/txclient，统一展示受管角色数据、Procedure 与短时 Room actor 玩法，不按“有状态/无状态”拆成两套工程。长期大世界运行、KCP 直连和 txbot 属于后续范围。运行时依赖使用 [due-for-tx](https://github.com/ngnl47/due-for-tx) 的 `feature/tx-integration`；该仓库 main 保留官方 v2.6.8，不能替代集成分支。
+[txgame](https://github.com/ngnl47/txgame/blob/master/README.md) 展示受管角色数据、Procedure 和短时对战房间。[txclient](https://github.com/ngnl47/txclient/blob/main/README.md) 展示 TS 协议与大厅 WS；[txbot](https://github.com/ngnl47/txbot/blob/main/README.md) 通过 Due Client 驱动大厅与 Pvp node 的 KCP 乐观帧同步示例。运行时依赖 [due-for-tx](https://github.com/ngnl47/due-for-tx) 的 `feature/tx-integration`，该仓库 main 保留官方 v2.6.8 基线。
 
 ## 最小系统模型
 
@@ -173,6 +173,6 @@ go test -race ./modules/txn ./modules/entitycache ./modules/writeback
 
 当前 [Actor 归属](docs/actor-placement.md)使用 Due Locator。旧 NID 已摘除且存在正常退出确认后才允许条件清理；不因成员缺席自动接管，不重投已发送业务请求。
 
-已提交源码、普通包摘要与验收适用范围见 [交付基线](docs/acceptance/due-v268-delivery-baseline-20261128.md)；后续 BON 优化、txbot 与 Due 基座压测见 [统一实施计划](docs/client-protocol-txbot-plan.md)，各批次尚未实施。
+已提交源码、普通包摘要与验收适用范围见 [交付基线](docs/acceptance/due-v268-delivery-baseline-20261128.md)；BON、txbot、大厅阶段容量与 KCP 正式重连各自的交付范围见[统一实施计划](docs/client-protocol-txbot-plan.md)。
 
 设计与 README 维护现行方案；专题文档维护详细契约；有日期的报告保留原始条件。已完成施工步骤由 Git 历史追溯，不保留互相矛盾的多轮使用说明。

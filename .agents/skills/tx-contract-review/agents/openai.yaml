@@ -1,4 +1,4 @@
 interface:
   display_name: "tx 工程约定审查"
-  short_description: "按当前工程契约审查职责、实体访问、事务与生命周期，只报告有证据的问题"
-  default_prompt: "使用 $tx-contract-review 检查指定工程当前未提交变更，引用工程约定并按 P0～P3 输出问题清单，先不修改。"
+  short_description: "按契约审查实体与事务，沿大厅会话、Actor 路由和 KCP 追帧定位故障"
+  default_prompt: "使用 $tx-contract-review 按给定症状排查集群链路，或审查指定变更，引用证据并说明未验证边界，先不修改。"

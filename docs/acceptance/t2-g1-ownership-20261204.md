@@ -11,7 +11,7 @@
 - 帧/状态通知直接使用房间产生的原代次快照，在物理发送锁内复核原子资格，同物理连接换代后旧通知不能排在新接入响应之后；短断不回退 Gate。Leave 保留原响应及 Tick 宽限，结算先排空任务并尝试最终通知，随后回收连接。关闭超时保留依赖。
 - 凭据过期检查改为实际任务执行时刻；排队不延长有效期。该反例先失败（“排队等待延长凭据有效期”），修正后通过。
 
-代码入口：[房间准入](../../../txgame/server/services/pvp/modules/internal/room/admission.go)、[连接与退出](../../../txgame/server/services/pvp/modules/internal/room/connections.go)、[恢复原子切换](../../../txgame/server/services/pvp/modules/internal/room/recovery.go)、[通知与排水](../../../txgame/server/services/pvp/modules/internal/room/manager.go)、[薄 Peer](../../../txgame/server/services/pvp/network/peer.go)。完整断言映射见 [G 计划](../t2-room-ownership-plan.md#当前有效断言位置)。
+代码入口：[房间准入](../../../txgame/server/services/pvp/modules/internal/room/admission.go)、[连接与退出](../../../txgame/server/services/pvp/modules/internal/room/connections.go)、[恢复原子切换](../../../txgame/server/services/pvp/modules/internal/room/recovery.go)、[通知与排水](../../../txgame/server/services/pvp/modules/internal/room/manager.go)、[薄 Peer](../../../txgame/server/services/pvp/network/peer.go)。完整断言映射见 [G1 原构建断言](#g1-assertions)。
 
 ## 本地结果及适用构建
 
@@ -56,3 +56,24 @@ go test -race -json ./services/pvp/... -count=1
 本轮仅修改 txgame 的 Pvp 接线、房间实现、测试和职责说明，以及 tx 的计划/证据文档。其余工程既有 feature 变更原样保留。Due 工作区仍干净。
 
 下一步：评审 G2 的正式 KCP/空 Actor 回收定向补验，按隔离命名空间启用本机依赖；不自动启动完整场景、压测或提交。
+
+<a id="g1-assertions"></a>
+
+## G1 原构建断言与适用入口
+
+| 行为 | 当前用例/位置 |
+| --- | --- |
+| 凭据成员范围、同票串行换代、跨房间物理连接排他 | `room/admission_test.go` 的 `TestAdmissionTicketCompetitionAndCrossRoomPeer` |
+| 换代提交前拒绝 Resume 保留原连接/凭据、旧关闭与帧快照隔离 | `TestAdmissionResumeFailureAndOldGenerationIsolation` |
+| 同物理连接换代、重复授权、关闭连接不得重入；旧通知不得晚于新响应 | `TestAdmissionSamePeerGenerationAndGrantRotation`、`TestAdmissionDelayedOldNotificationCannotFollowNewResponse` |
+| 准备期不提前开战、同 UID 换人、旧凭据撤销、旧连接宽限 | `TestAdmissionPreparingRejoinRetainsOnlyOriginalLeaveGrace`、`TestAdmissionPreparingConnectionSurvivesStartFight`；原 lifecycle/recovery 用例保留 |
+| 凭据执行时到期、开始前取消、已接纳结果和排水 | `TestAdmissionChecksTicketExpiryWhenQueuedTaskExecutes`、`connections_test.go` 的 `TestAdmissionCancellationWaitsForAcceptedResult`、原 executor 用例 |
+| Leave 响应机会、重复响应不延长宽限、Tick 有限回收 | `TestAdmissionLeaveTickAndExpiredAccess` 及原 connections 用例 |
+| 最终通知先于回收、关闭超时保留依赖、迟到 Act 不提前清理 | `TestAdmissionFinalNotifyDrainTimeoutAndLateAct` |
+| 慢收件人不占房间队列/阻塞其他房间、短断不回退 Gate | `TestAdmissionDisconnectDoesNotFallbackAndSlowPeerDoesNotBlockQueue`；原 Service/帧广播断言保留 |
+| 未知房间不 Prepare、预检后结束再拒绝并 ReleaseAbsent | `pvp/admission_test.go` 的 `TestUnknownKCPRoomRejectsBeforeActorPreparation`、`admission_actor_test.go` 的 `TestPreparedKCPActorReclaimedWhenHandlerDoesNotRun`（真实 Due Actor，覆盖 Handler 前取消/解析失败） |
+| Handler 接入晚于原连接关闭、可信 UID/RoomID、离场后拒绝 | `handler/battle_test.go` |
+| 真实 KCP 握手/原 Seq/原 Peer、心跳、取消与 Stop | `network/server_test.go`，本机 UDP，非集群正式装配 |
+| 真正 Actor 消失与成功房间保留、正式 KCP 编排 | 原 `create_cleanup_integration_test.go`、`kcp_integration_test.go` 保留；G1 未启用依赖；G2 已定向复验这两项，见 G2 记录 |
+
+`room/` 指 `modules/internal/room/`。帧算法夹具仅在 `_test.go` 安装传输替身；正式接入只能通过房间的凭据校验入口，不提供无凭据安装的公共入口。

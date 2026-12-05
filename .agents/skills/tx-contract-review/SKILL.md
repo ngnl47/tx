@@ -1,6 +1,6 @@
 ---
 name: tx-contract-review
-description: 当用户要求检查 tx、txgen、txgame 或 txgameslg 的工程约定、职责边界、GD 访问、Procedure、Actor 调用或生命周期，或对相关差异进行接入审查时使用。输出有证据的问题清单，默认只读。
+description: 审查 tx 及其应用、生成器和客户端的工程约定、GD、Procedure、Actor 生命周期与调用边界。排查大厅登录、SID/Ack、Actor 归属与分派、Pvp node 的 KCP 接入及重连追帧时，按正式链路定位首个证据缺口。默认只读。
 ---
 
 # tx 工程约定审查
@@ -11,7 +11,11 @@ description: 当用户要求检查 tx、txgen、txgame 或 txgameslg 的工程�
 - 本 Skill 不保存业务规则、参数默认值或历史结论。读取 tx 仓库的 [工程约定](../../../docs/engineering-conventions.md)与 [审计标准](../../../docs/architecture_audit_standard.md)，再按所涉 EC 条目读取链接的契约。
 - 上述链接以 Skill 的真实目录解析（安装可能是符号链接）。若复制后链接失效，从当前工作区、兄弟目录或应用 go.mod 的本地 replace 定位 tx；无法找到规则时说明缺失，不用记忆或互联网版本代替当前约定。
 
-## 检查方法
+## 按症状排查
+
+已有故障现象时，从[集群链路排查顺序](references/cluster-paths.md)选择对应入口。先确定出问题的构建、连接和请求，用同一轮证据找出最后成功的一步与下一步的实际结果。没有同轮日志时，列出缺哪条证据以及在哪里取得。只有确认违反契约时才登记缺陷。
+
+## 审查代码差异
 
 1. 读取差异、调用者与能力所有者，确认生成输入/模板和产物的关系。无差异时如实说明，不擅自把“审查变更”改为全库扫描。
 2. 对每条候选问题先确认适用范围：对象是否受管、谁持有它、ctx 属于哪个执行范围、资源由谁关闭、返回值确认到哪一步。不能仅凭 Find、Save、Background、go、Access 或 Scope 等关键词判错。

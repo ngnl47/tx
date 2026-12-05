@@ -18,7 +18,7 @@ workspace/
 ├── txconfig/       # 策划 Excel 与组织规则；不保存运行时合服状态或部署连接信息
 ├── txgame/         # 活动应用范本：Login/Gate/Game/PVP/Sched、受管 GD 与 Room 玩法
 ├── txclient/       # 配套客户端：协议用法、业务展示与有限验收
-└── txbot/          # 后续协议验收与负载客户端，当前尚未实现
+└── txbot/          # Go 玩家核心、WS/KCP 功能验收与独立 txbench 入口
 ```
 
 应用不访问 tx 私有实现；tx 不反向依赖示例工程。业务身份、合服、赛季和世界规则留在应用。客户端不维护服务端归属权威或业务存储。
