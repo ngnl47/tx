@@ -1,6 +1,6 @@
 # 本地可靠任务依赖
 
-这里只维护独立 Compose 依赖和通用 JetStream 资源命令，不读取或构建示例工程。应用配置准备、真实任务投递与业务断言见 [txgame 入口](https://github.com/ngnl47/txgame/blob/master/cmd/task-demo/README.md)。
+这里只维护独立 Compose 依赖和通用 JetStream 资源命令，不读取或构建示例工程。应用配置准备、真实任务投递与业务断言见 [txgame 入口](https://github.com/ngnl47/txgame/blob/master/server/examples/task-demo/README.md)。
 
 ## 1. 启动依赖并预创建资源
 

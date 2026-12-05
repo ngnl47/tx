@@ -4,7 +4,7 @@
 
 2026-12-05，G4 已完成 KCP、Room actor 回收、Gate→Pvp、Game↔Pvp 及 SID/Ack 的本机定向补验。[G4 正式入口普通/race 记录](acceptance/t2-g4-formal-20261205.md)。
 
-更新：2026-12-03。状态：B0～B5 与 txbot T0 已按本页边界完成，T1-A/B/C 已完成。本页是后续主线的唯一批次入口；实施时逐批更新状态和证据，不自动跨批、不自动提交。
+更新：2026-12-03。状态：B0～B5 与 txbot T0 已按本页边界完成，T1-A/B/C 已完成。本页记录 BON、txbot 和 KCP 的实施批次，后续跨制品端到端验收见[独立 E2E 计划](txe2e-plan.md)；实施时逐批更新状态和证据，不自动跨批、不自动提交。
 
 当前状态：BON与server/internal专项已收口；txbot已完成有限链路、发生器、跨机编排及阶段容量实测。2026-12-03用户确认云实例欠费待回收，本阶段云端测试结束。本地压测观测隔离、工具退役与活动文档已收口，已有证据按原构建保留；不再连接旧实例、上传、发流或自动租机。KCP 直连已合回主线：tx、txgen、txclient、txbot 使用 main，txgame 使用 master。txconfig 在 main 维护配置，Due fork 的运行依赖仍取 `feature/tx-integration`。Pvp node 示例验证安全 KCP 直连和乐观帧同步。开放房间与房主开战用于构造测试对局，容量预估、宿主预占及建房调度优化均在示例范围之外。[T2 计划](#t2-常驻客户端与-kcp-接入)的 T2-A/B 已实现常驻资源、玩家 API 与 stdin/stdout 驱动，完成针对性本地回归；T2-C 已整理[声明与响应契约](../../txgen/docs/due-native-declarations.md#响应与主动通知)，已按当前共识明确唯一 Handler 来源、响应归属和客户端通道边界；T2-D1 声明与输出隔离已完成，见[本地回归](acceptance/t2-d1-declarations-20261203.md)；D2-A/B/C 已完成；D3-A/B 已完成针对性本地回归，E 正式入口有限本地验收已完成。T2-F 的 F1～F6 已完成本地功能与正式入口验收，见[F6](acceptance/t2-f6-formal-20261204.md)。后续提交与推送由用户操作。下文早期批次的“下一步”“尚未”仅描述当批边界，不作为继续执行授权；以本节、T2 计划及“云端测试结束与未完成边界”为准。
 
@@ -18,7 +18,7 @@
 - 本地回归通过：txbot `go test ./cmd/txbench ./internal/bench/runfile ./internal/bench/report -count=1 -timeout=60s`；txgame/server `go test ./cmd/internal/clusterkit ./cmd/internal/trafficstats -count=1 -timeout=60s`；txgame 根目录 `python3 -m unittest discover -s cmd -p 'test_entrypoints.py'`（3 项）及 `test_due_summary.py`（7 项）。共享辅助的端口占用用例首次被沙箱禁止监听，允许临时 loopback 监听后原命令通过；未连接外部依赖。
 - txgame/server `go test ./... -run '^$' -timeout=60s` 全包测试编译通过，不记为全包功能测试。临时 Go overlay 将坏文件处理替换为立即返回，新 CLI 反例按预期失败；原实现回归通过，overlay 未写入工程。
 - 按 ponytail-review 核对删除范围、共享调用方与断言承接，无新增兼容层；活动文档文件链接及差异空白检查通过。保留的云测、N3 证据与纯统计代码哈希未改变。未连接云实例、未压测、未重跑普通包验收，不更新已有实测结果。
-- 共享工具收尾已完成：正式打包、验收及 txbot 直接复用 `txgame/server/cmd/internal/ops/build.sh`；Go 工具保留有调用的进程控制与等待。账号观察器、正式验收辅助和纯统计断言继续保留。普通包功能验收不自动增加诊断标签，诊断包由调用方显式选择；职责和构建说明已同步。
+- 共享工具收尾已完成：验收使用 txgame 的制品交付入口，txbot 的诊断包使用公开程序打包入口，进程控制与等待的专项回归归入 txgame/server/tests。账号观察器、正式验收辅助和纯统计断言继续保留。普通包功能验收不自动增加诊断标签，诊断包由调用方显式选择；职责和构建说明已同步。
 - 收尾本地回归通过：txgame/server `go test ./cmd/internal/ops ./cmd/internal/clusterkit -run '^(TestProcess|TestClusterProcessHelper$|TestRestartProcessSpec)' -count=1 -timeout=60s`，验证进程退出、终止、强杀及重启配置独立性；`go test ./cmd/... -run '^$' -timeout=60s` 通过，仅为命令包测试编译。txgame 根目录的 `python3 -m unittest discover -s server/cmd/internal/ops -p test_package.py`（4 项）及 `python3 -m unittest discover -s cmd -p test_entrypoints.py`（3 项）通过。未运行普通包完整验收、云测或压测。
 
 ## 压测观测隔离收口（2026-12-03）
@@ -303,7 +303,7 @@ T2-A/B 已完成；T2-C 已按客户端纯消息协议边界修订声明提案�
 | 批次 | 文件与交付范围 | 通过标准 |
 | --- | --- | --- |
 | T2-A 常驻玩家核心（已完成） | `internal/app/app.go` 与新增 `runtime.go`、`modules/player/player.go` 与新增 `client.go`；迁移 `scenarios/lobby`、`replay` 的实际调用 | 常驻核心启动不隐式登录或跑 Bag/Rank；场景复用玩家 API；多玩家独立，操作后连接保留；指定角色校验、取消、关闭保持原语义；SID/Ack 与回放断言保留 |
-| T2-B stdin/stdout 驱动（已完成） | `cmd/txbot/main.go`、`internal/config/config.go`，新增 `internal/control/stdio.go`、对应测试及 `tests/control-process.py` | 脚本持有一个真实 txbot 进程逐步登录、请求、接收通知；第二玩家可独立操作；stdout 无日志混入；错误指令、在途重复 id、输入/输出超限、慢读端、断管、EOF、退出可控；人工与脚本共用解析，场景共用 API |
+| T2-B stdin/stdout 驱动（已完成） | `cmd/txbot/main.go`、`internal/config/config.go`，新增 `internal/control/stdio.go`、对应测试及 [txe2e 大厅控制用例](../../txe2e/tests/test_lobby_control.py) | 脚本持有一个真实 txbot 进程逐步登录、请求、接收通知；第二玩家可独立操作；stdout 无日志混入；错误指令、在途重复 id、输入/输出超限、慢读端、断管、EOF、退出可控；人工与脚本共用解析，场景共用 API |
 | T2-C KCP 接线契约评审（方案已修订） | [声明与响应契约](../../txgen/docs/due-native-declarations.md#响应与主动通知)：Actor 接口唯一生成 Handler；客户端纯协议；内部 RPC/Gate/KCP 各回原调用方，主动通知显式选择目标；本地通道标记与静默消费/Ack 分离 | 使用 invokeFrom client/cluster/local 与独立下行 resp；复用同一邮箱和显式登记集合；安全握手/凭据组合在 D2 前核定 |
 | T2-D1 声明与输出隔离（已完成） | txgen 解析、服务端与客户端投影、模板和 tests；txgame 声明及正式登记；Go/TS 生成目标 | client-only 按返回类型推导响应；cluster/local mode；local-only 无参数跳过 BON；客户端无服务路由策略；Gate 显式选方法，既有 SID/Ack 与命令保持；[本批回归通过](acceptance/t2-d1-declarations-20261203.md) |
 | T2-D2/D3 KCP 正常功能（D2 与 D3-A/B 完成） | `modules/transport/kcp.go`、`modules/battle/`、`modules/player/battle.go`、`scenarios/battle`；txgame 的 `gen/cmd/{role_fightroom,fightroom}.go`、Game 调用方、`server/services/pvp`、接入配置与生成产物 | 普通 txbot 的场景与外部指令均完成建房、入房、操作、状态接收及离开；实际 KCP 端点可连接；Room actor 准入有效；共用收发核心，大厅绑定与 SID 不变；三类响应不串路，主动通知不回退或双发，本地通道不进入协议 |

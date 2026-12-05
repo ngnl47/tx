@@ -4,6 +4,10 @@
 
 同局短断恢复复用 Fightrole 凭据，新 Peer 完成 Due 握手后直接 Resume；冷恢复仍走 Current/Access。当前验收范围与普通/race 结果见[同局原票恢复专项](../../txgame/docs/acceptance/README.md#ticket-resume)。
 
+## 独立端到端验收
+
+2026-12-06，E0 已整理[制品交付、公开调用与首批验收计划](txe2e-plan.md)。txgame 管集群环境，txbot 管玩家连接，由独立 txe2e 使用 pytest 安排步骤并判定结果。E1 已完成 darwin/amd64 普通服务包和玩家程序的[独立目录核对](txe2e-plan.md#e1-本机制品核对2026-12-06)，E2 已完成 [txgame 环境工具启停、登录与回收验收](txe2e-plan.md#e2-独立环境验收2026-12-06)，[E3 两项普通制品端到端验收](../../txe2e/evidence/e3-darwin-amd64.json)已通过，E4 已收口。[Gate 重启入口](../../txe2e/README.md#单独验收-gate-重启)和[战斗重连定向入口](../../txe2e/README.md#单独验收战斗重连)已切换，txbot 已删除重复的 Python 单人重连段并通过[完整 battle 回归](txe2e-plan.md#e4-完整-battle-本地回归)。原构建报告继续按原范围使用。剩余系统编排迁移中，双 Gate 会话、双 Login 替换与双 Gate 重启已迁移，账号专项的建角、跨 Game 投影、跨 Gate 借号与玩家顶回均已纳入普通制品验收。见[迁移表](txe2e-plan.md#剩余系统编排迁移)。
+
 ## BON 优化与后续主线
 
 当前按[统一实施计划](client-protocol-txbot-plan.md)记录BON、txbot与Due基座验收。BON与有限链路已收口，发生器及跨机阶段容量已有实测证据。2026-12-03用户确认实例欠费待回收，云端测试已结束；保留[压测报告](../../txbot/docs/acceptance/cloud-final-report-20261202.md)的原始通过/失败边界。前30秒细分复验仅完成本地准备、未云端发流，不计作实测。本地观测隔离、工具退役与文档收口已完成，不自动恢复压测或租机；Protobuf feature仍仅保存进度。
