@@ -398,14 +398,16 @@ T = max(floor((ŝ+B-epoch)/Δ)+1, 最近可信已封帧号+1)
 
 RTT/2 仅是上行近似，不保证链路对称；s3-s2 是探测停留时间，Q 是解码、Actor 邮箱和房间队列等待及接纳余量，两者不可混用，不包含完整战斗模拟时间。平滑有效样本、过滤异常，重连/切网或失准后重同步。超窗不静默截断，不自动重投。测试采用文档算例：ŝ=5020ms、epoch=0、Δ=50ms、B=50ms，选择102帧而不是101帧；等号边界使用整数单位。
 
-### 有界追帧与证据边界
+### D3-B 原构建的有界追帧与证据边界
+
+现行广播窗口、客户端操作准入和超时补缺见[当前追帧契约](client-protocol-txbot-plan.md#kcp-live-recovery)。
 
 SModFrame 保存一份连续不可变历史，实时广播和补帧复用。在房间队列中确定恢复边界 H，提供恢复点之后至 H 的连续帧，并衔接 H+1 后实时帧；客户端按帧号去重、检查连续性。ModFrame 区分客户端连续收到帧 V 与已执行确认帧 E（E≤V），不把最大收到帧号或 KCP ACK 当成应用进度；旧连接代数上报无效。
 
 限制历史容量、单次补发量及在途工作，房间队列只确定不可变批次，不等待逐包网络发送。历史不足明确返回无法从该点恢复，不生成虚构快照。连接建立、时间校准和追帧完成分别判断；是否恢复控制还受 SModState/ModState 限制。只有输入编排时不宣称拥有可信战斗快照、胜负裁决或完整预测回滚。大厅 SID/Ack 回放保持独立。
 
 
-### D2-C 当前接线
+### D2-C 原构建接线
 
 ```text
 KCP 安全连接 → 当前 Binding → Room actor Handler.Input
@@ -426,7 +428,7 @@ KCP 安全连接 → 当前 Binding → Room actor Handler.Input
 已落地 `PVP_Probe/Resp` 和 txbot 玩家战斗 API，见 [主线当前交付](client-protocol-txbot-plan.md#t2-d3-a-原构建交付与边界2026-12-03)。s2 在 Pvp receiveBattle 捕获，s3 在房间队列探测完成捕获；后续编码/发送等待仍计入扣除后 RTT 估计，不能声称已消除全部本机开销。相对房间 epoch 的微秒整数和随机时间轴标识在连接间保持，重连清空客户端旧校准后重新探测。示例余量与有效期见 txbot README；应用追帧已由D3-B接线，见[恢复实施计划](t2-d3b-implementation-plan.md)。
 
 
-### D3-B 当前接线
+### D3-B 原构建接线
 
 Join/Resume响应带TimelineID和RecoveryFrame(H)，Resume请求带同局TimelineID和ExecutedFrame(E)。PVP_Frames补充TimelineID。Actor接口新增client入口Catchup/Progress，生成各端纯协议；不改txgen注解，不额外生成Handler来源。
 
