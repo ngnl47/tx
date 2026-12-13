@@ -347,7 +347,7 @@ tx/modules/actor/
 
 客户端使用 Due BindActor 和 Context.Next，RoleUID 与目标 RoomID 不必相同。登录或显式进入负责准备和绑定，普通帧不隐式创建实体。内部 RPC 继续按显式实体 ID 定位。
 
-Role 按需创建并驻留至 Node 关闭；离线操作完成或 SID 结束不自动回收。Gate 本地邮箱与绑定清理不依赖 Game。Room 正常结束在最终通知返回后显式请求销毁；PVP 进程关闭则先等待 Actor，再由业务 Flush 结束对局。不保留 idle/timer/pending、资源引用计数或旧 Closing 状态机。回收允许丢弃未开始普通消息；已开始 Handler、Procedure 和写回边界保持。
+Role 按需创建并驻留至 Node 关闭；离线操作完成或 SID 结束不自动回收。Gate 本地邮箱与绑定清理不依赖 Game。Room 正常结束在 KCP 终局发送与连接回收完成后显式请求销毁；PVP 进程关闭则先等待 Actor，再由业务 Flush 结束对局。不保留 idle/timer/pending、资源引用计数或旧 Closing 状态机。回收允许丢弃未开始普通消息；已开始 Handler、Procedure 和写回边界保持。
 
 Actor.Destroy 不销毁业务实例、不清 GD 缓存或实体归属；后续由明确准备入口校验业务状态并取得激活。完整契约见[服务与 Actor 生命周期](service-actor-lifecycle.md)。
 

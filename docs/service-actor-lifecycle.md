@@ -15,7 +15,7 @@ tx/
     ├── call/call.go                    # 内部 Call 的完成与等待取消
     └── location/location.go            # Due 绑定与正常退出确认
 
-txgame/server/services/pvp/modules/     # [L4] 业务房间、Tick、截止和最终通知
+txgame/server/services/pvp/modules/     # [L4] 业务房间、Tick、截止和 KCP 终局
 ```
 
 ## 服务与 Actor
@@ -30,7 +30,7 @@ txgame/server/services/pvp/modules/     # [L4] 业务房间、Tick、截止和�
 
 - Role：登录和离线内部调用按需创建，驻留至 Node 关闭。短断、登出、顶号、SID 淘汰或调用取消都不销毁 Role；重复登录复用 Actor，仍执行正常业务校验和 BindGate。
 - Gate：自行结束 SID、裁剪邮箱、清理订阅及释放 Due 用户绑定，不向 Game 发送 EndSession。Game 已关闭不妨碍 Gate 本地清理；Gate 重启仍须重新登录，旧 SID 不恢复。
-- Room：业务所有者管理创建、成员、Tick 和截止，正常结束在最终通知返回后请求 `Entities.Destroy`。请求经原生 Invoke 串行执行，不中断已开始 Handler；等待销毁完成不表示客户端已收到通知。过期 Start/Act 由业务拒绝；没有业务实例承接的失败创建或操作通过同一结束入口清理通信 Actor，已有健康实例不受影响。销毁不删除 Locator 或数据缓存。
+- Room：业务所有者管理创建、成员、Tick 和截止，正常结束在 KCP 终局发送与连接回收完成后请求 `Entities.Destroy`。请求经原生 Invoke 串行执行，不中断已开始 Handler；等待销毁完成不表示客户端已收到通知。过期 Create/Act 由业务拒绝；没有业务实例承接的失败创建或操作通过同一结束入口清理通信 Actor，已有健康实例不受影响。销毁不删除 Locator 或数据缓存。
 - PVP 停服：先 Node.Close 等待已开始 Handler 并回收 Actor，再由业务 Flush 停止 Tick、提前结束对局和尝试通知。它不等价于正常对局的“通知后销毁”，不承诺迁移、自然打完或异常恢复。
 
 Actor 数量可能随 Node 生命周期内访问过的实体增加；当前接受这一取舍，不增加 TTL 或通用容量回收。常驻通信 Actor 不要求 GD 永久常驻。Account/Sched 等内部入口同样不保留离线自动回收兼容路径。没有业务显式结束点的 Actor 随 Node 关闭收尾。

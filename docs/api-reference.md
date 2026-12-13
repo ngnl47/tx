@@ -861,7 +861,7 @@ Game node 与 Pvp node 合启仍使用两个 Node、两个端点，跨 Node 经�
 
 ### 角色归属基础 API
 
-`location.Resources.Resolve(ctx, uid, service, create)` 借 Due 位置视图，首次缺失时原子绑定；旧 NID 已摘除且正常退出确认存在时才条件清理。Gate 准备在发起方完成，不先发往任意中转 Node。完整职责见 [Actor 归属](actor-placement.md)。
+`location.Authority.Resolve(ctx, uid, service, create)` 借用 Locator、Registry 和退出确认，可供没有 Node Proxy 的 Gate 使用。`create=false` 禁止首次绑定，但可条件清理正常退出且已摘除的旧宿主。`location.Resources.Resolve` 使用 Due 本地视图，`create=false` 保持只查不写。两者在允许创建时均使用原子绑定。生成调用通过 `location.Resolver` 接收装配方的定位策略，定位失败可用 `errors.As` 识别 `*location.ResolveError`。见 [Actor 归属与调用时序](actor-placement.md#按实体-id-调用)。
 
 Gate 内嵌邮箱保留 SID/CID/Ack 和短断回放；通信 Actor 的显式销毁、业务实例和邮箱生命周期分别管理。JetStream 可靠任务不依赖旧 Actor 信封。
 

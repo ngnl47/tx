@@ -80,8 +80,11 @@ func (f *fixture) Confirmed(_ context.Context, nid string) (bool, error) {
 // Bindings 的固定参数与 Proxy 的可变参数不同，投影仅用于测试。
 type bindings struct{ f *fixture }
 
-func (b bindings) LocateNode(ctx context.Context, id int64, name string) (string, error) {
-	return b.f.LocateNode(ctx, id, name)
+func (b bindings) LocateNode(context.Context, int64, string) (string, error) {
+	// 原生 Locator 返回权威值，未绑定时返回空字符串。缓存只属于 View。
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	return b.f.owner, nil
 }
 func (b bindings) BindNodeIfAbsent(ctx context.Context, id int64, name, nid string) (string, error) {
 	return b.f.BindNodeIfAbsent(ctx, id, name, nid)
@@ -156,10 +159,14 @@ func TestResolveCleanupFailureDoesNotRebind(t *testing.T) {
 
 type candidateDiscovery struct {
 	registry.Discovery
-	members []*registry.ServiceInstance
+	members      []*registry.ServiceInstance
+	beforeReturn func()
 }
 
 func (d candidateDiscovery) Services(context.Context, string) ([]*registry.ServiceInstance, error) {
+	if d.beforeReturn != nil {
+		d.beforeReturn()
+	}
 	return d.members, nil
 }
 

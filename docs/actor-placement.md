@@ -22,7 +22,27 @@ Due Node / Actor                   # Route 分派、串行执行与原生生命�
 
 发起方先确定实际宿主，再定向发送准备请求。首次缺失时在相应服务的 work 候选中选择，通过 Locator 的 `BindNodeIfAbsent` 原子返回获胜 NID；并发请求使用同一获胜归属。已有绑定沿用 Due 的位置与成员能力，不按成员数量重新散列。
 
-Role 负责建房意图校验、选择 PVP 宿主并内部 RPC 建房；房间业务存在性由应用判断。玩家进入绑定与房间实体归属分开，不强制迁移业务入口。
+Role actor 负责建房意图校验、选择 Pvp node 并通过内部 RPC 建房。房间是否存在、玩家能否加入由房间业务判断。玩家进入绑定与房间实体归属分开。
+
+大厅通过 `FightRoom_Current` 按需查询。Role actor 按房间 ID 调用 Room actor 的 `Membership`，由 Fightroom 返回成员与对局快照。战斗状态和终局走绑定的 KCP 连接。大厅短断、直接登出与战斗连接各自独立，详见 [R2](IMPLEMENTATION_PLAN.md#r2)。
+
+## 按实体 ID 调用
+
+发起方的装配层决定能否首次绑定。服务端生成的 `Actors.WithResolver` 接收 `location.Resolver`，业务只传目标实体 ID、调用上下文和 DTO。根接口的 `@route service` 决定内部逻辑服务，方法级客户端路由不影响该选择。创建引用不查询，复用引用不会复用上次的 NID。
+
+```text
+Fightroom(roomID).Membership(ctx, req) → 定位已有归属 ─┐
+FightroomAt(nid, roomID).Create(ctx, req) → 指定宿主 ─┴→ 定向 RPC 一次 → Room actor
+```
+
+没有定位器或宿主为空时拒绝发送。定位阶段失败返回 `*location.ResolveError`，可用 `errors.As` 识别阶段，`errors.Is` 检查原始原因。入房前已有业务占位时，定位失败可按操作号撤销本次占位。发送后超时则保留占位，后续查询成员资格，不重发 Join。
+
+| 定位入口 | 已有归属 | `create=false` | `create=true` |
+| --- | --- | --- | --- |
+| `location.Authority.Resolve` | 直接查 Locator 和 Registry，核对服务名及 Work 状态 | 可按正常退出确认清理旧绑定，禁止新建 | 缺失时原子竞争，使用 Locator 返回的获胜 NID |
+| `location.Resources.Resolve` | 借用 Due Node 的本地视图 | 只查，不改写绑定 | 可条件清理并竞争，获胜宿主还须在本地视图可见 |
+
+两者共享退出确认、候选筛选与原子绑定逻辑。只有旧宿主已摘除且确认正常退出才允许清理。接收侧仍核对当前归属。普通客户端经 Gate 的转发、KCP 直连和本地投递均不走这条内部寻址路径。
 
 ## 退出与旧绑定清理
 
