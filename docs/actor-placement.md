@@ -44,6 +44,48 @@ FightroomAt(nid, roomID).Create(ctx, req) → 指定宿主 ─┴→ 定向 RPC 
 
 两者共享退出确认、候选筛选与原子绑定逻辑。只有旧宿主已摘除且确认正常退出才允许清理。接收侧仍核对当前归属。普通客户端经 Gate 的转发、KCP 直连和本地投递均不走这条内部寻址路径。
 
+### 权威定位如何判断能否换宿主
+
+[Authority.Resolve](../modules/actor/location/location.go) 按下图处理本次调用。第一步查绑定，第二步取当前成员快照。任一步查询失败都返回错误。
+
+```text
+Locator(uid, service) + Registry(Node)
+  ├─ 已绑定且宿主仍在
+  │    ├─ 服务匹配且 Work → 沿用 NID
+  │    └─ 服务不符或非 Work → 拒绝
+  ├─ 已绑定但宿主已摘除
+  │    ├─ 缺少正常退出确认 → 拒绝接管
+  │    └─ 已确认 → 按旧 NID 条件解绑 ─┐
+  └─ 尚未绑定 ───────────────────────┤
+                                     ↓
+                            本入口允许首次绑定？
+                              ├─ 否 → 返回无归属
+                              └─ 是 → 筛选同服务 Work 候选
+                                       → BindNodeIfAbsent
+                                       → 使用实际获胜 NID
+```
+
+**旧绑定如何清理。** 下段在已遍历成员、仍未找到原宿主时执行。两个请求同时恢复，同伴可能已经绑定新 NID，因此解绑必须带上读取到的 `owner`。无候选时不建立绑定。
+
+```go
+if err := requireExit(ctx, a.Exits, owner); err != nil {
+	return "", err
+}
+if err := a.Bindings.UnbindNode(ctx, uid, service, owner); err != nil {
+	return "", err
+}
+```
+
+**如何授予权限。** 调用方只在装配时选择策略。已有房间走 [Existing](../../txgame/server/internal/routing/resolve.go)，即使旧绑定已清理也不为原 RoomID 重新选址。允许准备角色的 `PrepareGame` 还会先核对目标服务名。
+
+```go
+func Existing(a location.Authority) location.Resolver {
+	return func(ctx context.Context, uid int64, service string) (string, error) {
+		return a.Resolve(ctx, uid, service, false)
+	}
+}
+```
+
 ## 退出与旧绑定清理
 
 进程关闭先关准入、排空已领取可靠任务，再等完整 Node.Close、Procedure、最终写回及服务收尾。全部成功后由 `NodeSpec.ConfirmExit` 登记正常退出，再 Destroy/注销。`ReleaseNodeBindings` 只释放本地关闭等待，不批量删除远端 UID 绑定。

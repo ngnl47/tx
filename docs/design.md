@@ -137,21 +137,22 @@ tx/
 
 ## 整体通信链路
 
-复杂拓扑用 Mermaid 表达；下面的箭头不代表全局串行或事务：
+以 txgame 为例，先看业务流量走哪条连接。图中的 KCP 接入由应用在 Pvp node 装配。虚线为内部调用，箭头不表示全局串行或事务。
 
 ```mermaid
 flowchart LR
-    Client[客户端] -->|登录、选服| Login[应用 Login]
-    Login -->|票据与地址| Client
-    Client <-->|WebSocket| Gate[Gate node · 本地 SID 邮箱]
-    Gate -->|Due Route / BindActor| Game[Game node · Role actor]
-    Gate -->|Due Route / BindActor| Other[Pvp node · Room actor]
-    Game -->|Due 下行委托| Gate
-    Other -->|Due 下行委托| Gate
-    Game <-->|Due 内部 Call / Tell| Other
-    Game -->|持久任务| JS[JetStream]
-    JS -->|消费后调用 Actor| Other
+    C[客户端] -->|HTTP 认证与选服| L[Login 服务]
+    L -->|票据与 Gate 地址| C
+    C <-->|大厅 WS| A[Gate node · SID 邮箱]
+    A <-->|Role 路由与大厅下行| G[Game node · Role actor]
+    A -->|已绑定的 PVP_Act| P[Pvp node · Room actor]
+    P -->|大厅直达请求的业务错误| A
+    G -.->|内部 Call / Tell| P
+    P -.->|内部调用| G
+    C <-->|独立 KCP 战斗| P
 ```
+
+大厅通过 Role actor 查询对局，实时帧与终局快照经战斗连接返回。大厅单向操作的结果需另查业务状态。具体入口见 [txgame 双通道](../../txgame/docs/design.md#pvp-的业务生命周期)，持久化任务另见[可靠任务](#可靠任务)。
 
 etcd 管实例发现和新 Session 发号；Redis 管会话绑定及项目热数据；Mongo 管持久文档。普通上下行及同 Session 恢复不增加发号写入，它们都不是每条业务上行必须串行经过的节点。
 
@@ -332,6 +333,18 @@ SessionID 保持 `0 < id <= 2^53-1`，可由 JavaScript 安全整数表示；它
 
 Due Registry 保存服务级 NID、端点与状态，Locator 保存 UID + 服务名到 NID 的绑定。首次绑定、正常退出确认和条件清理见 [归属契约](actor-placement.md)。不再维护 Slot、Generation 或 MainServerID 共节点策略；容量筛选后置。
 
+```text
+应用装配授予定位权限 → 生成引用按实体 ID 调用 → Resolver 解析本次 NID
+  ├─ Authority 直接查 Locator 和 Registry
+  └─ Resources 借用本地 Node 视图
+```
+
+[定位接口](../modules/actor/location/resolver.go)只向生成代码暴露本次请求需要的信息。是否允许首次绑定由传入的函数决定。两条路径在仅查询时的旧绑定清理规则不同，见[权威定位决策与代码](actor-placement.md#权威定位如何判断能否换宿主)。
+
+```go
+type Resolver func(ctx context.Context, uid int64, service string) (string, error)
+```
+
 ## Actor 创建与明确回收
 
 ```text
@@ -369,14 +382,25 @@ tx/
 | Tell | 本地邮箱 | due Node 定向投递 | 不等业务执行，不证明远端接纳 |
 | Call | 本地邮箱并等待结果 | due Transporter 的 gRPC Call | 同步等待 Handler 结果 |
 
-正式客户端上行经 Due Gate 原生 Route 到目标 Node，再由生成分派进入 Entities 管理的原生 Actor。内部 Tell 使用 Proxy.Deliver，Call 使用生成 Client 和共享 Transporter；无 Node 的 Gate 不创建隐藏 Node。普通请求失败不重投，取消只结束调用方等待。旧 CModActorRouting/CModActorReceiver 接口已删除。
+大厅上行经 Due Gate 原生 Route 到目标 Node，战斗上行经应用装配的 KCP 入口直达 Pvp node。两者通过生成分派进入 Entities 管理的原生 Actor。内部 Tell 使用 Proxy.Deliver，Call 使用生成 Client 和共享 Transporter；无 Node 的 Gate 不创建隐藏 Node。普通请求失败不重投，取消只结束调用方等待。旧 CModActorRouting/CModActorReceiver 接口已删除。
 
 ```text
-内部生成方法 → 目标 UID / NID
-  ├─ Tell：Proxy.Deliver → 目标 Node → 原生 Actor
-  └─ Call：Transporter → 目标服务 → 原生 Actor
-      → 生成协议分派 → 同一业务 Handler
-      → Call 返回结果 / Tell 结束本次处理
+生成引用的方法调用 → 校验目标 UID，按 ID 解析宿主或使用显式 NID
+  ├─ 目标解析失败 → ResolveError，未发送
+  └─ 已确定宿主 → 编码请求，按接口模式执行
+       ├─ Tell → Proxy.Deliver → 目标 Actor 邮箱，不等业务结果
+       └─ Call → Transporter → 目标服务 → Actor Handler → 返回结果
+                    └─ 发送后等待超时 → 执行结果未知，不自动重投
+```
+
+**定位失败的识别。** 在返回 `error` 的业务方法中，用 `errors.As` 区分生成引用的定位错误，再用 `errors.Is` 检查取消等底层原因。其他错误可能发生在编码、传输或业务处理阶段，仅凭超时无法判断能否撤销占位。参见[建房清理示例](../../txgame/docs/design.md#示例的实体归属与启动边界)。
+
+```go
+var target *location.ResolveError
+if errors.As(err, &target) {
+	return fmt.Errorf("定位 %s/%d 失败: %w", target.Service, target.UID, err)
+}
+return err
 ```
 
 当前原生装配中，共享 CMod 持有 Registry、Locator 与 Transporter；NodeSpec.Factory 直接借用资源，生成代码登记业务 Route 和服务方法。
@@ -419,7 +443,7 @@ workspace/
 
 ### 签票、接入与业务初始化时序
 
-txgame 的 Gate 复用 Due 原生连接和 Route，应用只增强账号控制与 SID 生命周期。图中 Gate 和本地 SID 邮箱同进程；Ready 等待本地接纳成功，业务执行结果另经邮箱下行。
+txgame 的 Gate 复用 Due 原生连接和 Route，应用只增强账号控制与 SID 生命周期。图中 Gate 和本地 SID 邮箱同进程。Ready 等待本地接纳和内部角色准备成功。其后的大厅业务响应经邮箱下行。
 
 ```mermaid
 sequenceDiagram
@@ -434,15 +458,15 @@ sequenceDiagram
     A-->>C: AccountReady
     opt 客户端显式建角
         C->>A: CreateRole(name)
-        A->>G: AccountAt(验票所得目标账号).CreateRole
+        A->>G: Account(验票所得目标账号).CreateRole
         G->>G: Account actor 分配或复用 RoleID，写 GDUser.PendingRoles
-        G->>G: RoleAt(RoleID).CompleteCreation，幂等创建 GDRole
+        G->>G: Role(RoleID).CompleteCreation，幂等创建 GDRole
         G->>G: 确认 GDUser.Roles，清除对应 Pending
         G-->>A: 已建角色编号
         A-->>C: AccountResult(roleID)，沿当前连接直回
     end
-    C->>A: RoleLogin(roleID)，仅发一次
-    A->>G: AccountAt(目标账号).SelectRole
+    C->>A: RoleLogin(roleID)，每次显式选择发送一次
+    A->>G: Account(目标账号).SelectRole
     G-->>A: 已确认角色与出生服
     A->>A: 分配 SessionID，绑定身份，准备恢复凭据
     A->>Q: 校验 TicketOrder，接入 SID 并绑定 CID
@@ -509,7 +533,8 @@ sequenceDiagram
         A->>A: 关闭旧接入并结束旧邮箱
         A-->>B: 终止完成
         B->>R: 为当前 Gate 建立新归属与绑定
-        B-->>C: 本地邮箱就绪，Ready 返回新 SID
+        B->>B: 本地接纳，等待 Role.Enter 成功
+        B-->>C: Ready 返回新 SID
     end
 ```
 
@@ -550,12 +575,15 @@ sequenceDiagram
     participant C as 客户端
     participant A as Gate node
     participant Q as Gate 内嵌邮箱
+    participant G as Game node / Role actor
     C-xA: 短断
     A->>Q: 解绑旧 CID，保留有效邮箱
     C->>A: 原地址、恢复凭据、最后 Ack
     alt 原 Gate 仍持有有效 SID
         A->>Q: 校验绑定并换用新 CID
-        A-->>C: Ready
+        A->>G: Role.Enter 更新 Gate 与 CID
+        G-->>A: 准备完成
+        A-->>C: Ready（沿用客户端保存的 SID）
         Q-)A: 按序读取 Ack 之后的下行
         A-)C: DownMsg
     else Gate 已重启或 SID 已失效
@@ -614,6 +642,16 @@ Game / PVP
   → Due Response / Push / 频道或组播 → Gate 下行委托 → 本地 SID 邮箱
   → 邮箱按 SID 编号并保留消息 → 本地接入句柄读取 → Gate 写客户端
   → 客户端处理后发送累计 Ack → Gate 校验当前 SID/CID 并裁剪已确认前缀
+```
+
+例如 SID 已确认到 18，客户端处理 19 后断线。若恢复握手仍携带 18，Gate 可重放 19，客户端按已成功消费的序号去重。新 CID 接入后，旧 CID 迟到的 Ack 无权裁剪这批消息。
+
+[接入句柄](../modules/msgq/local_session.go)将 Ack 和本次接入的身份一起提交。[Server.Confirm](../modules/msgq/mailbox.go)在会话锁内再次核对连接，再调用 `confirmLocked`。客户端本地发送成功只证明确认已发出，实际裁剪需读取 Gate 的邮箱状态。
+
+```go
+func (session *localMailboxSession) Ack(ctx context.Context, ack int64) error {
+	return session.mailbox.Confirm(ctx, ConfirmRequest{Header: session.header, Ack: ack})
+}
 ```
 
 `OpenMailboxStream` 返回进程内的会话句柄。每个接入独立读取本 SID 的下行。Gate 仅按客户端确认的水位裁剪队列，写入 socket 后断线的消息仍可能回放。恢复时从 Ack 之后继续，同一角色的新 SID 从空邮箱开始。旧 CID 迟到的确认不能裁剪新接入的积压。Gate 重启或 SID 被积压策略淘汰后，客户端重新登录并按项目协议恢复业务状态。
