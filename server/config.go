@@ -38,7 +38,7 @@ type LogConfig struct {
 	Level string
 	// Format 选择 console 或 json，空值使用 console。
 	Format string
-	// Output 接收框架日志；nil 表示使用标准输出。
+	// Output 接收启动装配后的 tx 与 Due 日志，nil 使用标准输出。关闭由宿主负责。
 	Output io.Writer
 }
 
@@ -94,9 +94,11 @@ type DelayTaskConfig struct {
 
 // SchedulerConfig 描述 Fusion 延迟写调度策略。
 type SchedulerConfig struct {
-	// BatchSize 是单轮最多消费的延迟任务数。
+	// Concurrency 限制每个常驻调度器在途的回写与结算数，0 使用串行，最多为 BatchSize。
+	Concurrency int
+	// BatchSize 是单轮手动领取上限，也是后台轮转前单桶的领取上限。
 	BatchSize int
-	// PollInterval 是无到期任务时的轮询间隔。
+	// PollInterval 是本段无到期任务或领取出错后的等待时间。
 	PollInterval time.Duration
 	// RetryInitial 是任务失败后的初始重试延迟。
 	RetryInitial time.Duration
@@ -124,6 +126,9 @@ type DiscoveryConfig struct {
 
 // RunOptions 保存本次进程服务选择和部署期发布参数。
 type RunOptions struct {
+	// ObserveInstance 在服务发现就绪后、依赖它的组件启动前调用一次，传入已登记的进程 ID 和服务名副本。
+	// 未启用发现时不调用。返回错误触发启动回滚，观测资源由进程入口收尾。
+	ObserveInstance func(instanceID string, services []string) error
 	// Services 是项目已选定且按启动顺序排列的服务名称，不解析通配或排除表达式。
 	Services []string
 	// InstanceVersion 是发布版本或镜像版本，用于可观测和运维识别。
@@ -162,6 +167,7 @@ func (config Config) toFramework() framework.Config {
 				Lease:     config.Runtime.DelayTask.Lease,
 			},
 			Scheduler: framework.SchedulerConfig{
+				Concurrency:     config.Runtime.Scheduler.Concurrency,
 				BatchSize:       config.Runtime.Scheduler.BatchSize,
 				PollInterval:    config.Runtime.Scheduler.PollInterval,
 				RetryInitial:    config.Runtime.Scheduler.RetryInitial,
@@ -187,6 +193,7 @@ func (config Config) toFramework() framework.Config {
 
 func (options RunOptions) toFramework() framework.RunOptions {
 	return framework.RunOptions{
+		ObserveInstance:   options.ObserveInstance,
 		Services:          options.Services,
 		InstanceVersion:   options.InstanceVersion,
 		InstanceEndpoint:  options.InstanceEndpoint,

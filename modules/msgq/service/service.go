@@ -116,7 +116,11 @@ func (service *Service) Start(context.Context) error {
 	if err := mailbox.Start(service.dependencies.Tasks); err != nil {
 		return err
 	}
-	removeMetrics := txmetrics.RegisterMailboxMetrics(mailbox.BacklogSnapshot, mailbox.ReplayBudgetUsed)
+	var charge func() int64
+	if service.options.MaxTotalBacklogBytes > 0 {
+		charge = mailbox.ReplayBudgetUsed
+	}
+	removeMetrics := txmetrics.RegisterMailboxMetrics(mailbox.SessionCount, charge)
 	service.mu.Lock()
 	service.client = client
 	service.mailbox = mailbox

@@ -20,13 +20,15 @@ txgame/server/services/pvp/modules/     # [L4] 业务房间、Tick、截止和 K
 
 ## 服务与 Actor
 
-清单只登记，各服务自行组合 CMod。Game、PVP 同进程也分别拥有 Node，跨 Node 走 Due；Login 单启不创建 Node。进程启动成功才开放准入，失败必须结束启动并清理；不维持部分成功的服务。
+清单只登记，各服务自行组合 CMod。Game、PVP 同进程也分别拥有 Node，跨 Node 走 Due。Login 单启不创建 Node。全部服务完成 Init 后，Node 发布 Work，服务可在 Start 中使用通信能力。全部 Start 成功并启用会话发号后，宿主开放本地业务准入。启动失败须结束启动并清理。见[服务就绪回归](../server/node_test.go)。
 
 通信 Actor 使用 Due 原生邮箱串行执行。首次请求共享激活，Handler 登记完成后才执行；后续请求复用当前激活。不同 UID/Kind 的邮箱独立。
 
 ## 原生分派与显式回收
 
 客户端普通 Route 直接使用 `Context.Next()`，由 Due 的 `BindActor(玩家UID, Kind, ActorID)` 分派；普通帧不承担冷创建或历史绑定恢复。内部调用经 `Entities.Prepare(ctx, UID)` 取得同一激活，不返回释放闭包。
+
+本地 `Entities.Prepare` 在 Work 和 Busy 下都可以复用已有激活。缺少激活时先核对归属，创建前要求节点处于 Work 且未关闭。直接查 Registry 的 `Authority.Resolve` 只接受同服务的 Work 宿主，不能由本地热访问推断权威定位也接受 Busy。
 
 - Role：登录和离线内部调用按需创建，驻留至 Node 关闭。短断、登出、顶号、SID 淘汰或调用取消都不销毁 Role；重复登录复用 Actor，仍执行正常业务校验和 BindGate。
 - Gate：自行结束 SID、裁剪邮箱、清理订阅及释放 Due 用户绑定，不向 Game 发送 EndSession。Game 已关闭不妨碍 Gate 本地清理；Gate 重启仍须重新登录，旧 SID 不恢复。

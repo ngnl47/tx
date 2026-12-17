@@ -11,6 +11,14 @@ import (
 	txredis "github.com/ngnl47/tx/storage/redis"
 )
 
+func TestRedisBuildDocumentPatchesRejectsNilSource(t *testing.T) {
+	for _, source := range []change.Source{nil, (*typedNilSource)(nil)} {
+		if _, err := txredis.BuildDocumentPatches(redisPatchSpec(), source, nil, nil); !errors.Is(err, change.ErrNilSource) {
+			t.Fatalf("空变更源 %T 应返回 ErrNilSource，实际为 %v", source, err)
+		}
+	}
+}
+
 func TestRedisBuildDocumentPatchesUsesJSONNames(t *testing.T) {
 	source := recordedChanges{
 		{Path: changePath(fieldNode(changeFieldName)), Op: change.OpSet},

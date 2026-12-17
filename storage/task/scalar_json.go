@@ -30,37 +30,56 @@ type taskScalarJSON struct {
 	Value string         `json:"value"`
 }
 
-type delayTaskJSON struct {
-	Type      string          `json:"type"`
-	ID        *taskScalarJSON `json:"id,omitempty"`
-	ShardKey  *taskScalarJSON `json:"shardKey,omitempty"`
-	KeySuffix string          `json:"keySuffix,omitempty"`
-	Action    string          `json:"action"`
-	DueAt     time.Time       `json:"dueAt"`
+type recordJSON struct {
+	Type     string          `json:"type"`
+	ID       *taskScalarJSON `json:"id,omitempty"`
+	ShardKey *taskScalarJSON `json:"shardKey,omitempty"`
 }
 
-// MarshalJSON 为持久化任务记录整数的精确 Go 类型，避免 any 经 JSON
-// 往返后统一退化为 float64 或 int64。
-func (t DelayTask) MarshalJSON() ([]byte, error) {
+type delayTaskJSON struct {
+	recordJSON
+	KeySuffix string    `json:"keySuffix,omitempty"`
+	Action    string    `json:"action"`
+	DueAt     time.Time `json:"dueAt"`
+}
+
+func (t DelayTask) record() (recordJSON, error) {
 	id, err := encodeTaskScalar(t.ID)
 	if err != nil {
-		return nil, fmt.Errorf("task: encode id: %w", err)
+		return recordJSON{}, fmt.Errorf("task: encode id: %w", err)
 	}
 	shardKey, err := encodeTaskScalar(t.ShardKey)
 	if err != nil {
-		return nil, fmt.Errorf("task: encode shard key: %w", err)
+		return recordJSON{}, fmt.Errorf("task: encode shard key: %w", err)
+	}
+	return recordJSON{Type: t.Type, ID: id, ShardKey: shardKey}, nil
+}
+
+// MarshalRecord 只编码根记录身份。可用 DelayTask.UnmarshalJSON 恢复后再补充动作和到期时间。
+func (t DelayTask) MarshalRecord() ([]byte, error) {
+	record, err := t.record()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(record)
+}
+
+// MarshalJSON 为通用任务 JSON 记录整数的精确 Go 类型，避免 any 经 JSON
+// 往返后统一退化为 float64 或 int64。
+func (t DelayTask) MarshalJSON() ([]byte, error) {
+	record, err := t.record()
+	if err != nil {
+		return nil, err
 	}
 	return json.Marshal(delayTaskJSON{
-		Type:      t.Type,
-		ID:        id,
-		ShardKey:  shardKey,
-		KeySuffix: t.KeySuffix,
-		Action:    t.Action,
-		DueAt:     t.DueAt,
+		recordJSON: record,
+		KeySuffix:  t.KeySuffix,
+		Action:     t.Action,
+		DueAt:      t.DueAt,
 	})
 }
 
-// UnmarshalJSON 恢复持久化任务中记录的精确 string/整数类型。
+// UnmarshalJSON 恢复通用任务或 Dirty 成员中的精确 string/整数类型。
 func (t *DelayTask) UnmarshalJSON(data []byte) error {
 	if t == nil {
 		return fmt.Errorf("task: decode into nil DelayTask")
@@ -103,17 +122,6 @@ func validateTaskScalar(value any) error {
 	default:
 		return fmt.Errorf("unsupported scalar type %T", value)
 	}
-}
-
-func taskScalarIdentity(value any) string {
-	encoded, err := encodeTaskScalar(value)
-	if err != nil {
-		return fmt.Sprintf("%T:%v", value, value)
-	}
-	if encoded == nil {
-		return "nil"
-	}
-	return string(encoded.Kind) + ":" + encoded.Value
 }
 
 func encodeTaskScalar(value any) (*taskScalarJSON, error) {

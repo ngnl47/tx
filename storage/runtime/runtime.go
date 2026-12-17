@@ -5,7 +5,7 @@
 // 连接归宿主所有；借用 Reader、Writer 或原生句柄不会取得关闭权。
 //
 // Fusion 的本地发布器和延迟消费器通过宿主 Tasks 启动。关闭前先排空业务及 WriteBack，
-// 再发布完本地待发任务、停止并等待后台工作，最后关闭存储连接。
+// 再排水本地发布器、停止并等待后台工作，最后关闭存储连接。
 // 发布完成不代表 Mongo 延迟回写完成，不能据此承诺跨后端同步持久化。
 package runtime
 
@@ -13,7 +13,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/change"
+	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/meta"
 	txstorage "github.com/ngnl47/tx/storage"
 	storageconfig "github.com/ngnl47/tx/storage/config"
@@ -44,6 +47,7 @@ type Config struct {
 	DelayTaskPrefix          string
 	DelayTaskBuckets         int
 	DelayTaskLease           time.Duration
+	SchedulerConcurrency     int
 	SchedulerBatchSize       int
 	SchedulerPoll            time.Duration
 	SchedulerRetryInitial    time.Duration
@@ -62,6 +66,7 @@ type Runtime struct {
 	delayHandler    txfusion.DelayTaskHandler
 	delayWorker     *txfusion.Scheduler
 	delayDispatcher *txfusion.DelayTaskDispatcher
+	indexed         *indexedRedis
 	redisByName     map[string]txgoredis.Client
 	mongoIndexers   map[string]txmongo.IndexManager
 	redisClients    []*goredis.Client
@@ -89,16 +94,21 @@ func New(ctx context.Context) *Runtime {
 
 // StartRedis 建立具名 Redis 存储和共享连接。
 func (s *Runtime) StartRedis(ctx context.Context, cfg storageconfig.RedisConfig) error {
+	return s.startRedis(ctx, cfg, nil)
+}
+
+func (s *Runtime) startRedis(ctx context.Context, cfg storageconfig.RedisConfig, indexed *indexedRedis) error {
 	if s == nil {
 		return ErrNotConfigured
 	}
-	redisStores, redisClients, redisByName, err := buildRedisStores(ctx, cfg)
+	redisStores, redisClients, redisByName, err := buildRedisStores(ctx, cfg, indexed)
 	if err != nil {
 		return err
 	}
 	s.redis = redisStores
 	s.redisClients = redisClients
 	s.redisByName = redisByName
+	s.indexed = indexed
 	return nil
 }
 
@@ -171,25 +181,33 @@ func (s *Runtime) StartFusion(ctx context.Context, opts Config, types meta.TypeR
 	if s.redis == nil || s.mongo == nil {
 		return fmt.Errorf("storage runtime: Redis and Mongo storage must start before Fusion")
 	}
-	delayBackend, delayedSaveQueue, err := buildDelayedSaveQueue(s.redisByName, opts)
+	delayBackend, delayedSaveQueue, err := s.buildDelayedSaveQueue(opts)
 	if err != nil {
 		return err
 	}
 	s.delayBackend = delayBackend
-	s.delayDispatcher = txfusion.NewDelayTaskDispatcher(delayedSaveQueue)
 	s.fusion = txfusion.Strategy{
-		RedisApplier:    s.redis,
-		RedisLoader:     s.redis,
-		RedisBackfiller: s.redis,
-		RedisLocker:     s.redis,
-		MongoLoader:     s.mongo,
-		DelaySubmitter:  s.delayDispatcher,
-		DirtyTTL:        opts.FusionDirtyTTL,
+		RedisLoader: s.redis,
+		RedisLocker: s.redis,
+		MongoLoader: s.mongo,
+		DirtyTTL:    opts.FusionDirtyTTL,
+	}
+	if s.indexed != nil {
+		if err := s.bindIndexed(opts, types, delayedSaveQueue); err != nil {
+			return err
+		}
+	} else {
+		s.delayDispatcher = txfusion.NewDelayTaskDispatcher(delayedSaveQueue)
+		s.fusion.RedisApplier = s.redis
+		s.fusion.RedisBackfiller = s.redis
+		s.fusion.DelaySubmitter = s.delayDispatcher
 	}
 	if err := s.fusion.Validate(); err != nil {
 		return fmt.Errorf("storage runtime: validate fusion storage: %w", err)
 	}
 	delayHandler := txfusion.NewDelayTaskHandlerWithOptions(types, s.redis, s.mongo, txfusion.DelayTaskHandlerOptions{
+		Stats:               s.FusionStats(),
+		Indexed:             s.fusion.Indexed,
 		RedisRevisionReader: s.redis,
 		RedisRevisionTTL:    s.redis,
 		RedisLocker:         s.redis,
@@ -208,6 +226,8 @@ func (s *Runtime) PrepareDelayScheduler(opts Config) error {
 		return ErrWorkerNotConfigured
 	}
 	s.delayWorker = txfusion.NewSchedulerWithOptions(s.delayBackend, txfusion.SchedulerOptions{
+		Stats:             s.FusionStats(),
+		Concurrency:       opts.SchedulerConcurrency,
 		BatchSize:         opts.SchedulerBatchSize,
 		PollInterval:      opts.SchedulerPoll,
 		RetryInitialDelay: opts.SchedulerRetryInitial,
@@ -294,6 +314,9 @@ func (s *Runtime) RedisClient(name string) (goredis.Cmdable, error) {
 	if !ok {
 		return nil, fmt.Errorf("storage runtime: Redis store %q is not configured", name)
 	}
+	if s.indexed != nil && s.indexed.dedicated != nil && name == s.indexed.saveName {
+		return nil, fmt.Errorf("storage runtime: dedicated Save endpoint cannot serve business commands")
+	}
 	return client.Commands(), nil
 }
 
@@ -302,62 +325,53 @@ func (s *Runtime) ProbeBackend(ctx context.Context, backend txstorage.Backend) e
 	if s == nil {
 		return ErrNotConfigured
 	}
+	generation := s.backendHealthGeneration(backend)
+	var err error
 	switch backend {
 	case txstorage.BackendRedis:
-		return s.probeRedis(ctx)
+		err = s.probeRedis(ctx)
 	case txstorage.BackendMongo:
-		return s.probeMongo(ctx)
+		err = s.probeMongo(ctx)
 	default:
 		return fmt.Errorf("storage runtime: unsupported health backend %q", backend)
 	}
+	if err == nil {
+		s.recoverBackendHealth(backend, generation)
+		return nil
+	}
+	if errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
+	s.markBackendUnavailable(backend, err)
+	txlog.WarnContext(ctx, "storage backend probe failed", "backend", backend.String(), "err", err)
+	return err
 }
 
 func (s *Runtime) probeRedis(ctx context.Context) error {
-	redisGeneration := s.backendHealthGeneration(txstorage.BackendRedis)
-	var redisErr error
 	if len(s.redisClients) == 0 {
-		redisErr = errors.New("storage runtime: redis clients are not configured")
-	} else {
-		for _, client := range s.redisClients {
-			if err := client.Ping(ctx).Err(); err != nil {
-				redisErr = fmt.Errorf("storage runtime: ping redis: %w", err)
-				break
-			}
+		return errors.New("storage runtime: redis clients are not configured")
+	}
+	for _, client := range s.redisClients {
+		if s.indexed != nil && client == s.indexed.dedicated {
+			continue
+		}
+		if err := client.Ping(ctx).Err(); err != nil {
+			return fmt.Errorf("storage runtime: ping redis: %w", err)
 		}
 	}
-	if redisErr != nil {
-		if errors.Is(redisErr, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) {
-			return ctx.Err()
-		}
-		s.markBackendUnavailable(txstorage.BackendRedis, redisErr)
-	} else {
-		s.recoverBackendHealth(txstorage.BackendRedis, redisGeneration)
-	}
-	return redisErr
+	return nil
 }
 
 func (s *Runtime) probeMongo(ctx context.Context) error {
-	mongoGeneration := s.backendHealthGeneration(txstorage.BackendMongo)
-	var mongoErr error
 	if len(s.mongoClients) == 0 {
-		mongoErr = errors.New("storage runtime: mongo clients are not configured")
-	} else {
-		for _, client := range s.mongoClients {
-			if err := client.Ping(ctx, nil); err != nil {
-				mongoErr = fmt.Errorf("storage runtime: ping mongo: %w", err)
-				break
-			}
+		return errors.New("storage runtime: mongo clients are not configured")
+	}
+	for _, client := range s.mongoClients {
+		if err := client.Ping(ctx, nil); err != nil {
+			return fmt.Errorf("storage runtime: ping mongo: %w", err)
 		}
 	}
-	if mongoErr != nil {
-		if errors.Is(mongoErr, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) {
-			return ctx.Err()
-		}
-		s.markBackendUnavailable(txstorage.BackendMongo, mongoErr)
-	} else {
-		s.recoverBackendHealth(txstorage.BackendMongo, mongoGeneration)
-	}
-	return mongoErr
+	return nil
 }
 
 // ChangeWriter 返回项目业务与 txn.Runtime 共用的 mode-aware 写入口。入口按
@@ -420,24 +434,55 @@ func (writer storageChangeWriter) ApplyChangesWithOptions(ctx context.Context, s
 	return nil
 }
 
-func buildRedisStores(ctx context.Context, cfg storageconfig.RedisConfig) (*txredis.Stores, []*goredis.Client, map[string]txgoredis.Client, error) {
+func redisOptions(cfg storageconfig.RedisConfig, indexed *indexedRedis) (map[string]*goredis.Options, error) {
 	if err := cfg.Validate(); err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	namedClients := map[string]txredis.LuaClient{}
-	runtimeClients := map[string]txgoredis.Client{}
-	clients := make([]*goredis.Client, 0, len(cfg.Endpoints()))
-	for _, endpoint := range sortedEndpointValues(cfg.Endpoints()) {
+	parsed := make(map[string]*goredis.Options, len(cfg.Stores))
+	for name, endpoint := range cfg.Stores {
+		if parsed[endpoint] != nil {
+			continue
+		}
 		options, err := goredis.ParseURL(endpoint)
 		if err != nil {
-			closeRedisClients(clients)
-			return nil, nil, nil, fmt.Errorf("storage runtime: parse redis endpoint %s: %w", endpoint, err)
+			// url.Error 包含可能带密码的完整 URI，只保留解析原因。
+			var invalid *url.Error
+			if errors.As(err, &invalid) {
+				err = invalid.Err
+			}
+			if indexed != nil && endpoint == cfg.Stores[indexed.saveName] {
+				return nil, fmt.Errorf("storage runtime: invalid Save endpoint: %w", err)
+			}
+			return nil, fmt.Errorf("storage runtime: invalid redis store %s: %w", name, err)
 		}
+		options.ContextTimeoutEnabled = true
+		if indexed != nil {
+			options.MaxRetries = -1
+		}
+		parsed[endpoint] = options
+	}
+	return parsed, nil
+}
+
+func buildRedisStores(ctx context.Context, cfg storageconfig.RedisConfig, indexed *indexedRedis) (*txredis.Stores, []*goredis.Client, map[string]txgoredis.Client, error) {
+	parsed, err := redisOptions(cfg, indexed)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	save := indexed.dedicatedSave(cfg.Stores, parsed)
+	namedClients := map[string]txredis.LuaClient{}
+	runtimeClients := map[string]txgoredis.Client{}
+	clients := make([]*goredis.Client, 0, len(parsed))
+	for _, endpoint := range slices.Sorted(maps.Keys(parsed)) {
+		options := parsed[endpoint]
 		client := goredis.NewClient(options)
-		if err := client.Ping(ctx).Err(); err != nil {
+		if options == save {
+			indexed.dedicated = client
+		}
+		if err := client.Ping(ctx).Err(); err != nil && !indexed.deferPing(ctx, client, err) {
 			_ = client.Close()
 			closeRedisClients(clients)
-			return nil, nil, nil, fmt.Errorf("storage runtime: ping redis endpoint %s: %w", endpoint, err)
+			return nil, nil, nil, fmt.Errorf("storage runtime: ping redis %s: %w", options.Addr, err)
 		}
 		runtimeClient := txgoredis.NewClient(client)
 		clients = append(clients, client)
@@ -495,16 +540,17 @@ func buildMongoCluster(ctx context.Context, cfg storageconfig.RouteTableConfig) 
 	return cluster, clients, indexers, nil
 }
 
-func buildDelayedSaveQueue(clients map[string]txgoredis.Client, opts Config) (*txtaskredis.Backend, *txfusion.TaskQueue, error) {
+func (s *Runtime) buildDelayedSaveQueue(opts Config) (*txtaskredis.Backend, *txfusion.TaskQueue, error) {
 	routeType := opts.DelayTaskRouteType
 	if routeType == "" {
 		routeType = defaultDelayTaskRouteType
 	}
-	client, ok := clients[routeType]
+	client, ok := s.redisByName[routeType]
 	if !ok {
 		return nil, nil, fmt.Errorf("storage runtime: delayed save Redis store %q is not configured", routeType)
 	}
 	backend := txtaskredis.NewBackend(client, txtaskredis.Options{
+		Stats:        s.FusionStats(),
 		Prefix:       opts.DelayTaskPrefix,
 		BucketCount:  opts.DelayTaskBuckets,
 		LeaseTimeout: opts.DelayTaskLease,

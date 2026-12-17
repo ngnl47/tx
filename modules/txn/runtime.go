@@ -14,6 +14,7 @@ import (
 // 一次根事务可以多次预留；后加入对象的预留不表示前面对象尚未修改。
 type CommitParticipant interface {
 	// Prepare 校验本批对象并预留提交所需资源，成功返回非空预留。
+	// TransactionLocal 目标不得留到根事务之外，依赖延迟刷写的参与者应在此拒绝。
 	// 返回错误前须清理本次未交出的资源；创建、删除另由对应参与者处理。
 	Prepare(context.Context, []StoreTarget) (CommitReservation, error)
 }
@@ -31,6 +32,7 @@ type CommitReservation interface {
 // 它不持有业务缓存、存储 writer 或后台 Flush 调度器。
 type Runtime struct {
 	mu                sync.Mutex
+	fusion            FusionParticipant
 	commitParticipant CommitParticipant
 	started           bool
 	work              *lifecycle.Ingress
@@ -71,7 +73,7 @@ func (runtime *Runtime) BindCommitParticipant(participant CommitParticipant) err
 	if runtime.started {
 		return errors.New("txn runtime: cannot bind commit participant after Call/Submit")
 	}
-	if runtime.commitParticipant != nil {
+	if runtime.commitParticipant != nil || runtime.fusion != nil {
 		return errors.New("txn runtime: commit participant is already bound")
 	}
 	runtime.commitParticipant = participant
@@ -79,7 +81,7 @@ func (runtime *Runtime) BindCommitParticipant(participant CommitParticipant) err
 }
 
 // Call 同步执行根事务、提交后动作及使用权清理，纳入 Runtime 的排水计数。
-// 成功不表示最终落盘；是否登记延迟写回由宿主绑定的 CommitParticipant 决定。
+// 成功表示宿主选择的提交路径已完成。同步 Fusion 等待数据和 Dirty 确认，缓存模式登记延迟写回。
 // AfterCommitError 表示原事务已提交但后续动作失败，不能据此重投原事务。
 // 死锁受害者有限重试；ctx 取消不强制终止业务函数，返回前仍需完成收尾。
 func (runtime *Runtime) Call(ctx context.Context, procedure Procedure) error {
@@ -134,23 +136,26 @@ func (runtime *Runtime) execute(ctx context.Context, procedure Procedure, async 
 
 	managed := &managedProcedure{
 		procedure:         procedure,
+		fusion:            runtime.fusion,
 		commitParticipant: participant,
 		ctx:               ctx,
 	}
 	hooks := callHooks{
-		reserveDynamicTargets: managed.reserveAdditional,
-		afterAttemptFailure:   managed.abortCommitReservations,
-		commitLocked:          managed.commitPrepared,
-		allowEmptyLocks:       true,
-		callAfterCommit:       runtime.call,
-		catchCommittedPanic:   async,
+		allowEmptyLocks:     true,
+		callAfterCommit:     runtime.call,
+		catchCommittedPanic: async,
+	}
+	if participant != nil {
+		hooks.reserveDynamicTargets = managed.reserveAdditional
+		hooks.afterAttemptFailure = managed.abortCommitReservations
+		hooks.commitLocked = managed.commitPrepared
 	}
 	if async {
 		hooks.callAfterCommit = runtime.callAsync
 	}
 	err := callWithHooks(ctx, managed, CallOptions{
 		AllowPendingChanges: true,
-		DeadlockRetries:     defaultDeadlockRetries,
+		DeadlockRetries:     maxDeadlockRetries,
 	}, hooks)
 	if err != nil {
 		managed.abortCommitReservations()
@@ -160,6 +165,7 @@ func (runtime *Runtime) execute(ctx context.Context, procedure Procedure, async 
 
 type managedProcedure struct {
 	procedure         Procedure
+	fusion            FusionParticipant
 	commitParticipant CommitParticipant
 
 	ctx                context.Context
@@ -185,11 +191,13 @@ func (procedure *managedProcedure) Locks(ctx context.Context) (Lockeys, error) {
 }
 
 func (procedure *managedProcedure) Process(tx *Tx) error {
-	tx.AfterRollback(func(context.Context) {
-		procedure.abortCommitReservations()
-	})
-	tx.creator, _ = procedure.commitParticipant.(CreationParticipant)
-	tx.remover, _ = procedure.commitParticipant.(RemovalParticipant)
+	if procedure.fusion != nil {
+		tx.fusion = &fusionScope{store: procedure.fusion}
+	} else if procedure.commitParticipant != nil {
+		tx.AfterRollback(func(context.Context) { procedure.abortCommitReservations() })
+		tx.creator, _ = procedure.commitParticipant.(CreationParticipant)
+		tx.remover, _ = procedure.commitParticipant.(RemovalParticipant)
+	}
 	return procedure.procedure.Process(tx)
 }
 

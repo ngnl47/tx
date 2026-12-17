@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/change"
+	"github.com/ngnl47/tx/internal/redisslot"
 	"github.com/ngnl47/tx/meta"
 	"github.com/ngnl47/tx/storage"
 )
@@ -56,7 +57,8 @@ type LoadOptions struct {
 
 // Adapter 把规范化变更流应用到 Redis string JSON 文档。
 type Adapter struct {
-	client LuaClient
+	client       LuaClient
+	fixedSubKeys bool
 }
 
 var _ storage.DocumentBackfiller = (*Adapter)(nil)
@@ -80,6 +82,11 @@ func (a *Adapter) ApplyChangesWithOptions(ctx context.Context, spec meta.TypeSpe
 	if err := storage.ValidateRecordKey(spec, key); err != nil {
 		return err
 	}
+	return a.applyValidatedChanges(ctx, spec, key, source, resolver, values, options)
+}
+
+// Adapter 和 Stores 已校验变更源与记录键，并跳过空变更。
+func (a *Adapter) applyValidatedChanges(ctx context.Context, spec meta.TypeSpec, key storage.RecordKey, source change.Source, resolver change.FieldNameResolver, values change.ValueResolver, options storage.ApplyOptions) error {
 	patches, err := buildDocumentPatches(spec, source, resolver, values)
 	if err != nil {
 		return err
@@ -219,7 +226,7 @@ func (a *Adapter) ApplyDelete(ctx context.Context, spec meta.TypeSpec, key stora
 		return err
 	}
 	prefix := redisKeyPrefix(spec, key)
-	keys := redisDeleteKeys(spec, prefix)
+	keys := redisRecordKeys(spec, prefix)
 	result, err := client.Eval(ctx, deleteDocumentScript, keys)
 	if err != nil {
 		return fmt.Errorf("redis: delete document %s: %w", prefix, err)
@@ -271,7 +278,7 @@ func (a *Adapter) ApplyTTLWithRevision(ctx context.Context, spec meta.TypeSpec, 
 	result, err := client.Eval(
 		ctx,
 		expireDocumentScript,
-		redisDeleteKeys(spec, prefix),
+		redisRecordKeys(spec, prefix),
 		expectedRevision,
 		ttlMilliseconds,
 	)
@@ -331,7 +338,7 @@ func (a *Adapter) LockRecord(ctx context.Context, spec meta.TypeSpec, key storag
 			return nil, fmt.Errorf("redis: lock record %s: unexpected script result %q", lockKey, result)
 		}
 		if wait <= 0 || time.Now().After(deadline) {
-			return nil, fmt.Errorf("redis: lock timeout %s", lockKey)
+			return nil, fmt.Errorf("%w %s", ErrRecordLockTimeout, lockKey)
 		}
 		timer := time.NewTimer(50 * time.Millisecond)
 		select {
@@ -390,16 +397,24 @@ func (a *Adapter) LoadDocument(ctx context.Context, spec meta.TypeSpec, key stor
 		return nil, false, err
 	}
 	prefix := redisKeyPrefix(spec, key)
-	keys := redisReadKeys(spec, prefix, fields)
+	plan := planRedisRead(spec, fields)
+	keys := plan.appendKeys(make([]string, 0, plan.step()), prefix)
 	if len(keys) == 0 {
 		return nil, false, nil
 	}
-	body, err := client.Eval(ctx, findDocumentScript, keys)
+	var args []any
+	if a.fixedSubKeys {
+		args = []any{"fixed"}
+	}
+	body, err := client.Eval(ctx, findDocumentScript, keys, args...)
 	if err != nil {
 		return nil, false, fmt.Errorf("redis: load document %s: %w", prefix, err)
 	}
 	if body == "" {
 		return nil, false, nil
+	}
+	if body == "orphan" {
+		return nil, false, fmt.Errorf("redis: %s: %w", prefix, ErrOrphanedRecord)
 	}
 	doc, err := decodeDocument(body)
 	if err != nil {
@@ -444,7 +459,7 @@ func (a *Adapter) LoadDocumentsWithOptions(ctx context.Context, spec meta.TypeSp
 	if !ok {
 		return a.loadDocumentsByEval(ctx, spec, records, fields...)
 	}
-	plan := redisBatchReadPlan(spec, fields)
+	plan := planRedisRead(spec, fields)
 	if options.ClusterSafe {
 		return a.loadDocumentsByHashTagMGet(ctx, spec, records, options, plan)
 	}
@@ -460,12 +475,7 @@ func (a *Adapter) LoadDocumentsWithOptions(ctx context.Context, spec meta.TypeSp
 		keys := make([]string, 0, (end-start)*plan.step())
 		for _, record := range records[start:end] {
 			prefix := redisKeyPrefix(spec, record)
-			if plan.includeMain {
-				keys = append(keys, prefix)
-			}
-			for _, suffix := range plan.subKeys {
-				keys = append(keys, prefix+":"+suffix)
-			}
+			keys = plan.appendKeys(keys, prefix)
 		}
 		if len(keys) == 0 {
 			continue
@@ -480,20 +490,12 @@ func (a *Adapter) LoadDocumentsWithOptions(ctx context.Context, spec meta.TypeSp
 		step := plan.step()
 		for i := start; i < end; i++ {
 			valueStart := (i - start) * step
-			parts := make([]string, 0, step)
-			valueOffset := valueStart
-			if plan.includeMain {
-				parts = append(parts, values[valueOffset])
-				valueOffset++
-			}
-			for j := range plan.subKeys {
-				parts = append(parts, values[valueOffset+j])
-			}
+			parts := values[valueStart : valueStart+step]
 			if !hasDocumentPart(parts) {
 				continue
 			}
 			exists[i] = true
-			doc, err := joinDocumentBodies(parts)
+			doc, err := a.joinDocumentBodies(parts)
 			if err != nil {
 				return nil, nil, fmt.Errorf("redis: decode document %s: %w", redisKeyPrefix(spec, records[i]), err)
 			}
@@ -503,7 +505,7 @@ func (a *Adapter) LoadDocumentsWithOptions(ctx context.Context, spec meta.TypeSp
 	return docs, exists, nil
 }
 
-func (a *Adapter) loadDocumentsByHashTagMGet(ctx context.Context, spec meta.TypeSpec, records []storage.RecordKey, options LoadOptions, plan redisBatchPlan) ([]map[string]any, []bool, error) {
+func (a *Adapter) loadDocumentsByHashTagMGet(ctx context.Context, spec meta.TypeSpec, records []storage.RecordKey, options LoadOptions, plan redisReadPlan) ([]map[string]any, []bool, error) {
 	docs := make([]map[string]any, len(records))
 	exists := make([]bool, len(records))
 	scriptClient, err := a.scriptClient()
@@ -517,7 +519,8 @@ func (a *Adapter) loadDocumentsByHashTagMGet(ctx context.Context, spec meta.Type
 	groups := make(map[string][]int)
 	for i, record := range records {
 		prefix := redisKeyPrefix(spec, record)
-		groups[redisKeyHashTag(prefix)] = append(groups[redisKeyHashTag(prefix)], i)
+		tag := redisslot.HashTag(prefix)
+		groups[tag] = append(groups[tag], i)
 	}
 	for _, indexes := range groups {
 		batchSize := options.BatchSize
@@ -532,12 +535,7 @@ func (a *Adapter) loadDocumentsByHashTagMGet(ctx context.Context, spec meta.Type
 			keys := make([]string, 0, (end-start)*plan.step())
 			for _, index := range indexes[start:end] {
 				prefix := redisKeyPrefix(spec, records[index])
-				if plan.includeMain {
-					keys = append(keys, prefix)
-				}
-				for _, suffix := range plan.subKeys {
-					keys = append(keys, prefix+":"+suffix)
-				}
+				keys = plan.appendKeys(keys, prefix)
 			}
 			if len(keys) == 0 {
 				continue
@@ -552,20 +550,12 @@ func (a *Adapter) loadDocumentsByHashTagMGet(ctx context.Context, spec meta.Type
 			step := plan.step()
 			for groupOffset, index := range indexes[start:end] {
 				valueStart := groupOffset * step
-				parts := make([]string, 0, step)
-				valueOffset := valueStart
-				if plan.includeMain {
-					parts = append(parts, values[valueOffset])
-					valueOffset++
-				}
-				for j := range plan.subKeys {
-					parts = append(parts, values[valueOffset+j])
-				}
+				parts := values[valueStart : valueStart+step]
 				if !hasDocumentPart(parts) {
 					continue
 				}
 				exists[index] = true
-				doc, err := joinDocumentBodies(parts)
+				doc, err := a.joinDocumentBodies(parts)
 				if err != nil {
 					return nil, nil, fmt.Errorf("redis: decode document %s: %w", redisKeyPrefix(spec, records[index]), err)
 				}
@@ -624,22 +614,11 @@ func redisKeyPrefix(spec meta.TypeSpec, key storage.RecordKey) string {
 	if spec.Redis != nil && spec.Redis.Key != "" {
 		base = spec.Redis.Key
 	}
-	if spec.Redis != nil && spec.Redis.Route.By != "" && spec.Redis.IDField != "" && spec.Redis.Route.By != spec.Redis.IDField && key.ShardKey != nil {
-		return fmt.Sprintf("%s:{%v}:%v", base, key.ShardKey, key.ID)
+	route, sharded := storage.RedisRouteValue(spec, key)
+	if sharded {
+		return fmt.Sprintf("%s:{%v}:%v", base, route, key.ID)
 	}
-	return fmt.Sprintf("%s:{%v}", base, key.ID)
-}
-
-func redisKeyHashTag(key string) string {
-	start := strings.IndexByte(key, '{')
-	if start < 0 {
-		return key
-	}
-	end := strings.IndexByte(key[start+1:], '}')
-	if end < 0 || end == 0 {
-		return key
-	}
-	return key[start+1 : start+1+end]
+	return fmt.Sprintf("%s:{%v}", base, route)
 }
 
 func newLockToken() string {
@@ -650,13 +629,10 @@ func newLockToken() string {
 	return strconv.FormatInt(time.Now().UnixNano(), 10)
 }
 
-func redisDeleteKeys(spec meta.TypeSpec, prefix string) []string {
-	keys := []string{prefix}
-	for _, suffix := range redisSubKeySuffixes(spec) {
-		keys = append(keys, prefix+":"+suffix)
-	}
-	keys = append(keys, prefix+"@v")
-	return keys
+func redisRecordKeys(spec meta.TypeSpec, prefix string) []string {
+	plan := planRedisRead(spec, nil)
+	keys := plan.appendKeys(make([]string, 0, plan.step()+1), prefix)
+	return append(keys, prefix+"@v")
 }
 
 func decodeDocument(body string) (map[string]any, error) {
@@ -681,11 +657,17 @@ func decodeDocument(body string) (map[string]any, error) {
 	return doc, nil
 }
 
-func joinDocumentBodies(parts []string) (map[string]any, error) {
+func (a *Adapter) joinDocumentBodies(parts []string) (map[string]any, error) {
 	body := make(map[string]any)
-	for _, part := range parts {
-		if part == "" {
+	for i, part := range parts {
+		if part == "" && a.fixedSubKeys {
+			return nil, ErrOrphanedRecord
+		}
+		if part == "" || part == "{}" {
 			continue
+		}
+		if i != 0 && part == "@tx:deleted" {
+			return nil, fmt.Errorf("redis: deletion marker in a subkey")
 		}
 		doc, err := decodeDocument(part)
 		if err != nil {
@@ -707,7 +689,7 @@ func (a *Adapter) MarkDeletion(ctx context.Context, spec meta.TypeSpec, key stor
 	if err != nil {
 		return err
 	}
-	result, err := client.Eval(ctx, markDeletionScript, redisDeleteKeys(spec, redisKeyPrefix(spec, key)))
+	result, err := client.Eval(ctx, markDeletionScript, redisRecordKeys(spec, redisKeyPrefix(spec, key)))
 	if err != nil {
 		return err
 	}

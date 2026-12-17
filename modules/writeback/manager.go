@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/change"
+	"github.com/ngnl47/tx/internal/storagefailure"
+	"github.com/ngnl47/tx/internal/workstats"
 	"github.com/ngnl47/tx/lifecycle"
 	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/modules/txn"
@@ -65,7 +67,7 @@ type Runtime interface {
 
 // Config 描述根对象的写回调度与资源边界。
 type Config struct {
-	// FlushInterval 是后台批量刷盘循环的触发间隔。
+	// FlushInterval 是周期写回的目标轮长，逐批写入不追赶已错过的时间。
 	FlushInterval time.Duration
 	// ShutdownFlushTimeout 是优雅关闭阶段最终刷空 pending 根对象的最长等待时间。
 	ShutdownFlushTimeout time.Duration
@@ -162,7 +164,7 @@ func (manager *Manager) Prepare(_ context.Context, targets []txn.StoreTarget) (t
 		return nil, errors.New("writeback manager: manager is nil")
 	}
 	for _, target := range targets {
-		if target.Key.Type == "" || target.Key.Key == "" || isNil(target.Store) {
+		if target.TransactionLocal() || target.Key.Type == "" || target.Key.Key == "" || isNil(target.Store) {
 			return nil, ErrInvalidTarget
 		}
 	}
@@ -372,10 +374,10 @@ func (manager *Manager) Flush(ctx context.Context) error {
 	if manager == nil {
 		return errors.New("writeback manager: manager is nil")
 	}
+	entries := manager.snapshotPending()
 	if manager.writer == nil {
 		return storage.ErrNilChangeApplier
 	}
-	entries := manager.snapshotPending()
 	var errs []error
 	for _, entry := range entries {
 		if err := manager.flushTarget(ctx, entry); err != nil {
@@ -386,7 +388,7 @@ func (manager *Manager) Flush(ctx context.Context) error {
 }
 
 func (manager *Manager) flushTarget(ctx context.Context, entry pendingEntry) error {
-	return txn.WithLocks(ctx, txn.Lockeys{entry.target.Lock}, func(ctx context.Context) error {
+	err := txn.WithLocks(ctx, txn.Lockeys{entry.target.Lock}, func(ctx context.Context) error {
 		store, ok := entry.target.Store.(storage.ChangeStore)
 		manager.mu.Lock()
 		root, present := manager.entries[entry.target.Key]
@@ -424,15 +426,19 @@ func (manager *Manager) flushTarget(ctx context.Context, entry pendingEntry) err
 		manager.clearPending(entry)
 		return nil
 	})
+	if err != nil {
+		workstats.FlushErrors.Add(1)
+	}
+	return err
 }
 
 func (manager *Manager) snapshotPending() []pendingEntry {
 	manager.mu.Lock()
-	defer manager.mu.Unlock()
 	entries := make([]pendingEntry, 0, len(manager.pending))
 	for _, entry := range manager.pending {
 		entries = append(entries, entry)
 	}
+	manager.mu.Unlock()
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].target.Lock.Order != entries[j].target.Lock.Order {
 			return entries[i].target.Lock.Order < entries[j].target.Lock.Order
@@ -451,7 +457,7 @@ func (manager *Manager) clearPending(entry pendingEntry) {
 	}
 }
 
-// Run 按固定间隔持续 Flush；单次失败记录日志并留待下一轮，不清除失败对象。
+// Run 按轮取得待写快照并错峰写入。单次失败留待下一轮，显式 Flush 和 Shutdown 不限速。
 // ctx 取消结束循环，但不会自动最终刷空；正在执行的存储调用须实际返回后才能退出。
 func (manager *Manager) Run(ctx context.Context, interval time.Duration) error {
 	if manager == nil {
@@ -463,16 +469,47 @@ func (manager *Manager) Run(ctx context.Context, interval time.Duration) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	var entries []pendingEntry
+	var batch int
+	var delay time.Duration
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
-			if err := manager.Flush(ctx); err != nil {
-				txlog.ErrorContext(ctx, "writeback manager flush failed", "err", err)
+		case <-timer.C:
+		}
+		if len(entries) == 0 {
+			entries = manager.snapshotPending()
+			if len(entries) == 0 {
+				timer.Reset(interval)
+				continue
 			}
+			// 小集合逐根写，大集合按约 32 批分散，单批最多 32 根。
+			batch = min(32, 1+(len(entries)-1)/32)
+			batches := 1 + (len(entries)-1)/batch
+			delay = interval / time.Duration(batches)
+		}
+		n := min(batch, len(entries))
+		manager.flushPeriodic(ctx, entries[:n])
+		clear(entries[:n])
+		entries = entries[n:]
+		timer.Reset(delay)
+	}
+}
+
+// 周期刷写没有等待结果的调用方。共享故障由存储健康边界取证，其他失败保留根身份。
+func (manager *Manager) flushPeriodic(ctx context.Context, entries []pendingEntry) {
+	if manager.writer == nil {
+		txlog.ErrorContext(ctx, "writeback manager flush failed", "err", storage.ErrNilChangeApplier)
+		return
+	}
+	for _, entry := range entries {
+		err := manager.flushTarget(ctx, entry)
+		if err != nil && !storagefailure.Shared(err) {
+			key := entry.target.Key
+			txlog.ErrorContext(ctx, "writeback manager flush failed", "recordType", key.Type, "key", key.Key, "err", err)
 		}
 	}
 }
@@ -657,7 +694,7 @@ func (manager *Manager) saveStore(ctx context.Context, target txn.StoreTarget, s
 		return fmt.Errorf("%w: %s", ErrChangeCollapseUnsupported, target.Key.String())
 	}
 	collapser.CollapseChanges()
-	txlog.Warn("writeback manager root changes collapsed", "recordType", target.Key.Type, "key", target.Key.Key, "budget", manager.config.MaxRootChanges)
+	workstats.Collapses.Add(1)
 	return storage.Save(ctx, manager.writer, store)
 }
 

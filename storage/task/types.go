@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -65,21 +64,6 @@ func isNilTaskID(value any) bool {
 	}
 }
 
-// IdempotencyKey 根据记录定位和动作生成无歧义的任务标识。
-func (t DelayTask) IdempotencyKey() string {
-	parts := []string{t.Type, taskScalarIdentity(t.ID), taskScalarIdentity(t.ShardKey), t.Action}
-	if t.KeySuffix != "" {
-		parts = append(parts, t.KeySuffix)
-	}
-	key := make([]byte, 0, 32)
-	for _, part := range parts {
-		key = strconv.AppendInt(key, int64(len(part)), 10)
-		key = append(key, ':')
-		key = append(key, part...)
-	}
-	return string(key)
-}
-
 type DelayTaskLease struct {
 	Task     DelayTask
 	Token    string
@@ -109,4 +93,14 @@ type DelayTaskBackend interface {
 	Complete(ctx context.Context, lease DelayTaskLease) error
 	// Retry 在租约已失效时返回 ErrLeaseLost，不修改当前所有者的任务。
 	Retry(ctx context.Context, lease DelayTaskLease, next time.Time, reason error) error
+}
+
+// PollFunc 为单个常驻调度循环领取任务。limit 是现在可用的执行位数。
+// 与 ClaimDue 相同，返回错误时仍须处理已取得的租约。
+type PollFunc func(ctx context.Context, limit int) ([]DelayTaskLease, error)
+
+// PollingBackend 允许分桶后端为每个调度循环保留独立的发现进度。
+// 单轮手动消费仍使用 ClaimDue，不推进后台游标。
+type PollingBackend interface {
+	NewPoller(batchSize int, now func() time.Time) PollFunc
 }

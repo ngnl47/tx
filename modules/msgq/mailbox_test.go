@@ -14,46 +14,46 @@ import (
 	txlog "github.com/ngnl47/tx/log"
 )
 
-func TestMailboxLogsStateTransitionsAtDebug(t *testing.T) {
-	var output bytes.Buffer
-	txlog.SetDefault(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { txlog.SetDefault(nil) })
+func TestMailboxMessageLogLevels(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+		t.Run(level.String(), func(t *testing.T) {
+			var output bytes.Buffer
+			txlog.SetDefault(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: level})))
+			t.Cleanup(func() { txlog.SetDefault(nil) })
 
-	server, err := NewServer(ServerOptions{InstanceID: "msgq-1", Store: &testSessionStore{}, MaxBacklogMessages: 4})
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
-	header := SessionHeader{RoleID: 470001, SessionID: 99, ConnectionID: 7}
-	if err := server.Init(context.Background(), InitRequest{Header: header}); err != nil {
-		t.Fatalf("init: %v", err)
-	}
-	if _, err := server.PubSession(context.Background(), header.SessionID, []byte("downMsg")); err != nil {
-		t.Fatalf("pub: %v", err)
-	}
-	downMsg, err := server.Fetch(context.Background(), FetchRequest{Header: header})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if err := server.Confirm(context.Background(), ConfirmRequest{Header: header, Ack: downMsg.Seq}); err != nil {
-		t.Fatalf("confirm: %v", err)
-	}
+			server, err := NewServer(ServerOptions{InstanceID: "msgq-1", Store: &testSessionStore{}, MaxBacklogMessages: 4})
+			if err != nil {
+				t.Fatalf("new server: %v", err)
+			}
+			header := SessionHeader{RoleID: 470001, SessionID: 99, ConnectionID: 7}
+			if err := server.Init(context.Background(), InitRequest{Header: header}); err != nil {
+				t.Fatalf("init: %v", err)
+			}
+			if _, err := server.PubSession(context.Background(), header.SessionID, []byte("downMsg")); err != nil {
+				t.Fatalf("pub: %v", err)
+			}
+			downMsg, err := server.Fetch(context.Background(), FetchRequest{Header: header})
+			if err != nil {
+				t.Fatalf("fetch: %v", err)
+			}
+			if err := server.Confirm(context.Background(), ConfirmRequest{Header: header, Ack: downMsg.Seq}); err != nil {
+				t.Fatalf("confirm: %v", err)
+			}
 
-	records := decodeJSONLogs(t, output.String())
-	for _, message := range []string{
-		"msgq session initialized",
-		"msgq downMsg published",
-		"msgq downMsg confirmed",
-	} {
-		record := findJSONLog(t, records, message)
-		if record["level"] != "DEBUG" {
-			t.Fatalf("%q level = %v, want DEBUG", message, record["level"])
-		}
-		if record["roleID"] != float64(header.RoleID) {
-			t.Fatalf("%q roleID = %v, want %d", message, record["roleID"], header.RoleID)
-		}
-		if record["sessionID"] != float64(header.SessionID) || record["connectionID"] != float64(header.ConnectionID) {
-			t.Fatalf("%q session identity = %v/%v, want %d/%d", message, record["sessionID"], record["connectionID"], header.SessionID, header.ConnectionID)
-		}
+			if level == slog.LevelInfo {
+				if output.Len() != 0 {
+					t.Fatalf("Info 不应输出逐消息日志 %s", output.String())
+				}
+				return
+			}
+			records := decodeJSONLogs(t, output.String())
+			for _, item := range []struct{ msg, key string }{{"msgq downMsg published", "seq"}, {"msgq downMsg confirmed", "ack"}} {
+				record := findJSONLog(t, records, item.msg)
+				if record.Level != "DEBUG" || record.Attrs["roleID"] != float64(header.RoleID) || record.Attrs["sessionID"] != float64(header.SessionID) || record.Attrs["connectionID"] != float64(header.ConnectionID) || record.Attrs[item.key] != float64(downMsg.Seq) {
+					t.Fatalf("收发身份或序号错误 %#v", record)
+				}
+			}
+		})
 	}
 }
 
@@ -72,7 +72,7 @@ func TestBacklogSnapshotCountsUnconfirmedMessages(t *testing.T) {
 		}
 	}
 	if sessions, messages, bytes := server.BacklogSnapshot(); sessions != 1 || messages != 2 || bytes != 8 {
-		t.Fatalf("snapshot = %d/%d/%d, want 1/2/8", sessions, messages, bytes)
+		t.Fatalf("确认前会话、条数和字节为 %d/%d/%d，期望 1/2/8", sessions, messages, bytes)
 	}
 	first, err := server.Fetch(context.Background(), FetchRequest{Header: header})
 	if err != nil {
@@ -105,10 +105,10 @@ func TestMailboxRestoreLogCorrelatesPreviousConnection(t *testing.T) {
 	}
 
 	for _, record := range decodeJSONLogs(t, output.String()) {
-		if record["msg"] != "msgq session initialized" || record["connectionID"] != float64(restored.ConnectionID) {
+		if record.Msg != "msgq session initialized" || record.Attrs["connectionID"] != float64(restored.ConnectionID) {
 			continue
 		}
-		if record["roleID"] != float64(restored.RoleID) || record["sessionID"] != float64(restored.SessionID) || record["previousConnectionID"] != float64(first.ConnectionID) || record["restore"] != true {
+		if record.Attrs["roleID"] != float64(restored.RoleID) || record.Attrs["sessionID"] != float64(restored.SessionID) || record.Attrs["previousConnectionID"] != float64(first.ConnectionID) || record.Attrs["restore"] != true {
 			t.Fatalf("restore log = %#v", record)
 		}
 		return
@@ -116,42 +116,48 @@ func TestMailboxRestoreLogCorrelatesPreviousConnection(t *testing.T) {
 	t.Fatalf("logs = %s, want restored session identity", output.String())
 }
 
-func TestMailboxRejectsStaleConnectionWithCurrentIdentityLog(t *testing.T) {
-	var output bytes.Buffer
-	txlog.SetDefault(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { txlog.SetDefault(nil) })
+func TestMailboxStaleConnectionLogLevels(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+		t.Run(level.String(), func(t *testing.T) {
+			var output bytes.Buffer
+			txlog.SetDefault(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: level})))
+			t.Cleanup(func() { txlog.SetDefault(nil) })
 
-	server, err := NewServer(ServerOptions{InstanceID: "msgq-1", Store: &testSessionStore{}, MaxBacklogMessages: 4})
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
-	stale := SessionHeader{RoleID: 470001, SessionID: 99, ConnectionID: 7}
-	if err := server.Init(context.Background(), InitRequest{Header: stale}); err != nil {
-		t.Fatalf("init first connection: %v", err)
-	}
-	current := SessionHeader{RoleID: stale.RoleID, SessionID: stale.SessionID, ConnectionID: 8}
-	if err := server.Init(context.Background(), InitRequest{Header: current, Restore: true}); err != nil {
-		t.Fatalf("restore connection: %v", err)
-	}
-	if err := server.Touch(context.Background(), TouchRequest{Header: stale}); !errors.Is(err, ErrSessionChanged) {
-		t.Fatalf("touch stale connection error = %v, want %v", err, ErrSessionChanged)
-	}
-	if err := server.TerminateSession(context.Background(), stale); !errors.Is(err, ErrSessionChanged) {
-		t.Fatalf("close stale connection error = %v, want %v", err, ErrSessionChanged)
-	}
+			server, err := NewServer(ServerOptions{InstanceID: "msgq-1", Store: &testSessionStore{}, MaxBacklogMessages: 4})
+			if err != nil {
+				t.Fatalf("new server: %v", err)
+			}
+			stale := SessionHeader{RoleID: 470001, SessionID: 99, ConnectionID: 7}
+			if err := server.Init(context.Background(), InitRequest{Header: stale}); err != nil {
+				t.Fatalf("init first connection: %v", err)
+			}
+			current := SessionHeader{RoleID: stale.RoleID, SessionID: stale.SessionID, ConnectionID: 8}
+			if err := server.Init(context.Background(), InitRequest{Header: current, Restore: true}); err != nil {
+				t.Fatalf("restore connection: %v", err)
+			}
+			output.Reset()
+			if err := server.Confirm(t.Context(), ConfirmRequest{Header: stale}); !errors.Is(err, ErrSessionChanged) {
+				t.Fatalf("旧连接 Ack 未被拒绝 %v", err)
+			}
+			if err := server.Touch(context.Background(), TouchRequest{Header: stale}); !errors.Is(err, ErrSessionChanged) {
+				t.Fatalf("touch stale connection error = %v, want %v", err, ErrSessionChanged)
+			}
+			if err := server.TerminateSession(context.Background(), stale); !errors.Is(err, ErrSessionChanged) {
+				t.Fatalf("close stale connection error = %v, want %v", err, ErrSessionChanged)
+			}
 
-	rejected := 0
-	for _, record := range decodeJSONLogs(t, output.String()) {
-		if record["msg"] != "msgq stale connection rejected" {
-			continue
-		}
-		rejected++
-		if record["roleID"] != float64(stale.RoleID) || record["sessionID"] != float64(stale.SessionID) || record["connectionID"] != float64(stale.ConnectionID) || record["currentSessionID"] != float64(current.SessionID) || record["currentConnectionID"] != float64(current.ConnectionID) {
-			t.Fatalf("stale connection log = %#v", record)
-		}
-	}
-	if rejected != 2 {
-		t.Fatalf("stale connection rejection logs = %d, want 2; logs = %s", rejected, output.String())
+			if level == slog.LevelInfo {
+				if output.Len() != 0 {
+					t.Fatalf("Info 不应输出逐消息日志 %s", output.String())
+				}
+				return
+			}
+			records := decodeJSONLogs(t, output.String())
+			record := findJSONLog(t, records, "msgq stale connection rejected")
+			if record.Level != "DEBUG" || record.Attrs["connectionID"] != float64(stale.ConnectionID) || record.Attrs["currentConnectionID"] != float64(current.ConnectionID) {
+				t.Fatalf("过期连接的诊断信息错误 %#v", record)
+			}
+		})
 	}
 }
 
@@ -195,7 +201,7 @@ func TestMailboxDeadTerminationLogCorrelatesSessionAndConnection(t *testing.T) {
 		t.Fatalf("terminate dead sessions = %d, %v", removed, err)
 	}
 	record := findJSONLog(t, decodeJSONLogs(t, output.String()), "msgq dead session terminated")
-	if record["roleID"] != float64(header.RoleID) || record["sessionID"] != float64(header.SessionID) || record["connectionID"] != float64(header.ConnectionID) {
+	if record.Attrs["roleID"] != float64(header.RoleID) || record.Attrs["sessionID"] != float64(header.SessionID) || record.Attrs["connectionID"] != float64(header.ConnectionID) {
 		t.Fatalf("dead termination log = %#v", record)
 	}
 }
@@ -220,7 +226,7 @@ func TestMailboxOverflowLogCorrelatesSessionAndConnection(t *testing.T) {
 		t.Fatalf("publish overflow error = %v, want %v", err, ErrDownMsgOverflow)
 	}
 	record := findJSONLog(t, decodeJSONLogs(t, output.String()), "msgq session evicted")
-	if record["roleID"] != float64(header.RoleID) || record["sessionID"] != float64(header.SessionID) || record["connectionID"] != float64(header.ConnectionID) || record["reason"] != "backlog_overflow" {
+	if record.Attrs["roleID"] != float64(header.RoleID) || record.Attrs["sessionID"] != float64(header.SessionID) || record.Attrs["connectionID"] != float64(header.ConnectionID) || record.Attrs["reason"] != "backlog_overflow" {
 		t.Fatalf("eviction log = %#v", record)
 	}
 }
@@ -808,15 +814,21 @@ func (*testSessionStore) Unbind(context.Context, SessionBinding) (bool, error) {
 	return true, nil
 }
 
-func decodeJSONLogs(t *testing.T, output string) []map[string]any {
+type mailboxLog struct {
+	Level string         `json:"level"`
+	Msg   string         `json:"msg"`
+	Attrs map[string]any `json:"attrs"`
+}
+
+func decodeJSONLogs(t *testing.T, output string) []mailboxLog {
 	t.Helper()
 	lines := strings.Split(strings.TrimSpace(output), "\n")
-	records := make([]map[string]any, 0, len(lines))
+	records := make([]mailboxLog, 0, len(lines))
 	for _, line := range lines {
 		if line == "" {
 			continue
 		}
-		var record map[string]any
+		var record mailboxLog
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatalf("decode log %q: %v", line, err)
 		}
@@ -825,13 +837,13 @@ func decodeJSONLogs(t *testing.T, output string) []map[string]any {
 	return records
 }
 
-func findJSONLog(t *testing.T, records []map[string]any, message string) map[string]any {
+func findJSONLog(t *testing.T, records []mailboxLog, message string) mailboxLog {
 	t.Helper()
 	for _, record := range records {
-		if record["msg"] == message {
+		if record.Msg == message {
 			return record
 		}
 	}
 	t.Fatalf("logs = %#v, want message %q", records, message)
-	return nil
+	return mailboxLog{}
 }

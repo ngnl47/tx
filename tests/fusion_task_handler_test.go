@@ -474,15 +474,15 @@ func TestFusionDelayTaskHandlerRejectsTypedNilDependencies(t *testing.T) {
 	}
 	var redis *recordingDocumentLoader
 	var mongo *recordingDocumentReplacer
-	handler := fusion.NewDelayTaskHandler(registry, redis, mongo, &recordingRecordLocker{})
-
-	err := handler.HandleDelayTask(context.Background(), task.DelayTask{
-		Type:   "data.GDRole",
-		ID:     int64(1001),
-		Action: "save",
-	})
-	if !errors.Is(err, fusion.ErrDelayTaskDependenciesNotConfigured) {
-		t.Fatalf("typed nil dependencies error = %v, want ErrDelayTaskDependenciesNotConfigured", err)
+	locker := &recordingRecordLocker{}
+	for name, handler := range map[string]*fusion.StorageTaskHandler{
+		"redis": fusion.NewDelayTaskHandler(registry, redis, &recordingDocumentReplacer{}, locker),
+		"mongo": fusion.NewDelayTaskHandler(registry, &recordingDocumentLoader{}, mongo, locker),
+	} {
+		err := handler.HandleDelayTask(t.Context(), task.DelayTask{Type: "data.GDRole", ID: int64(1001), Action: "save"})
+		if !errors.Is(err, fusion.ErrDelayTaskDependenciesNotConfigured) || locker.calls != 0 {
+			t.Fatalf("普通回写缺少 %s 时应在加锁前拒绝，err=%v，锁调用次数=%d", name, err, locker.calls)
+		}
 	}
 }
 

@@ -156,12 +156,13 @@ func logAsyncError(task *asyncTask, err error) {
 	if err == nil {
 		return
 	}
+	var committed *AfterCommitError
+	attrs := []any{"procedure", procedureName(task.procedure), "afterCommit", errors.As(err, &committed), "err", err}
 	var panicErr *PanicError
 	if errors.As(err, &panicErr) {
-		txlog.ErrorContext(task.ctx, "asynchronous Procedure failed", "procedure", procedureName(task.procedure), "err", err, "stack", string(panicErr.Stack))
-	} else {
-		txlog.ErrorContext(task.ctx, "asynchronous Procedure failed", "procedure", procedureName(task.procedure), "err", err)
+		attrs = append(attrs, "stack", string(panicErr.Stack))
 	}
+	txlog.ErrorContext(task.ctx, "asynchronous Procedure failed", attrs...)
 }
 
 func (runtime *Runtime) expireQueued(task *asyncTask) {

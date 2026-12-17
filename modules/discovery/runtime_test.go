@@ -1,12 +1,18 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	txlog "github.com/ngnl47/tx/log"
 )
 
 func TestRuntimeStatusAndCloseOwnership(t *testing.T) {
@@ -320,4 +326,59 @@ func TestRuntimeWatchRebuildsMembersAndRejectsLateSnapshot(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
+}
+
+func TestRuntimeWatchFailureCycle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		txlog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+		defer txlog.SetDefault(nil)
+		var attempts int
+		fail := make(chan struct{})
+		registry := &watchRegistry{watch: func(ctx context.Context, d *ServiceDirectory) error {
+			attempts++
+			if attempts == 2 {
+				return errors.New("permission denied")
+			}
+			if attempts == 4 {
+				if err := d.Replace(nil); err != nil {
+					return err
+				}
+				if err := d.Replace(nil); err != nil {
+					return err
+				}
+				<-fail
+			}
+			return errors.New("registry offline")
+		}}
+		r, err := newRuntime(registry, newRuntimeRegistrationFake())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- r.Watch(ctx) }()
+		synctest.Wait()
+		time.Sleep(3*runtimeWatchRetryDelay + time.Millisecond)
+		synctest.Wait()
+		if ready, failures := r.WatchSnapshot(); !ready || failures != 3 {
+			t.Errorf("新快照应有效且保留前三次错误，实际 %t %d", ready, failures)
+		}
+		close(fail)
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if ready, failures := r.WatchSnapshot(); ready || failures != 4 {
+			t.Errorf("再次中断应撤下快照，取消不累加错误，实际 %t %d", ready, failures)
+		}
+		lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+		if attempts != 4 || len(lines) != 5 || !strings.Contains(lines[0], "watch interrupted") || !strings.Contains(lines[1], "permission denied") ||
+			!strings.Contains(lines[3], "watch recovered") || !strings.Contains(lines[4], "watch interrupted") {
+			t.Fatalf("重建 %d 次，期望各轮中断原因、有效快照恢复和再次中断，实际 %s", attempts, output.String())
+		}
+	})
 }

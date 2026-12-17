@@ -35,7 +35,13 @@ type CModProcedureWriteBack interface {
 	Stop(context.Context) error
 }
 
-// CModProcedureBuilder 以强类型组件组装 单机事务能力。
+// NewCModFusionProcedure 选择同步提交，需配置 Runtime.Fusion.DirtyNamespace。
+// 服务须同时声明 CModProcedure 和 CModFusionStorage 才能访问受管根。
+func NewCModFusionProcedure() CMod {
+	return &procedureCMod{kernel: framework.NewFusionProcedure()}
+}
+
+// CModProcedureBuilder 组装显式使用 WriteBack 的单机事务能力。
 type CModProcedureBuilder struct {
 	writeBack CModProcedureWriteBack
 }

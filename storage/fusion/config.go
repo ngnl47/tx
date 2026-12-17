@@ -15,6 +15,8 @@ const DefaultDirtyTTL = 30 * 24 * time.Hour
 
 // Config 配置 Fusion 热数据生命周期。
 type Config struct {
+	// DirtyNamespace 非空时宿主启用同槽索引。同一数据集的读写者和调度器必须一致。
+	DirtyNamespace string
 	// DirtyTTL 是 Redis 热文档和生命周期版本键在异常流程下的兜底存活时间；0 使用框架默认值。
 	DirtyTTL time.Duration
 }
@@ -33,6 +35,27 @@ func (config Config) validateDirtyTTL() (time.Duration, error) {
 		return 0, fmt.Errorf("fusion: dirty TTL: %w", err)
 	}
 	return dirtyTTL, nil
+}
+
+// DirtyTTLFor 返回单根写入使用的安全期限，覆盖保存和清洁数据的过期窗口。
+func (config Config) DirtyTTLFor(spec meta.TypeSpec) (time.Duration, error) {
+	ttl, err := config.validateDirtyTTL()
+	if err != nil {
+		return 0, err
+	}
+	return ttl, validateDirtyTTLForType(ttl, spec)
+}
+
+// BackfillTTLFor 为干净回填选择清洁期限，未指定时保留有限兜底期限。
+func (config Config) BackfillTTLFor(spec meta.TypeSpec) (time.Duration, error) {
+	ttl := spec.Storage.DelayDelete.Duration
+	if ttl <= 0 {
+		return config.DirtyTTLFor(spec)
+	}
+	if err := storage.ValidateExpiringTTL(ttl); err != nil {
+		return 0, fmt.Errorf("fusion: redis backfill TTL: %w", err)
+	}
+	return ttl, nil
 }
 
 // Validate 在 Fusion 创建外部资源前校验脏热数据 TTL 与所有持久化类型的时间窗口。

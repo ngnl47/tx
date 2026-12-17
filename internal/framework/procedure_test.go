@@ -25,6 +25,27 @@ type lifecycleProcedure func(*txn.Tx) error
 func (p lifecycleProcedure) Locks(context.Context) (txn.Lockeys, error) { return nil, nil }
 func (p lifecycleProcedure) Process(tx *txn.Tx) error                   { return p(tx) }
 
+func TestProcedureFusionSelection(t *testing.T) {
+	syncMod := NewFusionProcedure()
+	legacy, err := NewProcedureBuilder().WriteBack(stateWriteBackComponentFake{}).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{runtime: &runtime{selectedCMods: map[CModID]struct{}{CModProcedure: {}, CModFusionStorage: {}}}}
+	host := newCModContext(server)
+	validate := syncMod.(CModValidator).Validate
+	if err := validate(host); err == nil {
+		t.Fatal("缺少 Dirty 命名空间仍允许同步提交")
+	}
+	server.config.Runtime.Fusion.DirtyNamespace = "tx:procedure"
+	if err := validate(host); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.(CModValidator).Validate(host); err == nil {
+		t.Fatal("允许 WriteBack 旁路写入索引模式")
+	}
+}
+
 func TestProcedureOrdersOnlySelectedStorage(t *testing.T) {
 	mod, err := NewProcedureBuilder().WriteBack(stateWriteBackComponentFake{}).Build()
 	if err != nil {

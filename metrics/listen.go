@@ -3,10 +3,11 @@ package metrics
 import (
 	"context"
 	"errors"
-	"log"
 	"net"
 	"net/http"
 	"time"
+
+	txlog "github.com/ngnl47/tx/log"
 )
 
 // Listener 承载显式配置的指标 HTTP 端口。
@@ -33,7 +34,7 @@ func Listen(ctx context.Context, address string) (*Listener, error) {
 	}()
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("metrics listener stopped: %v", err)
+			txlog.Error("metrics listener stopped", "err", err)
 		}
 	}()
 	return result, nil

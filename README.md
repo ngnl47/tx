@@ -140,8 +140,9 @@ Gate 在选角成功后通过 `CModSessionID().AllocateSessionID(ctx)` 为每个
 
 | 场景 | 读取 | 修改与保存 |
 | --- | --- | --- |
-| 无共享缓存的 GD | `data.FindGD*(ctx, ...)` | Store 修改后显式 `db.Save(ctx, value)` |
+| 独立存储根（未声明同步域、未受缓存管理） | `data.FindGD*(ctx, ...)` | Store 修改后显式 `db.Save(ctx, value)` |
 | 共享缓存只读 | `data.SnapshotGD*(ctx, ...)` | 返回独立快照，不作为保存入口 |
+| 事务内同步 Fusion（txgame 默认） | [生成受管根](docs/api-reference.md#fusion-procedure)在 Procedure 内 Find 或 Create | 根提交等待 Redis 数据和 Dirty 索引确认 |
 | 共享缓存修改 | Procedure 内 `data.FindGD*(tx.Context(), ...)` | Store 修改，提交登记 WriteBack |
 | 应用独占数据（扩展用法） | 项目选择的存储读取入口 | 明确唯一所有者与收尾，不绕过共享缓存对象的事务边界 |
 
@@ -154,7 +155,7 @@ Procedure 使用 `txruntime.Call(ctx, p)` 执行根事务；子过程使用 `tx.
 - Gate 上行提交成功，不代表远端业务已经执行；取消上行确认和重放不取消下行 Ack。
 - Due 请求 Seq 用于关联响应；SID 下行序号独立，累计 Ack 只裁剪邮箱。当前正式 Gate 不提供基于上行 Seq 的业务去重。
 - 普通业务 RPC 只保留 Call 与 Tell：Call 等待业务结果，Tell 不等待远端业务执行；二者均不保证持久化，也不自动重投。
-- Procedure 成功表示内存提交及 WriteBack 登记；Fusion 成功不表示 Mongo 已完成延迟回写。
+- txgame 的 Role、Legion 和存储探针由根 Procedure 等待 Redis 确认数据、修订和 Dirty 索引。建角单独确认 Mongo。显式缓存宿主的内存提交只登记 WriteBack。两种模式下的 Fusion 延迟回写都需另验 Mongo。
 - 超时不证明操作未发生或 goroutine 已退出；不据此自动重投业务。
 - 正常排水允许丢弃尚未开始的普通 Tell；已开始 Handler、已接纳 Procedure 和待写数据完成收尾，失败不能伪装成成功交接。
 

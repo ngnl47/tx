@@ -15,15 +15,19 @@ func storeIdentity(store change.UndoBindable) StoreKey {
 		return StoreKey{}
 	}
 	if value, ok := store.(storage.ChangeStore); ok {
-		key, err := json.Marshal(value.RecordKey())
-		if err != nil {
-			panic(fmt.Errorf("transaction: invalid record identity: %w", err))
-		}
 		name := value.TypeSpec().Type.Ref.FullName
 		if name == "" {
 			name = reflect.TypeOf(store).String()
 		}
-		return StoreKey{Type: name, Key: string(key)}
+		return recordIdentity(name, value.RecordKey())
 	}
 	return StoreKey{Type: reflect.TypeOf(store).String(), Key: fmt.Sprintf("%p", store)}
+}
+
+func recordIdentity(name string, record storage.RecordKey) StoreKey {
+	key, err := json.Marshal(record)
+	if err != nil {
+		panic(fmt.Errorf("transaction: invalid record identity: %w", err))
+	}
+	return StoreKey{Type: name, Key: string(key)}
 }

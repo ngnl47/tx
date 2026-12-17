@@ -1,12 +1,17 @@
 package txn
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	txlog "github.com/ngnl47/tx/log"
 )
 
 func submitRuntime(t *testing.T, limit int, timeout time.Duration) *Runtime {
@@ -116,7 +121,11 @@ func TestSubmitRejectsTransactionAndCanceledContext(t *testing.T) {
 }
 
 func TestSubmitPanicResultDistinguishesCommitted(t *testing.T) {
+	var logs bytes.Buffer
+	txlog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { txlog.SetDefault(nil) })
 	for _, afterCommit := range []bool{false, true} {
+		logs.Reset()
 		r := submitRuntime(t, 1, time.Second)
 		rolledBack := false
 		f, err := r.Submit(t.Context(), continuationProcedure{process: func(tx *Tx) error {
@@ -135,6 +144,19 @@ func TestSubmitPanicResultDistinguishesCommitted(t *testing.T) {
 		var committed *AfterCommitError
 		if !errors.As(err, &p) || len(p.Stack) == 0 || errors.As(err, &committed) != afterCommit || rolledBack == afterCommit {
 			t.Fatalf("panic result=%v rollback=%v", err, rolledBack)
+		}
+		var record struct {
+			Attrs struct {
+				AfterCommit           *bool
+				Procedure, Err, Stack string
+			}
+		}
+		if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
+			t.Fatal(err)
+		}
+		attrs := record.Attrs
+		if attrs.AfterCommit == nil || *attrs.AfterCommit != afterCommit || attrs.Stack != string(p.Stack) || attrs.Procedure == "" || attrs.Err == "" {
+			t.Errorf("异步 panic 取证不完整，提交后=%v", afterCommit)
 		}
 		f, err = r.Submit(t.Context(), continuationProcedure{process: func(*Tx) error { return nil }})
 		if err != nil {

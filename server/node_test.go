@@ -19,6 +19,7 @@ import (
 	dueerr "github.com/dobyte/due/v2/errors"
 	"github.com/dobyte/due/v2/locate"
 	"github.com/dobyte/due/v2/registry"
+	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/server"
 )
 
@@ -57,6 +58,61 @@ func TestLoginOnlyDoesNotCreateNode(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
 		t.Fatalf("HTTP 状态 = %d", response.StatusCode)
+	}
+}
+
+// Node 启动后已经公布 Work，只有全部服务启动成功后才能通过本地业务准入。
+func TestServiceNodeWorkBeforeAdmission(t *testing.T) {
+	r := &nodeRegistry{}
+	var admission lifecycle.Admission
+	app, err := server.New(server.Config{AppID: "node-ready"}).Services(server.ServiceRegistration{
+		Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode}},
+		Node: &server.NodeSpec{Factory: func(_ server.Context, id server.NodeIdentity) (*node.Node, error) {
+			return node.NewNode(node.WithID(id.ID), node.WithName(id.Name), node.WithAddr("127.0.0.1:0"),
+				node.WithRegistry(r), node.WithLocator(nodeLocator{})), nil
+		}},
+		Factory: func(c server.Context) (server.Service, error) {
+			admission = c.Admission()
+			return &serviceCloseFixture{start: func(context.Context) error {
+				r.mu.Lock()
+				member := r.instances["game"]
+				r.mu.Unlock()
+				if member.ID != c.CModNode().GetID() || member.State != cluster.Work.String() {
+					return fmt.Errorf("启动期间尚未登记 Node %+v", member)
+				}
+				finish, err := admission.Enter()
+				if err == nil {
+					finish()
+				}
+				if !errors.Is(err, lifecycle.ErrNotReady) {
+					return fmt.Errorf("Start 返回前准入结果 %v", err)
+				}
+				return nil
+			}}, nil
+		},
+	}).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(t.Context(), server.RunOptions{Services: []string{"game"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := app.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	finish, err := admission.Enter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish()
+	if err := app.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if finish, err := admission.Enter(); err == nil {
+		finish()
+		t.Fatal("排水后仍允许新业务")
 	}
 }
 

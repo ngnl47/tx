@@ -91,10 +91,14 @@ func (server *Server) startDiscovery() error {
 	return nil
 }
 
-func (server *Server) startTransaction() error {
+func (server *Server) startTransaction(indexed bool) error {
 	config := server.config.Runtime.Transaction
 	txn.Configure(config.Module)
-	server.runtime.transaction = txn.NewRuntime()
+	if indexed {
+		server.runtime.transaction = txn.NewFusionRuntime(server.runtime.storage)
+	} else {
+		server.runtime.transaction = txn.NewRuntime()
+	}
 	return server.runtime.transaction.ConfigureAsync(config.Module.Async)
 }
 

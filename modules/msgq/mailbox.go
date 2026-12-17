@@ -3,6 +3,7 @@ package msgq
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -363,13 +364,13 @@ func (s *Server) initMailbox(ctx context.Context, request InitRequest) error {
 // Message 的所有权在调用成功后移交给 msgq：调用方不得再修改、append、复用或归还该切片，直到对应会话关闭或消息被确认。
 // 该约束使本地广播可以让多个会话共享同一份已序列化正文；跨进程 gRPC 调用在传输边界自然拥有独立字节副本。
 func (s *Server) PubSession(ctx context.Context, sessionID int64, payload []byte) (result PubResult, err error) {
-	started := time.Now()
+	started := txmetrics.StartMsgQPublish()
 	defer func() {
 		delivered := 0
 		if err == nil {
 			delivered = 1
 		}
-		txmetrics.RecordMsgQPublish(txmetrics.PublishSession, delivered, time.Since(started), err)
+		txmetrics.FinishMsgQPublish(txmetrics.PublishSession, delivered, started, err)
 	}()
 	if s == nil {
 		return PubResult{}, ErrServerNil
@@ -405,15 +406,17 @@ func (s *Server) PubSession(ctx context.Context, sessionID int64, payload []byte
 	header := session.header()
 	session.signal()
 	session.mu.Unlock()
-	txlog.DebugContext(ctx, "msgq downMsg published",
-		"roleID", header.RoleID,
-		"sessionID", header.SessionID,
-		"connectionID", header.ConnectionID,
-		"seq", seq,
-		"bytes", len(payload),
-		"pending", pending,
-		"pendingBytes", pendingBytes,
-	)
+	if txlog.Default().Enabled(ctx, slog.LevelDebug) {
+		txlog.DebugContext(ctx, "msgq downMsg published",
+			"roleID", header.RoleID,
+			"sessionID", header.SessionID,
+			"connectionID", header.ConnectionID,
+			"seq", seq,
+			"bytes", len(payload),
+			"pending", pending,
+			"pendingBytes", pendingBytes,
+		)
+	}
 	return PubResult{Seq: seq}, nil
 }
 
@@ -506,14 +509,16 @@ func (s *Server) Confirm(ctx context.Context, request ConfirmRequest) error {
 	pending := session.downMsgs.len()
 	pendingBytes := session.downMsgs.bytes
 	session.mu.Unlock()
-	txlog.DebugContext(ctx, "msgq downMsg confirmed",
-		"roleID", request.Header.RoleID,
-		"sessionID", request.Header.SessionID,
-		"connectionID", request.Header.ConnectionID,
-		"ack", request.Ack,
-		"pending", pending,
-		"pendingBytes", pendingBytes,
-	)
+	if txlog.Default().Enabled(ctx, slog.LevelDebug) {
+		txlog.DebugContext(ctx, "msgq downMsg confirmed",
+			"roleID", request.Header.RoleID,
+			"sessionID", request.Header.SessionID,
+			"connectionID", request.Header.ConnectionID,
+			"ack", request.Ack,
+			"pending", pending,
+			"pendingBytes", pendingBytes,
+		)
+	}
 	return nil
 }
 
@@ -690,7 +695,7 @@ func (s *Server) TerminateSession(ctx context.Context, header SessionHeader) err
 	return nil
 }
 
-// SessionCount 返回当前进程内活动会话数。
+// SessionCount 返回本地 SID 目录条目数，包含初始化期间的预登记和短断保留的会话。
 func (s *Server) SessionCount() int {
 	if s == nil {
 		return 0
@@ -700,13 +705,13 @@ func (s *Server) SessionCount() int {
 	return len(s.sessions)
 }
 
-// BacklogSnapshot 在采集时读取会话与未确认下行总量，不在消息热路径维护第二份计数。
+// BacklogSnapshot 逐个锁定邮箱，汇总已激活会话数、未确认消息条数和编码载荷字节数。
+// 供专项取证使用，遍历期间其他会话仍可变化。常规监控使用 SessionCount 和 ReplayBudgetUsed。
 func (s *Server) BacklogSnapshot() (sessions, messages, bytes int) {
 	if s == nil {
 		return 0, 0, 0
 	}
-	items := s.sessionSnapshot()
-	for _, session := range items {
+	for _, session := range s.sessionSnapshot() {
 		session.mu.Lock()
 		if session.active {
 			sessions++
@@ -1058,7 +1063,7 @@ func (h SessionHeader) validateConnection() error {
 
 // logStaleConnection 在释放 session.mu 后记录被栅栏拒绝的新旧连接身份。
 func (s *Server) logStaleConnection(ctx context.Context, requested, current SessionHeader, err error) {
-	if !errors.Is(err, ErrSessionChanged) {
+	if !errors.Is(err, ErrSessionChanged) || !txlog.Default().Enabled(ctx, slog.LevelDebug) {
 		return
 	}
 	txlog.DebugContext(ctx, "msgq stale connection rejected",

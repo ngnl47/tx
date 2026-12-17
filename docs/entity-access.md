@@ -5,20 +5,21 @@
 ## 统一入口与选择
 
 - 生成接口统一显式 `ctx`，使用 `data.FindGD*(ctx, ...)` 和 `data.SnapshotGD*(ctx, ...)`，不增加第二套 db.FindGD*、Access 或可选 ctx 包装。
-- 工程在 `gen/config.yml` 选择 `data.entityCache`：txgame 当前为 true，生成器缺省 false。少数持久根以 `@noEntityCache` 排除，不增加运行期开关或逐 GD 启动登记。
+- txgame 和生成器缺省均为 `data.entityCache: false`。关闭缓存时仍可按 `@transaction` 的 `domain` 声明[同步 Fusion 根](api-reference.md#fusion-procedure)。只有显式启用共享缓存才需要按 `@noEntityCache` 排除独占根。
 - tx 按私有实体描述与完整 RecordKey 管理唯一对象。键包含类型、存储归属和完整记录身份，不等同于 Actor ID；不同应用/后端不能错误共享对象。
 - 受管持久根必须声明现有事务锁能力，生成时检查。内嵌对象跟随根对象；排除缓存不改变其存储模式，也不强制独占数据使用 Procedure。
 - 同一存储身份不能因为多个子服务组合启动而出现两份受管对象。EntityCache 不负责跨进程 Actor 归属或分布式唯一性。
 
-## 三条访问路径
+## 访问路径
 
 | 路径 | 读取与修改 | 持久化 |
 | --- | --- | --- |
+| 同步 Fusion 根 | 事务外独立 Snapshot。根事务及子过程内完整 Find 复用本次 GD，经 Store 修改 | 条件创建或同域更新，根提交等待 Redis 与 Dirty 确认 |
 | 共享缓存实体 | 普通读取 Snapshot；有效 Procedure 内 Find 唯一对象并用 Store 修改 | 提交登记 WriteBack，失败保留待写状态；回滚撤销修改 |
-| 未启用缓存或存储权威类型 | 沿用生成查询、条件更新与显式 ctx | 沿用直接存取及既有事务限制 |
+| 独立存储根 | 沿用生成查询、条件更新与显式 ctx | 沿用直接存取及既有事务限制 |
 | 应用独占根 | 所有者独立加载并串行修改，不与缓存共享可写对象 | 由应用保存及收尾，不绕过已有受管对象的事务契约 |
 
-txgame 的账号、目录与存储探针显式排除缓存，避免覆盖建角 CAS 与目录条件更新；Role、Legion 等受管根使用 Procedure/Snapshot。
+txgame 的 Role、Legion、存储探针分别使用 `role`、`legion`、`storageProbe` 域。账号和目录保留独立更新，建角仍直接确认 Mongo。同步根物理删除只在隔离维护期执行。下图说明另行启用共享缓存和独占数据时的行为。
 
 ```text
 普通只读
@@ -37,7 +38,7 @@ txgame 的账号、目录与存储探针显式排除缓存，避免覆盖建角 
   → 收尾成功后释放，不能与共享缓存同时持有可写权
 ```
 
-Snapshot 观察同一缓存中的最新状态，包括已提交未落盘的变更；事务内 Snapshot 复用当前事务锁。多实体 Snapshot 不承诺跨实体同时刻一致性。快照不能作为共享实体写入代理，禁止修改后 Save 覆盖缓存。
+共享缓存的 Snapshot 观察同一缓存中的最新状态，包括已提交未落盘的变更；事务内 Snapshot 复用当前事务锁。多实体 Snapshot 不承诺跨实体同时刻一致性。快照不能作为共享实体写入代理，禁止修改后 Save 覆盖缓存。
 
 共享实体的 Create/Remove 在 Procedure 内协调创建占位、读己写、提交与回滚；首次写入采用既有条件创建，失败保留待写状态。删除与在途写回、Fusion 延迟任务协调，不能让旧任务复活已删除记录或覆盖同 ID 的新记录。不承诺跨数据库原子事务或进程宕机 WAL。
 
@@ -58,14 +59,14 @@ txgen/
     └── templates/          # 生成类型化 Find/Snapshot、私有描述与深复制
 
 txgame/
-├── gen/config.yml          # data.entityCache: true
+├── gen/config.yml          # data.entityCache: false
 └── server/
-    ├── gen/data/           # Store、查询、私有实体描述与 entity_access.go
+    ├── gen/data/           # Store、查询与 support_entity_access.go
     ├── internal/app/       # 显式组件装配
     └── services/game/      # Procedure 修改与 Snapshot 响应
 ```
 
-活动示例产物位于 `txgame/server/gen/data/`。只有启用 `data.entityCache` 且存在未被 `@noEntityCache` 排除的持久根时，才生成包级缓存接入辅助文件。生成接口复用类型描述和 Reader 选择，不公开逐 GD Cache/Descriptor 或手工登记清单。
+[txgame 生成辅助](../../txgame/server/gen/data/support_entity_access.go)按声明输出事务访问逻辑。选择缓存时生成相应的描述和读取入口。无需手工登记逐 GD 的缓存。
 
 ## 安全与性能边界
 

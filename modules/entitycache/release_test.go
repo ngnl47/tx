@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/maypok86/otter/v2"
+	"github.com/ngnl47/tx/internal/metricstest"
 	"github.com/ngnl47/tx/lifecycle"
 )
 
@@ -182,6 +183,7 @@ func TestDeferredReleaseUsesCappedExponentialBackoff(t *testing.T) {
 }
 
 func TestDeferredReleaseRetriesAfterError(t *testing.T) {
+	metricstest.ExpectIncrease(t, `tx_entitycache_release_errors_total`, 1)
 	synctest.Test(t, func(t *testing.T) {
 		wantErr := errors.New("release failed")
 		var attempts []time.Time

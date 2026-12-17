@@ -125,8 +125,8 @@ func (d Database) updateOne(ctx context.Context, collection string, filter txmon
 	return txmongo.UpdateResult{MatchedCount: result.MatchedCount, UpsertedCount: result.UpsertedCount}, nil
 }
 
-// Reserve 使用单条 majority 写关注的 findOneAndUpdate 预留区间并返回新上界。
-// collection、key 与区间大小由调用方定义；条件更新阻止 int64 溢出和负计数继续推进。
+// Reserve 以 majority 写关注原子预留区间并返回新上界。
+// 并发首次创建遇到同一计数键冲突时，仅对已有且未越界的计数器再更新一次。
 func (d Database) Reserve(ctx context.Context, collection, key string, size int64) (int64, error) {
 	if d.db == nil {
 		return 0, errMongoDatabaseNotConfigured
@@ -134,22 +134,37 @@ func (d Database) Reserve(ctx context.Context, collection, key string, size int6
 	if collection == "" || key == "" || size <= 0 {
 		return 0, errors.New("mongo: counter collection, key and positive size are required")
 	}
+	counters := d.db.Collection(collection, options.Collection().SetWriteConcern(writeconcern.Majority()))
+	filter := bson.M{"_id": key, "value": bson.M{"$gte": int64(0), "$lte": math.MaxInt64 - size}}
+	update := bson.M{"$inc": bson.M{"value": size}}
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	res := counters.FindOneAndUpdate(ctx, filter, update, opts.SetUpsert(true))
+	if err := res.Err(); err != nil && counterInsertConflict(err, key) {
+		res = counters.FindOneAndUpdate(ctx, filter, update, opts.SetUpsert(false))
+		if res.Err() == mongo.ErrNoDocuments {
+			// 负值或区间耗尽也会触发同一冲突，保留原始拒绝原因。
+			return 0, err
+		}
+	}
 	var result struct {
 		Value int64 `bson:"value"`
 	}
-	err := d.db.Collection(collection, options.Collection().SetWriteConcern(writeconcern.Majority())).FindOneAndUpdate(
-		ctx,
-		bson.M{"_id": key, "value": bson.M{"$gte": int64(0), "$lte": math.MaxInt64 - size}},
-		bson.M{"$inc": bson.M{"value": size}},
-		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After),
-	).Decode(&result)
-	if err != nil {
+	if err := res.Decode(&result); err != nil {
 		return 0, mongoBackendError("reserve counter", err)
 	}
 	if result.Value < size {
 		return 0, errors.New("mongo: counter returned an invalid upper bound")
 	}
 	return result.Value, nil
+}
+
+func counterInsertConflict(err error, key string) bool {
+	cmd, ok := err.(mongo.CommandError)
+	if !ok || cmd.Code != 11000 {
+		return false
+	}
+	id, ok := cmd.Raw.Lookup("keyValue", "_id").StringValueOK()
+	return ok && id == key
 }
 
 func (d Database) ReplaceOne(ctx context.Context, collection string, filter txmongo.Filter, doc map[string]any) (txmongo.ReplaceResult, error) {

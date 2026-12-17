@@ -784,15 +784,16 @@ tx/
 
 ```text
 应用 GD 写入口
-  ├─ 有效 Procedure：Create / Remove → 预留 → 根提交 → WriteBack
-  │    └─ Save 被拒绝；共享修改经 Store 跟踪后由事务提交
-  └─ 事务外非共享对象：Create / Save / Remove → Writer → 对应存储路径
-       └─ 成功清 Store 变更；错误保留本地标记，但不证明后端完全未执行
+  ├─ 同步 Fusion 根 → Procedure 内 Find + Store / 条件 Create → 提交到数据 Redis
+  ├─ 显式共享缓存根 → Procedure 内预留 → 内存提交 → WriteBack
+  └─ 独立对象 → 事务外直接 Create / Save / Remove → Writer
 ```
 
-事务外的直接 `Create` 是全字段 Upsert，已有记录可能被更新；需要“存在则拒绝”时使用条件创建能力。Procedure 经 WriteBack 的首次写入使用条件创建，两者不能混用。Fusion 删除采用同步完成路径；失败时保留删除意图并由既有延迟任务处理，不套用保存接口的成功边界。
+同步根和共享缓存根都禁止直接 Save。同步根的物理删除限维护期按记录身份执行。独立对象直接 Create 是全字段 Upsert，需要“存在则拒绝”时使用条件创建。
 
 Redis 不再做应用手工分片；具名 route 选择一个 backend。[部署要求](#redis-代理与集群能力)集中说明跨槽 MGET、同槽 Lua 和主节点读写要求；云代理能力需要部署验证，不以 Pipeline 自动等价跨槽原子操作。Mongo 的路由键选择明确数据库目标，不隐式跨分片扫描。
+
+未启用 Dirty 索引的独立宿主沿用以下路径。
 
 ```text
 Fusion 保存 → Redis 热写 → 本地延迟发布登记 → 返回
@@ -801,9 +802,88 @@ Fusion 保存 → Redis 热写 → 本地延迟发布登记 → 返回
   → 新写入或失败：保持待处理，按既有策略重试
 ```
 
-`DrainDelayTaskDispatcher` / `DelayTaskDispatcher.Drain` 只确认本地待发任务已经发布到延迟队列，不等待消费者将全部记录写入 Mongo；调用前由宿主排空产生新登记的业务和 WriteBack。发布失败保留未确认 pending，可再次等待，不能将等待超时当作后台工作已经退出。
+该模式的 `DrainDelayTaskDispatcher` / `DelayTaskDispatcher.Drain` 只确认本地待发任务已经发布到延迟队列，不等待消费者将全部记录写入 Mongo。调用前由宿主排空产生新登记的业务和 WriteBack。发布失败保留未确认 pending，可再次等待，不能将等待超时当作后台工作已经退出。
 
 Fusion 延迟任务是热数据落库机制，不是应用 Sched 定时任务。`delaySaveTime` 为 Mongo 回写延迟，`delayDelTime` 为确认回写后的热数据保留时间，dirtyTTL 为未确认数据保护。保存或清理失败不能先清脏标记；异常退出可能丢失尚未持久发布的本地任务登记，不能宣称跨存储 ACID。
+
+txgame 默认选择 [ST4 同步 Procedure](api-reference.md#fusion-procedure)，接入 [ST2 同槽提交](api-reference.md#fusion-hot-commit)和 [ST3 索引回写](api-reference.md#fusion-indexed)。同一数据集的所有写者和消费者必须按同一方案切换。
+
+```text
+Call / Submit → Process → 生成 Find → 校验服务权限和业务域 → 本机 Lockey
+    ├─ 首次命中 → 核对主文档、固定子键及修订 → 绑定 undo
+    ├─ 热读未命中 → 取记录锁复查 → 仍缺失时核对 Dirty、回源并按需回填
+    │              └─ 确认存在 → 解锁后成对重读正文和修订 → 绑定 undo
+    └─ 同一根或子过程再次读取 → 复用本轮 GD
+根提交（仍持锁）
+    ├─ 无变更 → 跳过提交脚本
+    ├─ 新建单根 → 记录锁内检查 Mongo → 条件创建并登记 Dirty
+    └─ 更新已有根 → 汇集本次变更 → 一次同槽脚本
+释放本机锁 → 按结果执行回调 → OnFinish → 结束本轮使用期
+```
+
+[固定子键](api-reference.md#fusion-fixed-subkeys)让业务清空和热数据丢失可以区分。创建与全字段回填保留 `omitempty`，没有字段的子文档在 Redis 中存为 `{}`。缺少声明的子键时，整根读取、提交和回写均失败。只查名称的投影仍可跳过背包。
+
+[物理删除](api-reference.md#fusion-delete)只供隔离后的维护使用，独立于正常业务事务。删除和回写复用同一记录锁、Save 及补漏流程。
+
+```text
+按 ID 隔离与备份 → 记录锁 → Lua 登记删除标记与 Dirty → 同步删除 Mongo
+                               │                         │
+                               │              确认已删或不存在 → Lua 验锁、验标记、清理
+                               ↓
+                  未完成 → Save 提示或 Dirty 补漏 → 锁内重读当前状态
+                                                ├─ 待删 → 续做删除
+                                                ├─ 新脏根 → 正常回写
+                                                └─ 无 Dirty → 跳过
+```
+
+首次 Mongo 插入可能在旧租约失效后才到达，删除完成后也可能重新出现冷记录。出现失锁或应答未知时维持隔离，人工核对后才开放重建。参见[删除决策](adr/0001-fusion-storage.md#deletion)。
+
+下图是存储层的更新步骤。明确拒绝后，根 Procedure 还会用 undo 恢复本轮修改。结果未知时只释放本地使用权，跳过业务成功与回滚回调。
+
+```text
+每根热读 → 同次取得文档和修订 → 在本次操作内修改
+    ↓
+核对域名、路由身份、数据后端和槽 → Lua 检查所有根并计算补丁
+    ├─ 条件不符 → 首写前拒绝，保留标脏
+    └─ 条件通过 → 写正文、修订、脏期限和共享 Dirty 索引
+         ├─ 确认 → 清除本次标脏，返回首次登记的任务
+         └─ 结果未知 → 保留标脏，核对存储，禁止盲目重投
+```
+
+```text
+首次变脏 → 本地限量合并 → 正常发布 ──────────┐
+超期未清 → 分槽读取 Dirty → 只补 Save 缺项 ─┴→ 同一 Save 队列
+
+Save 共享游标分段 → 按空闲执行位领取当前桶的到期任务 → 按任务标识读取 DueAt
+    ├─ 缺载荷 → 报告任务键，保留排期和尝试次数，等待补漏
+    └─ 有载荷 → 签发租约 → 从标识恢复任务身份，解析 DueAt
+
+按有效租约回写 → 锁定记录 → 读 Mongo 版本 → 读 Dirty 快照和修订
+    ├─ 已清脏 → 结束迟到任务
+    ├─ 整组热键消失且首次应回写时间已过一个 dirtyTTL
+    │    └─ 记录错误 → 同槽复查记录锁、原排期及整组缺失 → 移除本条 Dirty → 结算 Save
+    ├─ 部分缺键、期限未到即丢失、失锁或 Mongo 版本冲突 → 保留异常，失败退避
+    └─ Mongo 条件写成功 → 同槽核对锁令牌、修订和整组文档
+         ├─ 缺键 → 保留 Dirty 与原期限，隔离核查
+         ├─ 修订变化 → 保留 Dirty，登记下一次回写
+         └─ 一致 → 按需缩短 TTL，移除 Dirty → 完成租约
+
+索引模式下处理失败 → Retry 校验 Save 租约
+    ├─ 令牌有效 → 按尝试次数退避
+    └─ 令牌已更换或移除 → 报告失败和失租，保留新排期或已完成状态
+```
+
+Dirty 按数据键所在槽登记，Save 按任务身份分桶。两者共用 [Slot 标签表](../internal/redisslot/slot.go)，各有独立游标。Save 取逻辑桶对应的等分区间起始槽，桶内六个键同槽执行 Lua。Game 只按桶号领取区段，物理分片由 Redis 路由。详见[布局及切换约束](adr/0001-fusion-storage.md#save-cutover)。
+
+[常驻调度器](api-reference.md#fusion-save-polling)按实例限制在途任务。每个执行位从处理到结算始终由同一条任务占用，释放一个即可再领取一个。单桶达到累计配额后轮转，空闲时只检查一个区段。游标不承担租约和完成确认。手动单轮验收继续使用 `RunOnce`。
+
+每个脏根在索引内只保留记录身份和首次应写回时间。[发布器](../storage/fusion/dispatcher.go)处理短暂断连。只有已确认 Dirty 的提示可在满额、超窗或排水遗留时放弃本地登记。遗漏由[消费者](../storage/fusion/indexed.go)独立扫描恢复。退出仍须等待在途调用结束。
+
+Save 直接复用[幂等键中的任务身份](api-reference.md#fusion-save-payload)。登记时只传一次 Unix 毫秒值，写入载荷和首次排期。之后有序集合独立管理重试、租约到期和后续登记，退避不改写原始到期时间。领取时用 UTC 表示该毫秒对应的时刻。跨地区部署遵循[节点时间约定](#node-time)。
+
+[领取和补漏](api-reference.md#fusion-save-recovery)分开执行。某条任务缺载荷时，调度器仍结算同页健康任务并报告缺失项。领取有数量上限，整页缺失时不会再向后找。已有排期或租约时，Dirty 补漏只用 `HSETNX` 补回缺失的 Save 载荷。排期、租约、后续登记和失败退避仍由 Save 管理。补回任务后，回写者重新读取最新 GD。键布局、发现成本和迁移限制见 [ADR 0001](adr/0001-fusion-storage.md#layout)。
+
+共享索引没有整体过期时间。只有后台 Save 消费者执行[过期异常回收](api-reference.md#fusion-expired-dirty)，不会把空文档写入 Mongo。冷读不能清理 Dirty。异常成员移除后再次加载会看到 Mongo 最后确认的版本，未确认的变更可能已经丢失。删除意图仍由物理删除流程负责。
 
 Mongo 原生高级查询返回官方 Database/Collection，复用已连接路由；取得句柄后的游标、错误和关闭由应用管理，不自动纳入 Procedure/EntityCache。不能原生修改正在受管的同一实体。条件版本 API 只保护单文档替换，不能实现多文档事务。详细接口与后端状态见 [存储参考](api-reference.md#redis-存储模型)。
 
@@ -829,12 +909,12 @@ workspace/
 │   └── runtime/
 │       └── entity.go                   # [L3] EntityCache：取得受限 Access
 └── txgame/
-    └── server/gen/data/                 # 生成查询与私有 Descriptor、Clone；不手改
+    └── server/gen/data/                 # 生成查询、事务访问与 Clone，不手改
 ```
 
-私有 Descriptor 与 Clone 属于应用生成包，不要求启动时逐 GD 登记。
+事务或缓存访问辅助由生成器按声明输出，无需逐 GD 手工登记。
 
-`data.entityCache` 是生成期选项；缓存启用时持久根须声明事务能力，少数独占根用 `@noEntityCache` 排除。txgame 已启用 Procedure、共享 EntityCache 和 WriteBack；应用独占对象仍需明确唯一所有者，不能绕过受管 GD 的事务访问边界。
+`data.entityCache` 是生成期选项；缓存启用时持久根须声明事务能力，少数独占根用 `@noEntityCache` 排除。txgame 默认关闭跨请求缓存，按 `domain` 声明事务私有根。下图仅说明独立启用缓存和显式独占数据的场景。
 
 ```text
 共享读取 → SnapshotGD(ctx,id)
@@ -904,6 +984,7 @@ tx/
 │   │   │   └── run                     # 提交/回滚、解锁、回调与使用权清理
 │   │   ├── access.go
 │   │   │   └── Tx.Enlist / OnFinish    # 对象登记与根工作结束时释放使用权
+│   │   ├── find.go                     # txn.Find 按本轮根事务复用完整 GD
 │   │   ├── submit.go
 │   │   │   ├── Runtime.Submit          # 独立期限、有界排队与执行额度
 │   │   │   └── Future.Await / Done     # 观察实际完成，不撤销已接纳任务
@@ -925,7 +1006,9 @@ tx/
     └── procedure.go                    # [L3] Runtime 装配、绑定参与者与关闭
 ```
 
-Lockey 表示一致性域，不依赖 GD 已加载。生成输入集中声明 `LockType` 枚举，GD 使用 `@transaction` 的 lock 注解引用名称；枚举值越大越先获取，同类别整数 ID 数值排序。多个 GD 可共享一个 RoleLock，但对象与写回登记仍独立。
+Lockey 表示本机互斥身份，不依赖 GD 已加载。同步写入还要核对一致性域、后端及 Redis 槽。生成输入集中声明 `LockType` 枚举，GD 使用 `@transaction` 的 lock 注解引用名称；枚举值越大越先获取，同类别整数 ID 数值排序。多个 GD 可共享一个 RoleLock，但对象与写回登记仍独立。
+
+以下以显式共享缓存和 WriteBack 为例。同步提交顺序见[存储接口](#存储接口与-redismongofusion)。
 
 ```text
 txruntime.Call(ctx,p)
@@ -939,7 +1022,9 @@ txruntime.Call(ctx,p)
 
 生成查询经 `Tx.Enlist` 登记对象时，先取得对应锁，再通过 `CommitParticipant.Prepare` 预留该对象的写回资源，然后才允许受控修改。同一根事务可以多次预留；不是在业务开始前一次性预留全部对象。根提交时，各预留只处理自身负责的待写对象并释放其余额度；创建、删除使用各自的预留和提交前校验。SPI 见 [提交参与者](../modules/txn/runtime.go)、[创建预留](../modules/txn/create.go)与[删除预留](../modules/txn/remove.go)。
 
-动态补锁保留等待图死锁检测，根事务作为受害者时完整回滚；标准 Call 有限重试，因此不可回滚副作用放在提交后处理。嵌套根事务被拒绝，子 Procedure 使用同一 Tx/savepoint。具体锁实现见 [精确锁注册表](lock-registry.md)。
+框架的 [txn.Find](procedure-locks.md#st1-根事务内的-gd-访问) 在本轮根事务内复用完整 GD，先取得本机锁再加载，按类型和完整记录键登记。它与跨请求的 EntityCache 分开，内置 WriteBack 拒绝延迟持有事务私有对象。txgame 同步根由生成查询调用 `txn.FindFusion`，换 Game 后从存储重新加载。验证见 [ST6](IMPLEMENTATION_PLAN.md#st6-local)。
+
+动态补锁保留等待图死锁检测，根事务作为受害者时完整回滚。标准调用最多重试一次，重试重新加载事务私有对象。不可回滚副作用放在提交后处理。嵌套根事务被拒绝，子 Procedure 使用同一 Tx/savepoint。具体锁实现见 [精确锁注册表](lock-registry.md)。
 
 | 调用 | 事务与等待边界 |
 | --- | --- |
@@ -964,9 +1049,9 @@ WriteBack
   → 失败：保留对象与 pending → Flush / 排水重试
 ```
 
-首次写入采用条件创建，不可在结果未知后用 Upsert 覆盖已有记录。删除失败不重新暴露旧对象，需协调在途写回防止旧任务复活数据。共享根不能自行 Save 绕过事务；无缓存或独占类型可直接 Save。
+首次写入采用条件创建，不可在结果未知后用 Upsert 覆盖已有记录。删除失败不重新暴露旧对象，需协调在途写回防止旧任务复活数据。受管根不能自行 Save 绕过事务。独立存储根按各自契约保存。
 
-WriteBack 将内存提交落到所选 Writer；Writer 为 Fusion 时还有 Redis→Mongo 延迟阶段，Writer 为 Mongo 时直接写 Mongo。它不是 World 邮箱保存的另一层，也不是进程崩溃 WAL。内存提交不能证明存储完成，跨记录不提供数据库原子提交。
+显式启用的 WriteBack 将内存提交落到所选 Writer。周期刷写按待写快照分批，每批最多 32 根，写完再等下一批，不追赶积压的定时信号。手动 Flush 和 Shutdown 保留完整排水与失败登记。Writer 为 Fusion 时还有 Redis→Mongo 延迟阶段，Writer 为 Mongo 时直接写 Mongo。它不是 World 邮箱保存的另一层，也不是进程崩溃 WAL。内存提交不能证明存储完成，跨记录不提供数据库原子提交。
 
 写回关闭由宿主按依赖关系编排，不由 `Manager.Shutdown` 包办：
 
@@ -1031,7 +1116,29 @@ tx/internal/framework/
 
 服务级 Node 的计数释放不再依赖 `CModActorLocation`。txgame 在 `NodeSpec.ConfirmExit(ctx, nid)` 中借用共享 CMod 的退出记录；回调只在整个进程正常收尾成功后调用，失败保留依赖，不在 Node Close Hook 内提前确认。N2/N3 已收口，具体构建、验证边界与后续事项见 [交付基线](acceptance/due-v268-delivery-baseline-20261128.md)和[实施计划](IMPLEMENTATION_PLAN.md)。
 
+<a id="observability-contract"></a>
 ## 日志、指标与诊断
+
+**tx 记录框架实际观察到的阶段和结果，应用解释业务结果。** 宿主按需开启指标端点和有界的 Trace 异步导出，本机与验收环境可独立运行。运维侧管理采集、存储、展示、告警与通知，独立判断基础设施可用性。运维可以用指标判断持续异常，也可以直接从结构化日志识别单次关键事件。两者无需互相触发，业务流程不依赖告警判断或通知送达。
+
+指标按 [EC-11](engineering-conventions.md#ec-11) 设计。首期按 Gate 对照物理连接数、逻辑 SID 估算和回放计费趋势。建立连接、选角、短断、恢复与回收可发生在不同采集点，不要求跨组件一致快照。
+
+| 观测数据 | 能据此判断什么 | 判断前要核对什么 |
+| --- | --- | --- |
+| Prometheus 指标 | 哪些服务、接口或阶段的流量、错误、耗时或积压异常 | 先核对目标、来源和数据新鲜度。计数看窗口增量，水位看当前值，分位数同时看样本数。缺失不能按零处理 |
+| [结构化日志](api-reference.md#log-fields) | 哪次操作发生了什么，哪些步骤已经成功，哪些步骤需要处置 | 一条日志可能汇总多次事件，同一对象重试也可能多次记录。日志行数不能直接代替错误率或受影响对象数 |
+| [OTel Trace](api-reference.md#trace) | 一次已采样请求在投递、Handler、同步下游和响应交接上分别经历了什么 | 默认自动追踪到 Handler 边界，业务按需[在内部续接](api-reference.md#handler-trace)。抽样与导出可能遗漏慢请求，不能据此统计全量失败率或拼接无共同上下文的异步操作 |
+| [实例状态](../modules/control/lifecycle.go)与[队列快照](api-reference.md#fusion-save-inspect) | 指定实例排水到哪一步，共享排期中有多少任务已经到期 | 核对观察对象、读取时间和完整性。单次快照不能还原此前趋势，也不能证明单条记录已落盘 |
+
+[进程身份交付](api-reference.md#observe-instance)沿用 Discovery 本次登记结果，依赖组件启动前一次性交给进程入口。框架不解析部署标签或安装导出器。[日志出口](api-reference.md#log-fields)共用预绑定的资源字段，Due 只经原生 Syncer 接入。请求关联只读已有上下文，采样和传播仍由 Trace 链路决定。
+
+正式日志按事件的独立处置价值选择。日志量过大时先审视是否应当输出，仅需了解规模和趋势的重复操作用指标计数。需要核查具体对象的事件逐次保留，优先精简字段，不对正式日志静默抽样。允许故障期间日志增加。共享存储复用准入闸门，[服务发现和准入指标](api-reference.md#runtime-health-metrics)直接读取现有状态。日志检索、聚合和通知交给部署侧，框架不维护独立的故障事件生命周期。详见[取证边界](api-reference.md#fusion-failure-logs)。
+
+[框架后台操作](api-reference.md#background-metrics)只统计本进程能确认的尝试。TaskQueue 可以确认一次消费回调报错，无法由此确认任务永久失败。PVP 广播、Rank 成绩、合服归属和业务调度结果归应用解释，框架不预设业务指标。
+
+新增观测点先写清要支持的判断、统计对象、单位、起止点和结果含义。计算比例时分子与分母须来自同一阶段、范围和窗口。例如 [Mesh](api-reference.md#mesh-rpc) 的非 OK 比例按同一端完成的 RPC 计算，正常响应仍可能包含业务拒绝。[Actor](api-reference.md#actor-metrics) 的一次请求可在多个阶段失败，不能将各阶段失败次数相加当作失败请求数，也不能相减两段 P99 推算网络耗时。
+
+协议长尾按静态方法保留分布，Top 10 在查询时按时间窗和样本量筛选。调度和响应出口的共性异常只需聚合分布。热路径预绑定有限标签，玩家、会话、请求标识和错误原文不进入标签。未采样时不构造 Trace 属性，不增加逐消息日志、编码、网络 I/O 或全局锁。变更需核对序列数和分配，负载影响另做对照。
 
 ```text
 tx/
@@ -1040,28 +1147,76 @@ tx/
 ├── metrics/                          # 横向机制：进程级 Prometheus 注册表
 │   ├── metrics.go
 │   │   ├── Handler                   # 暴露采集入口
-│   │   ├── RegisterMailboxSnapshot   # 登记邮箱统计回调；解除登记不是关闭屏障
+│   │   ├── MustRegister              # 进程初始化时接入宿主的指标收集器
+│   │   ├── RegisterMailboxMetrics    # 登记 SID 目录计数和可选预算读数
+│   │   ├── SetMsgQPublishTiming      # 只控制发布耗时统计
 │   │   └── Record*                   # 记录 SID 邮箱发布、耗时及回收，使用有界标签
+│   ├── fusion.go                     # 读取进程内 Save 与 Dirty 统计
+│   ├── health.go                     # 读取已装配的存储准入与服务发现状态
+│   ├── mesh.go                       # 按进程复用 Mesh 客户端与服务端一元拦截器
+│   ├── actor.go                      # 静态方法与通道的分段耗时、失败和通信 Actor 生命周期
 │   └── listen.go                     # Listen / Listener.Close：显式 HTTP 监听与关闭
+├── tracing/                          # 可选的 OpenTelemetry API，宿主管理 SDK 和导出器
 └── modules/control/                  # 进程控制协议
     └── lifecycle.go                  # 排水状态及等待
 ```
 
 ```text
-框架模块事件 → tx metrics 注册/观测 → HTTP /metrics → Prometheus 抓取
+会话发布 / 角色广播 → 入队条数、错误次数、可选耗时 → 进程独立注册表
+Mesh 一元调用 → 客户端 / 服务端分别记录接口、状态与耗时 → 同一注册表
+三路 Actor 投递 → 生成分派 → Handler 实际返回 → 各入口按原语义提交响应
+已采样上下文 → 同步业务调用 → Mesh 元数据 → 目标 Actor → 宿主异步批量导出
+抓取 /metrics → 固定一代来源 → SessionCount 短读锁取目录长度 → 逻辑 SID 估算
+                           → ReplayBudgetUsed 原子读取    → 已用计费字节
+                           → 分别输出目录、预算来源标记
 框架错误/排水失败 → 结构化日志 → 项目日志接收与告警
-诊断控制请求 → 实例状态/存储 I/O 快照
+诊断控制请求 → 实例状态与排水进度
 ```
 
-`RegisterMailboxSnapshot` 维护一个进程级来源，后登记替换前登记，不自动聚合。各指标独立读取，回调需支持并发、保持只读且快速；组合指标不承诺同一时刻快照。返回的解除函数只移除自己的登记，不等待已开始的采集结束，资源关闭不能依赖它证明回调已经退出。
+[邮箱服务](../modules/msgq/service/service.go)通过 `RegisterMailboxMetrics(sessions func() int, charge func() int64)` 登记进程级读数。后登记替换前登记，预算关闭时传入 `nil`。每次抓取在同一份登记上各调用一次可用回调，并发抓取不共享缓存。注销只移除自己的登记，不等待已开始的回调退出。
 
-指标标签用服务、阶段、结果等有界值，不放 RoleID/SessionID 等高基数身份。Prometheus 抓取不等于每条消息远程发送，也不替代 pprof CPU/分配画像。普通构建不启用 `txbench` 存储逐调用计时；专项验收可开启，性能比较必须记录采集条件。
+[SID 目录](../modules/msgq/mailbox.go)读取包含创建中的预登记和短断保留。预算按[回放记账](../modules/msgq/replay_budget.go)口径读取。两项均为 O(1)，不获取单邮箱锁、不联查 Redis。物理连接由 Gate 独立观测。`BacklogSnapshot()` 保留给专项测试逐邮箱核对已激活会话、未确认条数及载荷字节，跨会话不保证同一时刻。业务自身的超时清理和水位回收仍按原流程执行。
+
+发布路径只用预绑定的 `kind=session|role`，不放 RoleID/SID。计时开关在发布入口读取一次，关闭后跳过观测用的起止读钟和直方图写入，租约检查、过期判断、发布和回收计数照常执行。直接取证需按[指标契约](api-reference.md#消息链路指标)核对来源，周期抓取不能证明本轮累计 Ack 已使 Gate 实际裁剪。
+
+宿主在共享 Transporter 上按需装配 [Mesh 一元 RPC 指标](api-reference.md#mesh-rpc)。客户端记录进入 gRPC 后到调用返回的时间，服务端记录进入拦截器后到服务方法返回的时间，包含 Prepare 和等待 Actor 结果。指标按接口聚合，不在 Handler 内埋点，也无法单独推算邮箱等待或业务执行时间。
+
+[Actor 分段指标](api-reference.md#actor-metrics)由生成方法共享，首次按通道绑定采集句柄。大厅在可信来源的同一次 `SetValue` 中携带时间。Mesh 和直连复用 [Calls 的 pending](../modules/actor/call/call.go)，不增加第二份等待表。生成代码在[分派入口](../modules/actor/call/observe.go)截取等待终点，校验和解码通过后才包围真实业务调用。关闭排水仍由原执行边界负责，指标不持有实体或延长等待。
+
+[Fusion 低频观测](api-reference.md#fusion-save-metrics)复用业务已经得到的结果。每个索引式运行时拥有一组原子计数。发布时沿用本地队列锁更新待发数，后台按轮询、结算和补漏事件更新统计。抓取只读这些数值，不占队列锁，不遍历桶或槽，不查询 Redis 和 Mongo。固定标签只表达结果和候选年龄，记录身份留给既有异常日志。
+
+```text
+数据 Redis 确认 Dirty → 本地去重提示 → 异步发布（短时重投）→ Redis Save
+Dirty 分页 → 按首次应回写时间分组 → 仅补缺项 → Redis Save
+
+领取租约 → 普通回写 → Mongo 条件写 → Redis 修订确认 ─┐
+        └→ 空任务、删除、超期回收或失败 ──────────────┴→ 结算当前租约
+```
+
+[组件](../internal/framework/cmod_fusion.go)在调度启动成功后登记来源，停止时先等后台工作退出再注销。排水超时保留来源供定位，旧登记的释放不会清掉新登记。各项读数独立采集，不作跨阶段事务快照。
+
+排查队列是否消费滞后时，用进程外的 [Save 排期快照](api-reference.md#fusion-save-inspect)。一个队列只采集一份，各桶共用到期截止时间。它不推进领取游标，也不检查数据 Redis、Mongo 或 Dirty Index。排期退避会降低当前超时读数，持久化风险仍需对照 Dirty 年龄和确认结果。
+
+[Trace](api-reference.md#trace) 与聚合指标独立。大厅沿同一个来源键传递入口 Span 和采样决定，Next 成功就交出 Context，原路响应后才结束。Mesh 和 KCP 沿已有 pending 传递标准上下文。生成分派只在业务调用时提供带子 Span 的 `c.Context()`，业务继续用原有操作入口传播取消、期限和服务能力。未携带父上下文的异步工作不补造因果关系。
 
 公开错误区分未接纳、执行失败与结果未知；RPC 超时不能解释为业务未执行。恢复 panic 不应吞掉错误，更不能兜住 Go map 并发访问的 runtime fatal；共享数据必须遵守记录锁和快照契约。
 
 ## 部署要求与基础设施边界
 
 本节集中维护通用部署要求；应用负责选择 Pod 拓扑、公开地址、配置与发布策略。腾讯云 TKE 的 Gate 独立入口示例见 [txgame 部署章节](https://github.com/ngnl47/txgame/blob/master/docs/design.md#部署要求)。部署方案不等于已经完成云端验收。
+
+<a id="node-time"></a>
+### 节点时间与业务时区
+
+- 跨节点传递绝对时刻时，新增协议和持久化字段默认使用 Unix 毫秒并注明单位。Go 内部用 `time.Time` 表示时刻，`time.Duration` 表示间隔。测量进程内耗时优先用 `time.Since(start)`，不依赖跨进程时钟。
+- 回写按实际经过的时间排期。Game 按 `now.Add(delay)` 算出到期时刻，Fusion 消费者按自身时钟计算领取时间、租约期限和重试排期。Lua 比较调用方传入的毫秒值，不解析当地时间，也不额外请求 Redis 时间。
+- 不同时区或夏令时切换不会移动同一个 Unix 时间戳。宿主机时钟偏差仍可能提前或推迟领取，甚至提前回收租约。部署侧应启用 NTP 或 chrony 并监测时钟偏差，宿主机、容器和日志推荐使用 UTC，便于跨区排查。
+- 游戏日切等日历规则由业务按区服显式选择 IANA 时区，例如 `Europe/Berlin`，不取决于运行 Node 所在国家或容器的默认时区。
+
+```text
+2026-03-29 柏林 01:55 CET 登记 → 延迟 600 秒
+    → 同一到期时刻  01:05 UTC = 03:05 柏林 CEST = 02:05 伦敦 BST
+```
 
 ### 实例身份、地址与网络
 

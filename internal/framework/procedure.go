@@ -85,6 +85,11 @@ func (builder *ProcedureBuilder) Build() (CMod, error) {
 	}, nil
 }
 
+// NewFusionProcedure 让 Procedure 直接在根提交时写 Fusion，不再启动异步 WriteBack。
+func NewFusionProcedure() CMod {
+	return &procedureCMod{components: []ComponentSpec{{Role: "transaction", Name: "fusion"}}}
+}
+
 type procedureCMod struct {
 	writeBack   ProcedureWriteBack
 	components  []ComponentSpec
@@ -99,17 +104,29 @@ var (
 )
 
 func (mod *procedureCMod) Spec() CModSpec {
-	return CModSpec{
+	spec := CModSpec{
 		ID:         CModProcedure,
-		After:      []CModID{CModRedisStorage, CModMongoStorage, CModFusionStorage},
 		Components: cloneComponentSpecs(mod.components),
 	}
+	if mod.writeBack == nil {
+		spec.Requires = []CModID{CModFusionStorage}
+	} else {
+		spec.After = []CModID{CModRedisStorage, CModMongoStorage, CModFusionStorage}
+	}
+	return spec
 }
 
 func (mod *procedureCMod) Validate(runtime CModContext) error {
-	_, ok := runtime.(procedureHost)
-	if !ok {
+	host, ok := runtime.(*cmodContext)
+	if !ok || host == nil || host.server == nil {
 		return errors.New("framework: procedure host is not available")
+	}
+	indexed := host.server.config.Runtime.Fusion.DirtyNamespace != "" && runtime.HasCMod(CModFusionStorage)
+	if (mod.writeBack == nil) != indexed {
+		return errors.New("framework: Fusion Procedure requires DirtyNamespace and cannot share indexed storage with WriteBack")
+	}
+	if indexed {
+		return nil
 	}
 	if err := mod.writeBack.Validate(procedureContext{CModContext: runtime}); err != nil {
 		return fmt.Errorf("framework: validate procedure writeback: %w", err)
@@ -118,15 +135,17 @@ func (mod *procedureCMod) Validate(runtime CModContext) error {
 }
 
 func (mod *procedureCMod) Start(runtime CModContext) error {
-	host, ok := runtime.(procedureHost)
-	if !ok {
+	host, ok := runtime.(*cmodContext)
+	if !ok || host == nil || host.server == nil {
 		return errors.New("framework: procedure host is not available")
 	}
-	transaction, err := host.startProcedureTransaction()
-	if err != nil {
+	if err := host.server.startTransaction(mod.writeBack == nil); err != nil {
 		return err
 	}
-	mod.transaction = transaction
+	mod.transaction = host.server.runtime.transaction
+	if mod.writeBack == nil {
+		return nil
+	}
 	if err := mod.writeBack.Start(procedureContext{CModContext: runtime}); err != nil {
 		return fmt.Errorf("framework: start procedure writeback: %w", err)
 	}
@@ -134,11 +153,14 @@ func (mod *procedureCMod) Start(runtime CModContext) error {
 }
 
 func (mod *procedureCMod) Drain(ctx context.Context) error {
-	if mod == nil || mod.writeBack == nil {
+	if mod == nil {
 		return nil
 	}
 	if err := mod.transaction.Drain(ctx); err != nil {
 		return err
+	}
+	if mod.writeBack == nil {
+		return nil
 	}
 	return mod.writeBack.Drain(ctx)
 }
@@ -159,21 +181,6 @@ func (runtime procedureContext) WriteAdmission() writebackmodule.WriteAdmission 
 		return nil
 	}
 	return storageruntime.NewWriteAdmission(context.runtime.storage)
-}
-
-type procedureHost interface {
-	CModContext
-	startProcedureTransaction() (*txn.Runtime, error)
-}
-
-func (context *cmodContext) startProcedureTransaction() (*txn.Runtime, error) {
-	if context == nil || context.server == nil {
-		return nil, errors.New("framework: procedure server is not configured")
-	}
-	if err := context.server.startTransaction(); err != nil {
-		return nil, err
-	}
-	return context.server.runtime.transaction, nil
 }
 
 func cloneComponentSpecs(components []ComponentSpec) []ComponentSpec {

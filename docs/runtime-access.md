@@ -12,7 +12,7 @@ CMod 仍由项目显式声明，GD 元数据只选择存储模式，不自动启
 
 同样，Redis 命令借用值不携带连接 Close 或配置方法，gRPC 协议注册回调只取得注册视图，不能通过类型断言取回共享服务器的 Stop/GracefulStop。原生命令、返回类型和生成协议登记方式不变。Mongo 高级查询的官方句柄仍遵守下文明确的调用方约定。
 
-普通只读使用 `data.SnapshotGD*(ctx, id)`。启用共享缓存时，完整 `data.FindGD*(ctx, id)` 与 `db.Create/Remove` 必须在 Procedure 内执行，修改交由 WriteBack；未启用缓存或显式排除的独占对象使用 Find 与 `db.Save/Create/Remove` 直接存取。所有入口显式传 ctx，不提供 Access、对象式 db.Find 或可选上下文包装。N2 应用中，需要访问 GD 的 Handler 通过 beginOperation 创建默认十秒操作期限，继承消息取消、较短期限与事务关联，方法返回时释放。Module 沿用 ctx，不重建根范围；纯内存规则不要求 ctx。活跃 Procedure 中 `db.Save/SaveChange` 拒绝直接持久化；`db.Create` 通过唯一缓存占位、事务回滚与 WriteBack 首次写入登记新根对象。标准宿主的首次共享 Create 与查询复用同一 EntityCache 懒初始化入口，不要求业务先查询或预热；缺少 Provider 或受管写回仍报错，低层 txn/writeback SPI 仍由组合者显式装配。结束后的事务 ctx 不得用于存储写入。 Actor 通信由生成的 Due 原生客户端执行，显式指定 NID 与 UID，不创建第二套宿主。
+普通只读使用 `data.SnapshotGD*(ctx, id)`。启用共享缓存时，完整 `data.FindGD*(ctx, id)` 与 `db.Create/Remove` 必须在 Procedure 内执行，修改交由 WriteBack；显式声明 `domain` 的 [Fusion 私有根](api-reference.md#fusion-procedure) 由 Procedure 同步提交。其余未启用缓存或显式排除的独占对象使用 Find 与 `db.Save/Create/Remove` 直接存取。所有入口显式传 ctx，不提供 Access、对象式 db.Find 或可选上下文包装。N2 应用中，需要访问 GD 的 Handler 通过 beginOperation 创建默认十秒操作期限，继承消息取消、较短期限与事务关联，方法返回时释放。Module 沿用 ctx，不重建根范围；纯内存规则不要求 ctx。活跃 Procedure 中 `db.Save/SaveChange` 拒绝直接持久化；`db.Create` 通过唯一缓存占位、事务回滚与 WriteBack 首次写入登记新根对象。标准宿主的首次共享 Create 与查询复用同一 EntityCache 懒初始化入口，不要求业务先查询或预热；缺少 Provider 或受管写回仍报错，低层 txn/writeback SPI 仍由组合者显式装配。结束后的事务 ctx 不得用于存储写入。 Actor 通信由生成的 Due 原生客户端执行，显式指定 NID 与 UID，不创建第二套宿主。
 
 模块可以保存资源与自己拥有的配置缓存、查询索引，不保存当前玩家、请求上下文或事务，不增加逐请求 Service 包装。单例获取和测试清理由项目管理，不能推导出跨进程状态唯一性。
 
@@ -34,7 +34,9 @@ executor := txruntime.Procedure(ctx)
 
 ### 统一 GD 实体访问
 
-`gen/config.yml` 的 `data.entityCache` 是生成期选项，缺省 false；活动示例 txgame 配置为 true，受管 GDRole/GDLegion 在 Procedure 内访问。少数独占根用 `@noEntityCache` 排除。运行期只有共享回收预算，不设置第二个缓存启停开关，也不登记逐 GD 的缓存。根 Store 文件内生成描述与 Snapshot，启用时增加 `entity_access.go`。缓存按描述与完整 `RecordKey` 区分身份；组合子服务共享同一应用的缓存，不同应用运行时独立。
+[txgame 生成配置](../../txgame/gen/config.yml)关闭 `data.entityCache`。Role、Legion 和存储探针以 `@transaction` 的 `domain` 声明同步根。事务外 Snapshot 独立读取，在根事务及其子过程内 Find 复用本次 GD，Store 修改由根提交等待数据 Redis 确认。普通读取、同步提交和直接存取边界见[实体访问](entity-access.md)。
+
+以下为显式启用共享缓存的路径。使用 `@noEntityCache` 排除独占根。缓存按描述与完整 `RecordKey` 区分身份，组合服务共享同一应用缓存，不同应用运行时独立。
 
 ```text
 普通只读操作
@@ -64,7 +66,9 @@ WriteBack / 缓存回收
 
 完整批量 Find、FindObjects 与查询别名复用同一受控单条入口。字段投影、FindObject、显式 Reader 的 Load* 是独立的**存储快照**，看不到未落盘缓存修改，不是共享对象的第二个写入口；投影与 FindObject 在 Procedure 内拒绝。Mongo 原生入口同样不参与缓存与事务。底层存储接口用于适配器和明确独占路径，不得旁路修改正在受管的同一记录。
 
-共享根禁止直接 `db.Save/SaveChange`；Create/Remove 必须在有效 Procedure 中，删除还校验原对象身份。创建允许先给临时对象赋初值，接纳后不得改变记录键和锁身份。失败首次写回保留 pending，结果未知不能自动认领已有记录；删除失败由 WriteBack 的 Flush/排水重试。已移除缓存普通 Save/Remove 的同步协调入口。关闭缓存或被排除的独占 GD 保留直接存取，不增加事务要求。
+共享根禁止直接 `db.Save/SaveChange`；Create/Remove 必须在有效 Procedure 中，删除还校验原对象身份。创建允许先给临时对象赋初值，接纳后不得改变记录键和锁身份。失败首次写回保留 pending，结果未知不能自动认领已有记录；删除失败由 WriteBack 的 Flush/排水重试。已移除缓存普通 Save/Remove 的同步协调入口。未声明 `domain` 且关闭缓存或被排除的独占 GD 保留直接存取，不增加事务要求。
+
+同步 Fusion 根禁止用快照或对象直接 Remove。仅在已隔离、已备份的维护窗口中，使用[生成的按 ID 删除](api-reference.md#fusion-delete)。
 
 EntityCache 使用 Otter 选择软容量候选；使用中、创建中、删除未完成、dirty 或 pending 的对象不会为满足容量被强制丢弃。缓存回收与 Actor 卸载独立，持久化收尾归现有 WriteBack 排水。框架不提供跨进程唯一对象、跨记录数据库原子提交或崩溃 WAL 保证。
 

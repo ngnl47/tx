@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/change"
+	"github.com/ngnl47/tx/internal/metricstest"
 	"github.com/ngnl47/tx/meta"
 	"github.com/ngnl47/tx/modules/txn"
 	writebackmodule "github.com/ngnl47/tx/modules/writeback"
@@ -415,6 +416,7 @@ func TestWriteBackManagerCommitsDynamicChildTarget(t *testing.T) {
 }
 
 func TestWriteBackManagerCollapsesOverBudgetRootChangesBeforeFlush(t *testing.T) {
+	metricstest.ExpectIncrease(t, `tx_writeback_collapses_total`, 1)
 	store := &runtimeTestStore{}
 	lock := txn.NewStoreTarget(txn.NewLockey("role", 0, 1001), store)
 	runtime, manager := newWriteBackRuntime(t, &recordingChangeStoreApplier{}, writebackmodule.Config{

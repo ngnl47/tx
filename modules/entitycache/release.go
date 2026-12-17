@@ -2,9 +2,11 @@ package entitycache
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/maypok86/otter/v2"
+	"github.com/ngnl47/tx/internal/workstats"
 	txlog "github.com/ngnl47/tx/log"
 )
 
@@ -144,7 +146,10 @@ func (cache *Cache[K, V]) tryRelease(ctx context.Context, candidate deferredEntr
 		if ctx.Err() != nil {
 			return
 		}
-		txlog.Error("entity cache try release failed", "key", cache.keyString(candidate.key), "err", err)
+		workstats.ReleaseErrors.Add(1)
+		if txlog.Default().Enabled(ctx, slog.LevelDebug) {
+			txlog.DebugContext(ctx, "entity cache try release failed", "key", cache.keyString(candidate.key), "err", err)
+		}
 	}
 	switch result {
 	case Released, NotCached, Stale:

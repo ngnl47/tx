@@ -8,7 +8,7 @@ import (
 )
 
 // Call 使用当前服务的 Procedure Runtime 同步执行根事务及其提交后续过程。
-// 事务内嵌套应使用 tx.Call；成功表示内存提交，不等于已最终落盘。
+// 事务内嵌套应使用 tx.Call；成功由装配决定，缓存路径登记写回，同步 Fusion 等待 Redis 确认。
 // 返回 [txn.AfterCommitError] 时原事务已经提交，不能据此重投原事务。
 func Call(ctx context.Context, procedure txn.Procedure) error {
 	return Procedure(ctx).Call(ctx, procedure)

@@ -3,10 +3,13 @@ package goredis
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	redis "github.com/redis/go-redis/v9"
 
@@ -61,6 +64,32 @@ func TestCommandsBorrowClientWithoutLifecycle(t *testing.T) {
 	}
 }
 
+func TestPrepareScriptRejectsImplicitRetries(t *testing.T) {
+	for _, client := range []redis.UniversalClient{
+		redis.NewClient(&redis.Options{Addr: "unused"}),
+		redis.NewClusterClient(&redis.ClusterOptions{Addrs: []string{"unused"}}),
+	} {
+		if _, err := NewClient(client).PrepareScript("return 1"); err == nil {
+			t.Errorf("%T 仍可自动重投", client)
+		}
+		_ = client.Close()
+	}
+	raw := redis.NewClient(&redis.Options{Addr: "unused", MaxRetries: -1})
+	t.Cleanup(func() { _ = raw.Close() })
+	var calls []string
+	raw.AddHook(testRedisHook{process: func(cmd redis.Cmder) error {
+		calls = append(calls, cmd.Name())
+		return io.ErrUnexpectedEOF
+	}})
+	run, err := NewClient(raw).PrepareScript("return 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = run(t.Context(), []string{"key"}); !errors.Is(err, io.ErrUnexpectedEOF) || strings.Join(calls, ",") != "evalsha" {
+		t.Fatalf("丢失响应后出现额外请求 %v %v", calls, err)
+	}
+}
+
 func TestClientClassifiesDriverErrorsButNotResultDecoding(t *testing.T) {
 	transportErr := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 	raw := redis.NewClient(&redis.Options{Addr: "unused"})
@@ -108,6 +137,30 @@ func TestClientDoesNotClassifyCallerContextError(t *testing.T) {
 	}
 	if backend, ok := storage.BackendFromError(err); ok {
 		t.Fatalf("BackendFromError = %v, true, want unclassified caller context error", backend)
+	}
+}
+
+func TestRedisSocketDeadlineHealth(t *testing.T) {
+	timeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	raw := redis.NewClient(&redis.Options{Addr: "unused", MaxRetries: -1})
+	t.Cleanup(func() { _ = raw.Close() })
+	raw.AddHook(testRedisHook{process: func(redis.Cmder) error { return timeout }})
+	run, err := NewClient(raw).PrepareScript("return 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err = run(expired, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, timeout) {
+		t.Fatalf("应保留请求期限及底层超时原因，得到 %v", err)
+	}
+	if _, ok := storage.BackendFromError(err); ok {
+		t.Fatalf("单次请求超时被判为全局后端故障 %v", err)
+	}
+	_, err = run(t.Context(), nil)
+	if backend, ok := storage.BackendFromError(err); !ok || backend != storage.BackendRedis {
+		t.Fatalf("调用仍有效时的网络超时应计入 Redis 故障 %v", err)
 	}
 }
 

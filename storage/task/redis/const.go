@@ -9,7 +9,11 @@ const (
 )
 
 const (
-	scriptResultOK     = "ok"
-	scriptResultStale  = "stale"
-	scriptResultLeased = "leased"
+	scriptResultOK              = "ok"
+	scriptResultStale           = "stale"
+	scriptResultLeased          = "leased"
+	scriptResultScheduled       = "scheduled"
+	scriptResultPayloadRestored = "payload_restored"
+	scriptResultUnchanged       = "unchanged"
+	scriptResultOrphanPending   = "orphan_pending"
 )

@@ -3,9 +3,12 @@ package framework
 import (
 	"context"
 	"errors"
+
+	"github.com/ngnl47/tx/metrics"
 )
 
 func (server *Server) fusionCMod() CMod {
+	var unregister func()
 	return &builtInCMod{
 		spec: CModSpec{
 			ID:       CModFusionStorage,
@@ -40,7 +43,19 @@ func (server *Server) fusionCMod() CMod {
 			if err := store.PrepareDelayScheduler(server.config.Runtime.storageOptions()); err != nil {
 				return err
 			}
-			return store.StartDelayScheduler(c.Tasks())
+			if err := store.StartDelayScheduler(c.Tasks()); err != nil {
+				return err
+			}
+			if stats := store.FusionStats(); stats != nil {
+				unregister = metrics.RegisterFusionStats(stats)
+			}
+			return nil
+		},
+		stop: func(context.Context) error {
+			if unregister != nil {
+				unregister()
+			}
+			return nil
 		},
 		drain: func(ctx context.Context) error {
 			if server.runtime == nil || server.runtime.storage == nil {

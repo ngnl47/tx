@@ -1,13 +1,17 @@
 package txn
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/ngnl47/tx/change"
+	"github.com/ngnl47/tx/storage"
 )
 
 // acquire 只取得一致性域锁，不访问或登记 Store。动态补锁沿用等待图死锁检测。
-func (tx *Tx) acquire(locks Lockeys, trace string) error {
+func (tx *Tx) acquire(ctx context.Context, locks Lockeys, trace string) error {
 	prepared, err := prepareLockeys(locks)
 	if err != nil {
 		return err
@@ -22,7 +26,7 @@ func (tx *Tx) acquire(locks Lockeys, trace string) error {
 			fresh = append(fresh, lock)
 		}
 	}
-	held, err := acquireLocks(tx.ctx, tx.id, fresh, trace)
+	held, err := acquireLocks(ctx, tx.id, fresh, trace)
 	if err != nil {
 		if errors.Is(err, ErrDeadlock) {
 			tx.deadlock = err
@@ -48,27 +52,46 @@ func (tx *Tx) enlist(target StoreTarget, creating bool) error {
 	if isNil(target.Store) || !target.Key.valid() {
 		return fmt.Errorf("transaction: invalid Store target")
 	}
-	if err := tx.acquire(Lockeys{target.Lock}, strings.Join(tx.procedures, " -> ")); err != nil {
-		return err
-	}
-	if existing, ok := tx.stores[target.Key]; ok {
-		if !sameStore(existing, target.Store) {
+	if i, ok := tx.stores[target.Key]; ok {
+		existing := tx.targets[i]
+		if existing.Lock != target.Lock {
+			return fmt.Errorf("transaction: record %s binds different Lockey", target.Key)
+		}
+		if !sameStore(existing.Store, target.Store) {
 			return fmt.Errorf("transaction: record %s binds different Store", target.Key)
 		}
 		return nil
 	}
-	if err := validateCleanStoreTargets([]StoreTarget{target}, tx.options); err != nil {
+	if tx.fusion != nil {
+		if _, persistent := target.Store.(storage.ChangeStore); persistent && !creating && target.revision == "" {
+			return fmt.Errorf("transaction: persistent target %s requires a versioned Find", target.Key)
+		}
+	}
+	if err := tx.acquireStoreLock(tx.ctx, target.Lock); err != nil {
 		return err
+	}
+	// 跨请求缓存允许合并待写变更，事务私有根必须从本轮干净基线开始。
+	if (!creating && target.TransactionLocal()) || (!tx.options.AllowPendingChanges && CurrentConfig().Debug.CheckCleanLockTargets) {
+		if source, ok := target.Store.(change.Source); ok && source.HasChanges() {
+			return fmt.Errorf("transaction: lock target %s has pending changes before transaction", target.Key)
+		}
 	}
 	if tx.hooks.reserveDynamicTargets != nil && !creating {
 		if err := tx.hooks.reserveDynamicTargets([]StoreTarget{target}); err != nil {
 			return err
 		}
 	}
-	tx.stores[target.Key] = target.Store
+	tx.stores[target.Key] = len(tx.targets)
 	tx.targets = append(tx.targets, target)
 	target.Store.SetUndoRecorder(targetUndoRecorder{tx: tx, target: target})
 	return nil
+}
+
+func (tx *Tx) acquireStoreLock(ctx context.Context, lock Lockey) error {
+	if order, held := tx.locks[lock.identity()]; held && order == lock.Order {
+		return nil
+	}
+	return tx.acquire(ctx, Lockeys{lock}, strings.Join(tx.procedures, " -> "))
 }
 
 // OnFinish 在根事务及全部业务回调结束后释放使用权；每轮重试独立执行。

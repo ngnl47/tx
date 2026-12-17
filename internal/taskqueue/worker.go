@@ -5,11 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/ngnl47/tx/internal/workstats"
+	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/modules/tasks"
 )
 
@@ -43,7 +44,7 @@ func (p Processor) Process(parent context.Context, msg jetstream.Msg, interval t
 			return ctx.Err()
 		case <-ticker.C:
 			if err := msg.InProgress(); err != nil {
-				slog.Error("task renewal failed", "subject", msg.Subject(), "err", err)
+				workstats.TaskRenewalErrors.Add(1)
 			}
 		case err := <-result:
 			if err != nil {
@@ -99,10 +100,11 @@ func (prepared *PreparedConsumer) Start() (*Worker, error) {
 func consume(consumer jetstream.Consumer, process func(jetstream.Msg) error) (*Worker, error) {
 	consumption, err := consumer.Consume(func(msg jetstream.Msg) {
 		if err := process(msg); err != nil {
-			slog.Error("task consumption failed", "subject", msg.Subject(), "err", err)
+			workstats.TaskProcessErrors.Add(1)
 		}
 	}, jetstream.PullMaxMessages(1), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
-		slog.Error("task pull failed", "err", err)
+		// SDK 也在停止消费者前报告拉取错误，保留具体原因。
+		txlog.Error("task pull failed", "err", err)
 	}))
 	if err != nil {
 		return nil, err

@@ -92,9 +92,11 @@ type DelayTaskConfig struct {
 
 // SchedulerConfig 描述 Fusion 延迟写调度器的消费和重试策略。
 type SchedulerConfig struct {
-	// BatchSize 是单轮最多领取的延迟写任务数；0 使用框架默认值。
+	// Concurrency 限制每个常驻调度器在途的回写与结算数，0 使用串行，最多为 BatchSize。
+	Concurrency int
+	// BatchSize 是单轮手动领取上限，也是后台轮转前单桶的领取上限；0 使用框架默认值。
 	BatchSize int
-	// PollInterval 是无到期任务时的轮询间隔；0 使用框架默认值。
+	// PollInterval 是本段无到期任务或领取出错后的等待时间，0 使用框架默认值。
 	PollInterval time.Duration
 	// RetryInitial 是消费失败后的首次退避时间；0 使用框架默认值。
 	RetryInitial time.Duration
@@ -128,6 +130,9 @@ type DiscoveryConfig struct {
 
 // RunOptions 保存进程服务选择和部署期发布参数。这些值通常来自命令行参数或编排系统，而不是应用 YAML。
 type RunOptions struct {
+	// ObserveInstance 在服务发现就绪后、依赖它的组件启动前调用一次，传入已登记的进程 ID 和服务名副本。
+	// 未启用发现时不调用。返回错误触发启动回滚，观测资源由进程入口收尾。
+	ObserveInstance func(instanceID string, services []string) error
 	// Services 是本进程需要启动的 L4 服务选择表达式。
 	Services []string
 	// InstanceVersion 是当前实例发布的代码或镜像版本。
@@ -193,6 +198,9 @@ func (config DelayTaskConfig) validate() error {
 }
 
 func (config SchedulerConfig) validate() error {
+	if config.Concurrency < 0 {
+		return fmt.Errorf("framework: scheduler concurrency must be greater than or equal to 0")
+	}
 	if config.BatchSize < 0 {
 		return fmt.Errorf("framework: scheduler batch size must be greater than or equal to 0")
 	}
@@ -225,6 +233,7 @@ func (config RuntimeConfig) storageOptions() storageOptions {
 		DelayTaskPrefix:          config.DelayTask.Prefix,
 		DelayTaskBuckets:         config.DelayTask.Buckets,
 		DelayTaskLease:           config.DelayTask.Lease,
+		SchedulerConcurrency:     config.Scheduler.Concurrency,
 		SchedulerBatchSize:       config.Scheduler.BatchSize,
 		SchedulerPoll:            config.Scheduler.PollInterval,
 		SchedulerRetryInitial:    config.Scheduler.RetryInitial,

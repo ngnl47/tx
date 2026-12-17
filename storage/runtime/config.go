@@ -3,11 +3,13 @@ package runtime
 import (
 	"errors"
 	"reflect"
+
+	"github.com/ngnl47/tx/internal/storagefailure"
 )
 
 var (
 	// ErrStorageUnavailable 表示目标存储后端当前不可用。
-	ErrStorageUnavailable = errors.New("storage runtime: storage unavailable")
+	ErrStorageUnavailable = storagefailure.ErrUnavailable
 	// ErrNotConfigured 表示调用方尚未装配对应存储能力。
 	ErrNotConfigured = errors.New("storage runtime: storage is not configured")
 	// ErrWorkerNotConfigured 表示 Fusion 延迟任务消费者尚未装配。

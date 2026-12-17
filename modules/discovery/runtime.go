@@ -23,6 +23,7 @@ type Runtime struct {
 	// Watch 就绪通知与最终错误分别同步。
 	watchMu      sync.Mutex
 	watchReady   bool
+	watchErrors  uint64
 	watchChanged chan struct{}
 
 	done     chan struct{}
@@ -142,11 +143,10 @@ func (runtime *Runtime) Watch(ctx context.Context) error {
 		return errors.New("discovery runtime: dependencies are not configured")
 	}
 	for {
-		err := runtime.watchOnce(ctx)
+		runtime.watchOnce(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		txlog.ErrorContext(ctx, "service discovery watch interrupted; rebuilding snapshot", "err", err)
 		timer := time.NewTimer(runtimeWatchRetryDelay)
 		select {
 		case <-ctx.Done():
@@ -167,29 +167,49 @@ func (runtime *Runtime) watchOnce(ctx context.Context) error {
 	services := NewServiceDirectory()
 	services.publish = func(values []Instance) error {
 		runtime.watchMu.Lock()
-		defer runtime.watchMu.Unlock()
 		if !active || ctx.Err() != nil {
+			runtime.watchMu.Unlock()
 			return context.Canceled
 		}
 		if err := runtime.directory.Replace(values); err != nil {
+			runtime.watchMu.Unlock()
 			return err
 		}
+		recovered := !runtime.watchReady && runtime.watchErrors > 0
 		if !runtime.watchReady {
 			runtime.watchReady = true
 			close(runtime.watchChanged)
 			runtime.watchChanged = make(chan struct{})
+		}
+		runtime.watchMu.Unlock()
+		if recovered {
+			txlog.InfoContext(ctx, "service discovery watch recovered", "members", len(values))
 		}
 		return nil
 	}
 	err := runtime.registry.Watch(ctx, services)
 	runtime.watchMu.Lock()
 	active = false
+	interrupted := ctx.Err() == nil
+	if interrupted {
+		runtime.watchErrors++
+	}
 	runtime.watchReady = false
 	runtime.directory.Invalidate()
 	close(runtime.watchChanged)
 	runtime.watchChanged = make(chan struct{})
 	runtime.watchMu.Unlock()
+	if interrupted {
+		txlog.WarnContext(ctx, "service discovery watch interrupted; rebuilding snapshot", "err", err)
+	}
 	return err
+}
+
+// WatchSnapshot 返回当前目录是否有效及累计异常轮次。首次同步后仍可能再次失效。
+func (runtime *Runtime) WatchSnapshot() (ready bool, failures uint64) {
+	runtime.watchMu.Lock()
+	defer runtime.watchMu.Unlock()
+	return runtime.watchReady, runtime.watchErrors
 }
 
 // WaitReady 等待当前有效 Watch 轮次的成员快照就绪。

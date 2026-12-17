@@ -1,7 +1,9 @@
 package tests
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"path/filepath"
 	"runtime"
@@ -10,30 +12,64 @@ import (
 	"testing"
 
 	txlog "github.com/ngnl47/tx/log"
+	"go.opentelemetry.io/otel/trace"
 )
 
+func TestLogTraceCorrelation(t *testing.T) {
+	var buf bytes.Buffer
+	txlog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { txlog.SetDefault(nil) })
+	named := txlog.NewLogger("rank")
+	for _, flags := range []trace.TraceFlags{trace.FlagsSampled, 0} {
+		sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: flags})
+		ctx := trace.ContextWithSpanContext(t.Context(), sc)
+		buf.Reset()
+		txlog.WarnContext(ctx, "warn", "trace_id", "payload", "level", 13)
+		named.ErrorContext(ctx, "error", "logger", "caller")
+		txlog.InfoContext(ctx, "info")
+		txlog.Error("background")
+		dec := json.NewDecoder(&buf)
+		for _, msg := range []string{"warn", "error", "info", "background"} {
+			var event map[string]any
+			if err := dec.Decode(&event); err != nil || event["msg"] != msg {
+				t.Fatalf("解码日志 %v %v", event, err)
+			}
+			if msg == "info" || msg == "background" {
+				if event["trace_id"] != nil || event["span_id"] != nil || event["trace_sampled"] != nil {
+					t.Errorf("不应关联 %v", event)
+				}
+				continue
+			}
+			if event["trace_id"] != sc.TraceID().String() || event["span_id"] != sc.SpanID().String() || event["trace_sampled"] != sc.IsSampled() {
+				t.Errorf("没有保留现有链路身份和采样决定 %v", event)
+			}
+			attrs, _ := event["attrs"].(map[string]any)
+			if msg == "warn" && (attrs["trace_id"] != "payload" || attrs["level"] != float64(13)) || msg == "error" && (event["logger"] != "rank" || attrs["logger"] != "caller") {
+				t.Errorf("调用方字段越界 %v", event)
+			}
+		}
+	}
+}
+
 func TestLogDefaultLoggerCanBeReplaced(t *testing.T) {
-	handler := &recordingSlogHandler{}
-	txlog.SetDefault(slog.New(handler))
+	var output bytes.Buffer
+	txlog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
 	defer txlog.SetDefault(nil)
-
-	txlog.Default().Error("save failed", slog.Int64("id", 1001), slog.String("err", "temporary"))
-
-	records := handler.Records()
-	if len(records) != 1 {
-		t.Fatalf("records = %#v, want one", records)
-	}
-	record := records[0]
-	if record.Level != slog.LevelError || record.Message != "save failed" {
-		t.Fatalf("record = %#v, want error save failed", record)
-	}
-	if !recordHasInt64Attr(record, "id", 1001) || !recordHasStringAttr(record, "err", "temporary") {
-		t.Fatalf("record attrs = %#v", recordAttrs(record))
-	}
-
+	saved := txlog.Default()
 	txlog.SetDefault(nil)
 	if txlog.Default() == nil {
-		t.Fatalf("default logger is nil after reset")
+		t.Fatal("重置后缺少默认记录器")
+	}
+	txlog.SetDefault(saved)
+	txlog.Default().Error("save failed", slog.Int64("id", 1001), slog.String("err", "temporary"))
+
+	var event map[string]any
+	if err := json.Unmarshal(output.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	attrs, _ := event["attrs"].(map[string]any)
+	if event["level"] != "ERROR" || event["msg"] != "save failed" || attrs["id"] != float64(1001) || attrs["err"] != "temporary" {
+		t.Fatalf("恢复默认记录器后属性层级错误 %s", output.String())
 	}
 }
 
@@ -63,36 +99,31 @@ func TestLogPackageLevelShortcutsUseDefaultLogger(t *testing.T) {
 
 func TestLogNamedLoggerUsesCurrentDefaultLogger(t *testing.T) {
 	roleLog := txlog.NewLogger("role")
-	firstHandler := &recordingSlogHandler{}
-	secondHandler := &recordingSlogHandler{}
+	var first, second bytes.Buffer
 	defer txlog.SetDefault(nil)
 
-	txlog.SetDefault(slog.New(firstHandler))
-	roleLog.Info("role loaded", "id", int64(1001))
+	txlog.SetDefault(slog.New(slog.NewJSONHandler(&first, nil)))
+	roleLog.Info("role loaded", "id", int64(1001), "logger", "payload")
+	txlog.SetDefault(slog.New(slog.NewJSONHandler(&second, nil)))
+	roleLog.ErrorContext(t.Context(), "role save failed", "id", int64(1002), "logger", "payload")
 
-	txlog.SetDefault(slog.New(secondHandler))
-	roleLog.ErrorContext(context.Background(), "role save failed", "id", int64(1002))
-
-	firstRecords := firstHandler.Records()
-	if len(firstRecords) != 1 {
-		t.Fatalf("first records = %#v, want one", firstRecords)
-	}
-	first := firstRecords[0]
-	if first.Level != slog.LevelInfo || first.Message != "role loaded" ||
-		!recordHasStringAttr(first, "logger", "role") ||
-		!recordHasInt64Attr(first, "id", 1001) {
-		t.Fatalf("first record = %#v attrs=%#v", first, recordAttrs(first))
-	}
-
-	secondRecords := secondHandler.Records()
-	if len(secondRecords) != 1 {
-		t.Fatalf("second records = %#v, want one", secondRecords)
-	}
-	second := secondRecords[0]
-	if second.Level != slog.LevelError || second.Message != "role save failed" ||
-		!recordHasStringAttr(second, "logger", "role") ||
-		!recordHasInt64Attr(second, "id", 1002) {
-		t.Fatalf("second record = %#v attrs=%#v", second, recordAttrs(second))
+	for _, want := range []struct {
+		output     *bytes.Buffer
+		level, msg string
+		id         int64
+	}{
+		{&first, "INFO", "role loaded", 1001},
+		{&second, "ERROR", "role save failed", 1002},
+	} {
+		var event map[string]any
+		if err := json.Unmarshal(want.output.Bytes(), &event); err != nil {
+			t.Fatal(err)
+		}
+		attrs, _ := event["attrs"].(map[string]any)
+		if event["level"] != want.level || event["msg"] != want.msg || event["logger"] != "role" ||
+			attrs["id"] != float64(want.id) || attrs["logger"] != "payload" {
+			t.Fatalf("命名记录器的输出或属性错误 %s", want.output.String())
+		}
 	}
 }
 
@@ -176,4 +207,19 @@ func recordAttrs(record slog.Record) []slog.Attr {
 		return true
 	})
 	return attrs
+}
+
+// 邮箱在构造逐消息的调试属性前检查级别。装配后的快路径应复用同一记录器。
+func TestLogDisabledDebugCheck(t *testing.T) {
+	var output bytes.Buffer
+	txlog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	t.Cleanup(func() { txlog.SetDefault(nil) })
+	ctx := t.Context()
+	if n := testing.AllocsPerRun(100, func() {
+		if txlog.Default().Enabled(ctx, slog.LevelDebug) {
+			t.Fatal("Info 不应启用 Debug")
+		}
+	}); n != 0 {
+		t.Fatalf("关闭 Debug 时每次级别判断分配 %v 次", n)
+	}
 }

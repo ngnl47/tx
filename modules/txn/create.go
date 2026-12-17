@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/ngnl47/tx/storage"
 )
 
 // ErrInactive 表示操作仍携带已经结束的事务上下文，不能退回普通存储写入。
@@ -33,7 +35,7 @@ type creation struct {
 }
 
 // Create 将新根对象登记到当前 Procedure，成功只表示待提交，不立即写入存储。
-// 必须通过绑定唯一缓存和 WriteBack 的 Runtime 执行，不支持普通 Run 或结束后的 ctx。
+// 由宿主选择同步 Fusion 或缓存与 WriteBack，普通 Run 不支持创建。
 func Create(ctx context.Context, value any) error {
 	tx, active := FromContext(ctx)
 	if !active {
@@ -43,7 +45,7 @@ func Create(ctx context.Context, value any) error {
 	if !ok || isNil(lockable) {
 		return errors.New("transaction: creation requires a StoreProvider root")
 	}
-	if tx.creator == nil {
+	if tx.creator == nil && tx.fusion == nil {
 		return errors.New("transaction: creation participant is not bound")
 	}
 	return tx.Call(createProcedureCall{value: lockable, original: value})
@@ -57,6 +59,25 @@ type createProcedureCall struct {
 func (p createProcedureCall) Locks(context.Context) (Lockeys, error) { return Locks(p.value), nil }
 func (p createProcedureCall) Process(tx *Tx) error {
 	target := p.value.StoreTarget()
+	if tx.fusion != nil {
+		root, ok := p.value.(FusionRoot)
+		store, persistent := target.Store.(storage.ChangeStore)
+		if !ok || !persistent {
+			return ErrProcedureRequired
+		}
+		if _, exists := tx.stores[target.Key]; exists {
+			return fmt.Errorf("transaction: record already enlisted: %s", target.Key)
+		}
+		if err := tx.fusion.bind(store.TypeSpec(), store.RecordKey(), root.FusionDomain()); err != nil {
+			return err
+		}
+		target.localRoot = root
+		if err := tx.enlist(target, true); err != nil {
+			return err
+		}
+		tx.creations = append(tx.creations, creation{value: root, target: target})
+		return nil
+	}
 	for _, entry := range tx.creations {
 		if entry.target.Key == target.Key {
 			return fmt.Errorf("transaction: duplicate creation %s", target.Key)
@@ -85,8 +106,10 @@ func (tx *Tx) validateCreations() error {
 		if current.Key != entry.target.Key || current.Lock != entry.target.Lock || !sameStore(current.Store, entry.target.Store) {
 			return fmt.Errorf("transaction: created root identity changed: %s", entry.target.Key)
 		}
-		if err := entry.reservation.Validate(); err != nil {
-			return err
+		if entry.reservation != nil {
+			if err := entry.reservation.Validate(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

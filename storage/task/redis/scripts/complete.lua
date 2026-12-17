@@ -13,6 +13,7 @@ local pendingKey = KEYS[6]
 
 local taskKey = ARGV[1]
 local token = ARGV[2]
+local followup = ARGV[3]
 
 if redis.call("hget", tokenKey, taskKey) ~= token then
 	return RESULT_STALE
@@ -20,15 +21,19 @@ end
 
 redis.call("zrem", busyKey, taskKey)
 redis.call("hdel", tokenKey, taskKey)
-local pendingDue = redis.call("zscore", pendingKey, taskKey)
-if pendingDue then
-	redis.call("zrem", pendingKey, taskKey)
-	redis.call("zadd", dueKey, pendingDue, taskKey)
-	redis.call("hdel", attemptsKey, taskKey)
-	return RESULT_OK
-end
-
-redis.call("zrem", dueKey, taskKey)
-redis.call("hdel", payloadKey, taskKey)
 redis.call("hdel", attemptsKey, taskKey)
+-- 执行期间的新登记已同时写入载荷和 pending，优先保留这对值。
+local due = redis.call("zscore", pendingKey, taskKey)
+if due then
+	redis.call("zrem", pendingKey, taskKey)
+elseif followup ~= "" then
+	due = followup
+	redis.call("hset", payloadKey, taskKey, due)
+end
+if due then
+	redis.call("zadd", dueKey, due, taskKey)
+else
+	redis.call("zrem", dueKey, taskKey)
+	redis.call("hdel", payloadKey, taskKey)
+end
 return RESULT_OK

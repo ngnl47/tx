@@ -60,10 +60,15 @@ func TestCreateSavepointAndExpiredContext(t *testing.T) {
 	var retained context.Context
 	childErr := errors.New("child")
 	p := &createProcedure{root: creationValue{id: "root"}}
+	loaded := &creationValue{id: "loaded"}
 	p.fn = func(tx *Tx) error {
 		retained = tx.Context()
 		if err := tx.Do(func(tx *Tx) error {
 			if err := Create(tx.Context(), &creationValue{id: "child"}); err != nil {
+				return err
+			}
+			// 创建撤销后，晚于它登记的普通对象仍属于根事务。
+			if err := tx.Enlist(loaded.StoreTarget()); err != nil {
 				return err
 			}
 			return childErr
@@ -72,6 +77,9 @@ func TestCreateSavepointAndExpiredContext(t *testing.T) {
 		}
 		if !participant.resources[0].aborted {
 			t.Fatal("child reservation leaked")
+		}
+		if err := tx.Enlist(loaded.StoreTarget()); err != nil || loaded.store.recorder == nil {
+			t.Fatal("子回滚破坏后续对象登记", err)
 		}
 		return Create(tx.Context(), &creationValue{id: "kept"})
 	}

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/ngnl47/tx/internal/storagefailure"
 	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/meta"
 	"github.com/ngnl47/tx/modules/txn"
 	txstorage "github.com/ngnl47/tx/storage"
 	txfusion "github.com/ngnl47/tx/storage/fusion"
 	txmongo "github.com/ngnl47/tx/storage/mongo"
+	txredis "github.com/ngnl47/tx/storage/redis"
 	"github.com/ngnl47/tx/storage/task"
 )
 
@@ -84,6 +86,10 @@ type healthAwareDelayHandler struct {
 	next    txfusion.DelayTaskHandler
 }
 
+func (handler healthAwareDelayHandler) HasDirtyIndex() bool {
+	return handler.storage != nil && handler.storage.fusion.Indexed != nil
+}
+
 func (handler healthAwareDelayHandler) HandleDelayTask(ctx context.Context, item task.DelayTask) error {
 	if handler.next == nil {
 		return ErrWorkerNotConfigured
@@ -91,6 +97,34 @@ func (handler healthAwareDelayHandler) HandleDelayTask(ctx context.Context, item
 	err := handler.next.HandleDelayTask(ctx, item)
 	handler.storage.observeStorageError(err)
 	return err
+}
+
+// ReportTaskFailure 只认领已有闸门取证或能按次计数的故障。独立宿主不能假设已有指标。
+func (handler healthAwareDelayHandler) ReportTaskFailure(err error) bool {
+	if _, ok := handler.storage.unavailableBackend(err); ok {
+		return storagefailure.Shared(err)
+	}
+	stats := handler.storage.FusionStats()
+	if stats == nil {
+		return false
+	}
+	switch {
+	case errors.Is(err, txredis.ErrRecordLockTimeout):
+		stats.LockTimeouts.Add(1)
+	case errors.Is(err, txmongo.ErrVersionConflict):
+		stats.VersionConflicts.Add(1)
+	default:
+		return false
+	}
+	return true
+}
+
+// ObserveSaveError 仅将共享 Save 的续排结算故障计入业务存储健康状态。
+func (handler healthAwareDelayHandler) ObserveSaveError(err error) {
+	if handler.storage != nil && handler.storage.indexed != nil && handler.storage.indexed.dedicated != nil {
+		return
+	}
+	handler.storage.observeStorageError(err)
 }
 
 type guardedReader struct {
@@ -171,6 +205,14 @@ func (s *Runtime) guardReader(mode meta.StorageMode, next txstorage.DocumentLoad
 	return reader
 }
 
+// AdmissionBlocked 读取已装配后端的准入状态，不执行探测，也不代表外部服务的存活状态。
+func (s *Runtime) AdmissionBlocked(backend txstorage.Backend) bool {
+	s.healthMu.RLock()
+	defer s.healthMu.RUnlock()
+	return backend == txstorage.BackendRedis && s.redisHealthErr != nil ||
+		backend == txstorage.BackendMongo && s.mongoHealthErr != nil
+}
+
 func (s *Runtime) requireStorageMode(mode meta.StorageMode) error {
 	if s == nil {
 		return ErrNotConfigured
@@ -202,20 +244,24 @@ func unavailableBackendError(backend txstorage.Backend, err error) error {
 	return fmt.Errorf("%w: %s: %v", ErrStorageUnavailable, backend, err)
 }
 
-func (s *Runtime) observeStorageError(err error) {
+func (s *Runtime) unavailableBackend(err error) (txstorage.Backend, bool) {
 	if s == nil || err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return
+		return txstorage.BackendUnknown, false
 	}
-	backend, ok := txstorage.BackendFromError(err)
-	if !ok {
-		return
-	}
-	s.markBackendUnavailable(backend, err)
+	return txstorage.BackendFromError(err)
 }
 
-func (s *Runtime) markBackendUnavailable(backend txstorage.Backend, err error) {
+func (s *Runtime) observeStorageError(err error) {
+	// 业务请求可能同时失败，只在首次阻断时取证。定期探测另行记录当前原因。
+	if backend, ok := s.unavailableBackend(err); ok && s.markBackendUnavailable(backend, err) {
+		txlog.Warn("storage backend became unavailable", "backend", backend.String(), "err", err)
+	}
+}
+
+// markBackendUnavailable 返回本次失败是否刚刚关闭准入。
+func (s *Runtime) markBackendUnavailable(backend txstorage.Backend, err error) bool {
 	if s == nil || err == nil {
-		return
+		return false
 	}
 	s.healthMu.Lock()
 	var previous error
@@ -230,13 +276,10 @@ func (s *Runtime) markBackendUnavailable(backend txstorage.Backend, err error) {
 		s.mongoHealthGen++
 	default:
 		s.healthMu.Unlock()
-		return
+		return false
 	}
 	s.healthMu.Unlock()
-
-	if previous == nil {
-		txlog.Warn("storage backend became unavailable", "backend", backend.String(), "err", err)
-	}
+	return previous == nil
 }
 
 func (s *Runtime) backendHealthGeneration(backend txstorage.Backend) uint64 {

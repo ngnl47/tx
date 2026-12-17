@@ -60,6 +60,13 @@ func (handler *consoleHandler) Handle(_ context.Context, record slog.Record) err
 		addConsoleAttr(event, handler.groups, attr)
 		return true
 	})
+	source := shortLogSource(record.PC)
+	if record.PC == 0 {
+		if caller, ok := event[slog.SourceKey].(string); ok {
+			source = caller
+			delete(event, slog.SourceKey)
+		}
+	}
 	event["message"] = record.Message
 	payload, encodeErr := json.Marshal(event)
 	if encodeErr != nil {
@@ -71,7 +78,7 @@ func (handler *consoleHandler) Handle(_ context.Context, record slog.Record) err
 	line := fmt.Sprintf("%s [%s] [%s] %s\n",
 		record.Time.Local().Format(consoleTimeLayout),
 		strings.ToUpper(record.Level.String()),
-		shortLogSource(record.PC),
+		source,
 		payload,
 	)
 	handler.state.mu.Lock()
@@ -154,6 +161,10 @@ func replaceJSONLogAttr(groups []string, attr slog.Attr) slog.Attr {
 			attr.Key = "message"
 		case slog.SourceKey:
 			if source, ok := attr.Value.Any().(*slog.Source); ok {
+				// 无 PC 的外部记录由调用方提供 source，省略 slog 的空占位。
+				if source.File == "" {
+					return slog.Attr{}
+				}
 				return slog.String(slog.SourceKey, formatLogSource(source.File, source.Line))
 			}
 		}
@@ -173,6 +184,10 @@ func shortLogSource(pc uintptr) string {
 }
 
 func formatLogSource(file string, line int) string {
+	return shortLogPath(file) + ":" + strconv.Itoa(line)
+}
+
+func shortLogPath(file string) string {
 	file = filepath.ToSlash(file)
-	return path.Base(path.Dir(file)) + "/" + path.Base(file) + ":" + strconv.Itoa(line)
+	return path.Base(path.Dir(file)) + "/" + path.Base(file)
 }

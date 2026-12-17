@@ -7,6 +7,9 @@ import (
 )
 
 var (
+	// ErrCommitUnknown 表示不能确定数据是否写入，须核对结果，禁止自动重投。
+	ErrCommitUnknown = errors.New("storage: commit outcome unknown")
+
 	ErrDeletionPending    = errors.New("storage: deletion pending")
 	ErrMissingValue       = errors.New("storage: missing value")
 	ErrNotExists          = errors.New("storage: not exists")

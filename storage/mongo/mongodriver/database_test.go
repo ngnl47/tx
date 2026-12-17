@@ -129,6 +129,51 @@ func TestDatabaseReserveUsesSingleAtomicFindAndModify(t *testing.T) {
 	})
 }
 
+func TestDatabaseReserveConcurrentFirstInsert(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	duplicate := func(field, value string) bson.D {
+		return append(mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 11000, Name: "DuplicateKey"}),
+			bson.E{Key: "keyValue", Value: bson.D{{Key: field, Value: value}}})
+	}
+	conflict := duplicate("_id", "role_id")
+	mt.Run("same counter", func(mt *mtest.T) {
+		mt.AddMockResponses(conflict, mtest.CreateSuccessResponse(
+			bson.E{Key: "value", Value: bson.D{{Key: "value", Value: int64(200)}}},
+		))
+		high, err := NewDatabase(mt.DB).Reserve(mt.Context(), "counters", "role_id", 100)
+		if err != nil || high != 200 {
+			mt.Fatalf("Reserve = %d, %v", high, err)
+		}
+		events := mt.GetAllStartedEvents()
+		if len(events) != 2 || !events[0].Command.Lookup("upsert").Boolean() {
+			mt.Fatalf("expected one upsert followed by one update, got %v", events)
+		}
+		cmd := events[1].Command
+		if cmd.Lookup("findAndModify").StringValue() != "counters" || cmd.Lookup("upsert").Boolean() ||
+			!cmd.Lookup("new").Boolean() || cmd.Lookup("writeConcern", "w").StringValue() != "majority" ||
+			cmd.Lookup("query", "_id").StringValue() != "role_id" || cmd.Lookup("update", "$inc", "value").Int64() != 100 ||
+			cmd.Lookup("query", "value", "$gte").Int64() != 0 || cmd.Lookup("query", "value", "$lte").Int64() != math.MaxInt64-100 {
+			mt.Fatalf("unexpected conditional update: %v", cmd)
+		}
+	})
+	timeout := mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 50})
+	for name, responses := range map[string][]bson.D{
+		"other unique index": {duplicate("other", "role_id")},
+		"other counter":      {duplicate("_id", "other")},
+		"timeout":            {timeout},
+		"write concern":      {mtest.CreateWriteConcernErrorResponse(mtest.WriteConcernError{Code: 64})},
+		"update timeout":     {conflict, timeout},
+	} {
+		mt.Run(name, func(mt *mtest.T) {
+			mt.AddMockResponses(responses...)
+			high, err := NewDatabase(mt.DB).Reserve(mt.Context(), "counters", "role_id", 100)
+			if high != 0 || err == nil || len(mt.GetAllStartedEvents()) != len(responses) {
+				mt.Fatalf("Reserve = %d, %v, commands = %d", high, err, len(mt.GetAllStartedEvents()))
+			}
+		})
+	}
+}
+
 func TestDurableUpdateUsesMajorityJournal(t *testing.T) {
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
 	mt.Run("durable update", func(mt *mtest.T) {

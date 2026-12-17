@@ -39,13 +39,14 @@ type documentPatchOperation struct {
 // BuildDocumentPatches 按 Redis string/subKey 模型把规范化变更流
 // 分组成 JSON 文档 patch。Redis 边界当前选择 JSON 字段名。
 func BuildDocumentPatches(spec meta.TypeSpec, source change.Source, resolver change.FieldNameResolver, values change.ValueResolver) (map[string]DocumentPatch, error) {
-	return buildDocumentPatches(spec, source, resolver, values)
-}
-
-func buildDocumentPatches(spec meta.TypeSpec, source change.Source, resolver change.FieldNameResolver, values change.ValueResolver) (map[string]DocumentPatch, error) {
 	if err := change.ValidateSource(source); err != nil {
 		return nil, err
 	}
+	return buildDocumentPatches(spec, source, resolver, values)
+}
+
+// 公开入口在首次访问变更源前完成 ValidateSource。
+func buildDocumentPatches(spec meta.TypeSpec, source change.Source, resolver change.FieldNameResolver, values change.ValueResolver) (map[string]DocumentPatch, error) {
 	out := map[string]DocumentPatch{}
 	err := source.VisitChanges(change.VisitorFunc(func(path change.Path, op change.Op) error {
 		if !path.Valid() {
@@ -77,6 +78,8 @@ func buildDocumentPatches(spec meta.TypeSpec, source change.Source, resolver cha
 		}
 		switch op {
 		case change.OpClear:
+			// 空对象参与递归合并会留下旧条目。Clear 必须按路径覆盖整个容器。
+			patch.Mode = documentPatchModeOperations
 			value, ok := change.ResolveClearValue(values, path)
 			if !ok {
 				return fmt.Errorf("redis: cannot resolve clear value for path %s", jsonPath)
@@ -172,7 +175,7 @@ func buildReplaceDocumentPatches(spec meta.TypeSpec, doc map[string]any) map[str
 	}
 	for _, suffix := range redisSubKeySuffixes(spec) {
 		if _, ok := out[suffix]; !ok {
-			// 完整替换未包含的已知 subKey 必须删除，避免旧子文档在后续读取时回流。
+			// 未包含的已知子文档也要覆盖。索引式 Fusion 保留 {}，避免把缺键当作空字段。
 			out[suffix] = DocumentPatch{Mode: documentPatchModeReplace}
 		}
 	}
@@ -358,87 +361,52 @@ func redisSubKeySuffixes(spec meta.TypeSpec) []string {
 	return suffixes
 }
 
-func redisReadKeys(spec meta.TypeSpec, prefix string, fields []string) []string {
-	keys := []string{}
-	// Fusion 的主文档还承载删除意图，投影也必须读取。
-	includeMain := len(fields) == 0 || spec.Storage.Mode == meta.StorageModeFusion
-	subKeys := map[string]struct{}{}
-	if len(fields) == 0 {
-		for field, fieldSpec := range spec.Fields {
-			if field == "" || fieldSpec.Redis == nil || fieldSpec.Redis.Ignore || fieldSpec.Redis.SubKey == "" {
-				continue
-			}
-			subKeys[fieldSpec.Redis.SubKey] = struct{}{}
-		}
-	} else {
-		for _, field := range fields {
-			suffix, ignore := redisDocumentSuffix(spec, field)
-			if ignore {
-				continue
-			}
-			if suffix == "" {
-				includeMain = true
-				continue
-			}
-			subKeys[suffix] = struct{}{}
-		}
-	}
-	if includeMain {
-		keys = append(keys, prefix)
-	}
-	suffixes := make([]string, 0, len(subKeys))
-	for suffix := range subKeys {
-		suffixes = append(suffixes, suffix)
-	}
-	sort.Strings(suffixes)
-	for _, suffix := range suffixes {
-		keys = append(keys, prefix+":"+suffix)
-	}
-	return keys
-}
-
-type redisBatchPlan struct {
+type redisReadPlan struct {
 	includeMain bool
 	subKeys     []string
 }
 
-func (p redisBatchPlan) step() int {
+func (p redisReadPlan) step() int {
 	if p.includeMain {
 		return 1 + len(p.subKeys)
 	}
 	return len(p.subKeys)
 }
 
-func redisBatchReadPlan(spec meta.TypeSpec, fields []string) redisBatchPlan {
-	// Fusion 的主文档还承载删除意图，投影也必须读取。
-	includeMain := len(fields) == 0 || spec.Storage.Mode == meta.StorageModeFusion
-	subKeys := map[string]struct{}{}
+func (p redisReadPlan) appendKeys(keys []string, prefix string) []string {
+	if p.includeMain {
+		keys = append(keys, prefix)
+	}
+	for _, suffix := range p.subKeys {
+		keys = append(keys, prefix+":"+suffix)
+	}
+	return keys
+}
+
+// 单读、批读和整根提交共用同一子键布局。Fusion 投影还要读取主键上的删除意图。
+func planRedisRead(spec meta.TypeSpec, fields []string) redisReadPlan {
 	if len(fields) == 0 {
-		for field, fieldSpec := range spec.Fields {
-			if field == "" || fieldSpec.Redis == nil || fieldSpec.Redis.Ignore || fieldSpec.Redis.SubKey == "" {
-				continue
-			}
-			subKeys[fieldSpec.Redis.SubKey] = struct{}{}
+		return redisReadPlan{includeMain: true, subKeys: redisSubKeySuffixes(spec)}
+	}
+	includeMain := spec.Storage.Mode == meta.StorageModeFusion
+	subKeys := map[string]struct{}{}
+	for _, field := range fields {
+		suffix, ignore := redisDocumentSuffix(spec, field)
+		if ignore {
+			continue
 		}
-	} else {
-		for _, field := range fields {
-			suffix, ignore := redisDocumentSuffix(spec, field)
-			if ignore {
-				continue
-			}
-			if suffix == "" {
-				includeMain = true
-				continue
-			}
-			subKeys[suffix] = struct{}{}
+		if suffix == "" {
+			includeMain = true
+			continue
 		}
+		subKeys[suffix] = struct{}{}
 	}
 	suffixes := make([]string, 0, len(subKeys))
 	for suffix := range subKeys {
 		suffixes = append(suffixes, suffix)
 	}
 	sort.Strings(suffixes)
-	return redisBatchPlan{includeMain: includeMain, subKeys: suffixes}
+	return redisReadPlan{includeMain: includeMain, subKeys: suffixes}
 }
 
 func setPathValue(doc map[string]any, path change.DocumentPath, value any) {

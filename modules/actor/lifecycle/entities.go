@@ -11,6 +11,7 @@ import (
 	"github.com/dobyte/due/v2/cluster/node"
 	dueerrors "github.com/dobyte/due/v2/errors"
 	"github.com/ngnl47/tx/log"
+	"github.com/ngnl47/tx/metrics"
 )
 
 // Actor 提供生成 Handler 的登记和本次激活的本地投递；原生 Actor 也满足此接口。
@@ -26,6 +27,7 @@ type Entities struct {
 	kind      string
 	authorize func(context.Context, int64) error
 	bind      func(Actor, int64)
+	metrics   *metrics.ActorLifecycle
 
 	mu      sync.Mutex // 仅保护激活与准入决定，不持锁执行 Handler 或等待邮箱。
 	actors  map[int64]*activation
@@ -42,6 +44,7 @@ type activation struct {
 // New 登记一种原生 Actor；authorize 仅在冷准备前检查宿主。
 func New(p *node.Proxy, kind string, authorize func(context.Context, int64) error, bind func(Actor, int64)) *Entities {
 	e := &Entities{proxy: p, kind: kind, authorize: authorize, bind: bind, actors: make(map[int64]*activation)}
+	e.metrics = metrics.BindActorLifecycle(p.GetName(), kind)
 	p.AddHookListener(cluster.Close, func(*node.Proxy) { e.close() })
 	return e
 }
@@ -88,6 +91,7 @@ func (e *Entities) prepare(ctx context.Context, uid int64) (*activation, error) 
 		return nil, err
 	}
 	e.actors[uid] = a
+	e.metrics.Activated()
 	log.Debug(fmt.Sprintf("actor activation kind=%s uid=%d state=ready", e.kind, uid))
 	return a, nil
 }
@@ -139,6 +143,7 @@ func (e *Entities) destroy(a *activation) {
 	}
 	a.actor.Destroy()
 	delete(e.actors, a.uid)
+	e.metrics.Removed()
 	log.Debug(fmt.Sprintf("actor activation kind=%s uid=%d state=unloaded", e.kind, a.uid))
 }
 func (e *Entities) close() {

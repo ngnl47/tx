@@ -52,11 +52,7 @@ func TestBackfillLuaScriptUsesAtomicMissingDocumentProtocol(t *testing.T) {
 }
 
 func TestUpdateLuaScriptNamesProtocolValues(t *testing.T) {
-	updateBody, err := luaScripts.ReadFile("scripts/update_document.lua")
-	if err != nil {
-		t.Fatalf("ReadFile update script returned error: %v", err)
-	}
-	text := string(updateBody)
+	text := updateDocumentScript
 	for _, want := range []string{
 		"local FLAG_TRUE = \"1\"",
 		"local RESULT_NOT_EXISTS = \"ne\"",
@@ -74,11 +70,7 @@ func TestUpdateLuaScriptNamesProtocolValues(t *testing.T) {
 }
 
 func TestUpdateLuaScriptKeepsExplicitEmptyDocuments(t *testing.T) {
-	updateBody, err := luaScripts.ReadFile("scripts/update_document.lua")
-	if err != nil {
-		t.Fatalf("ReadFile update script returned error: %v", err)
-	}
-	text := string(updateBody)
+	text := updateDocumentScript
 	for _, want := range []string{
 		"local keep_empty = {}",
 		"keep_empty[full_key] = true",
@@ -91,11 +83,7 @@ func TestUpdateLuaScriptKeepsExplicitEmptyDocuments(t *testing.T) {
 }
 
 func TestUpdateLuaScriptRejectsExistingNonObjectPathNodes(t *testing.T) {
-	updateBody, err := luaScripts.ReadFile("scripts/update_document.lua")
-	if err != nil {
-		t.Fatalf("ReadFile update script returned error: %v", err)
-	}
-	text := string(updateBody)
+	text := updateDocumentScript
 	for _, want := range []string{
 		"cjson.decode_array_with_array_mt(true)",
 		"local function is_object(v)",
@@ -110,11 +98,7 @@ func TestUpdateLuaScriptRejectsExistingNonObjectPathNodes(t *testing.T) {
 }
 
 func TestUpdateLuaScriptKeepsVersionKeyLifecycleInSync(t *testing.T) {
-	updateBody, err := luaScripts.ReadFile("scripts/update_document.lua")
-	if err != nil {
-		t.Fatalf("ReadFile update script returned error: %v", err)
-	}
-	text := string(updateBody)
+	text := updateDocumentScript
 	for _, want := range []string{
 		"redis.call(\"pexpire\", vkey, ttl)",
 		"redis.call(\"persist\", vkey)",

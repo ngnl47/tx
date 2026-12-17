@@ -3,6 +3,7 @@ package fusion
 import "errors"
 
 var (
+	ErrSaveRequeue                        = errors.New("fusion: requeue changed record")
 	ErrTaskBackendNotConfigured           = errors.New("fusion: delayed task backend is not configured")
 	ErrTaskHandlerNotConfigured           = errors.New("fusion: delayed task handler is not configured")
 	ErrSchedulerContextNotConfigured      = errors.New("fusion: scheduler lifecycle context is not configured")

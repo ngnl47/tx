@@ -33,7 +33,9 @@ func TestConfigureLoggerUsesLevelAndFormat(t *testing.T) {
 	if err := json.Unmarshal([]byte(match[1]), &event); err != nil {
 		t.Fatalf("decode console event: %v", err)
 	}
-	if event["message"] != "visible warn" || event["role_id"] != float64(1001) || event["error"] != "database unavailable" {
+	attrs, _ := event["attrs"].(map[string]any)
+	if event["message"] != "visible warn" || event["logger"] != "worker" ||
+		attrs["role_id"] != float64(1001) || attrs["error"] != "database unavailable" || attrs["message"] != "payload" {
 		t.Fatalf("console event = %#v", event)
 	}
 }
@@ -44,7 +46,7 @@ func TestConfigureLoggerUsesJSONLines(t *testing.T) {
 		t.Fatalf("configureLogger returned error: %v", err)
 	}
 	t.Cleanup(func() { txlog.SetDefault(nil) })
-	txlog.Debug("visible debug", "role_id", int64(1001), "error", errors.New("database unavailable"))
+	txlog.Debug("visible debug", "level", 13, "msg", "details", "attrs", true, "error", errors.New("database unavailable"))
 
 	lines := strings.Split(strings.TrimSuffix(output.String(), "\n"), "\n")
 	if len(lines) != 1 {
@@ -54,7 +56,9 @@ func TestConfigureLoggerUsesJSONLines(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &event); err != nil {
 		t.Fatalf("decode JSON log: %v", err)
 	}
-	if event["level"] != "DEBUG" || event["message"] != "visible debug" || event["role_id"] != float64(1001) || event["error"] != "database unavailable" {
+	attrs, _ := event["attrs"].(map[string]any)
+	if event["level"] != "DEBUG" || event["message"] != "visible debug" || attrs["level"] != float64(13) ||
+		attrs["msg"] != "details" || attrs["attrs"] != true || attrs["error"] != "database unavailable" {
 		t.Fatalf("JSON event = %#v", event)
 	}
 	source, ok := event["source"].(string)
@@ -67,7 +71,7 @@ func TestConfigureLoggerUsesJSONLines(t *testing.T) {
 }
 
 func writeConsoleLogForTest() {
-	txlog.Warn("visible warn", "role_id", int64(1001), "error", errors.New("database unavailable"))
+	txlog.NewLogger("worker").Warn("visible warn", "role_id", int64(1001), "error", errors.New("database unavailable"), "message", "payload")
 }
 
 func TestConfigureLoggerRejectsInvalidConfig(t *testing.T) {

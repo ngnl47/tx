@@ -4,14 +4,42 @@
 
 - `Lockey` 表示锁类型、类型顺序和业务键，不持有 Store；`Procedure.Locks` 返回 `Lockeys`。
 - 业务输入以 Go `LockType` 枚举集中定义顺序；值越大先获取，同类整数键按数值排序。GD 使用 `@transaction` 的 `lock` 参数引用常量，不再读取锁顺序 YAML。
-- Store 登记与锁分离：取得对象后登记 undo 和 WriteBack；多个不同 GD 可以共享同一锁，脏状态仍逐对象处理。
-- 已知键在 Process 前预加锁；未知键动态补锁，保留等待图检测及根事务重试。
+- 多个 GD 可以共享同一把锁。每个 Store 独立登记 undo 和提交预留，同一记录不允许换锁或换 Store。
+- 已知键在 Process 前预加锁。未知键动态补锁，保留等待图检测。标准根调用成为死锁受害者时最多重试一次，详见[锁表](lock-registry.md)。
 
 ```text
 Procedure.Locks → 排序取得 Lockeys（无需对象）
-    → Process → Find/Create → 复用或补锁 → 登记 Store
-    → 提交/回滚每个 Store → 释放全部锁 → 完成回调
+    → Process → 完整查询或创建 → 登记 Store
+    → 持锁提交或回滚 → 解绑、解锁 → 业务回调 → OnFinish → 释放本轮引用
 ```
+
+## ST1 根事务内的 GD 访问
+
+根事务的一次执行决定对象使用期，无需创建 EntityCache 或提前加载实体。txgame 的同步角色根使用[生成入口](../../txgame/server/gen/data/gd_role_store.go)，例如在 `Procedure.Process` 中修改角色名称。
+
+```go
+role, found, err := data.FindGDRole(tx.Context(), roleID)
+if err != nil { return err }
+if !found { return storage.ErrNotExists }
+role.Store().SetName(name)
+return nil
+```
+
+[生成访问层](../../txgame/server/gen/data/support_entity_access.go)检查存储权限并通过 [txn.FindFusion](../modules/txn/fusion.go) 绑定一致性域，加载时保留修订。[txn.Find](../modules/txn/find.go) 供通用事务加载完整根使用，不提供同步 Fusion 的修订与提交能力。两者共用以下锁与对象登记流程。
+
+```text
+完整根查询 → 校验活跃事务、记录键 → 按完整类型名 + ID + ShardKey 查本轮登记
+    ├─ 命中 → 校验本轮对象和 Lockey → 复用已持锁的根
+    └─ 未命中 → 预声明锁或动态补锁 → 加载完整根 → 校验身份与锁 → 登记一次
+tx.Call / tx.Do → 共用本轮登记 → 子回滚恢复值和标脏，锁仍由根持有
+独立根 / 死锁重试 / CallAfterCommit → 新的登记表，按需重新加载
+```
+
+- 加载器只返回新建的干净完整根。查询未命中、失败或等待期间取消，不发布对象。不能将投影、共享缓存对象或跨事务保存的引用作为加载结果。事务结束后不得继续使用根和子引用。
+- 根事务成功仅证明对应提交参与者完成。未绑定参与者的 `txn.NewRuntime()` 只做内存事务。内置 WriteBack 拒绝延迟持有 `TransactionLocal()` 目标。txgame 选用 [Fusion 参与者](api-reference.md#fusion-procedure)，根提交等待 Redis 确认。多把本机锁不能放宽同域、同后端和同槽要求。
+- 关闭准入后，已接纳的 Call、Submit 和同步后续过程继续排水，包含加载、回调和使用权清理。等待超时不等于执行结束。同步生成入口见 [ST4](api-reference.md#fusion-procedure)。
+
+`domain` 约束业务一致性范围，`Lockey` 约束本机互斥。示例中的角色按 `RoleID` 定位，另一个背包根按 `ID` 定位并以 `RoleID` 分片，两把锁共用同一个业务域。未命中的完整查询也约束本轮读域。根结束释放私有引用，子过程回滚不会释放已经取得的锁。
 
 ## 本地验收（2026-10-29）
 

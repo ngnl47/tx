@@ -8,6 +8,14 @@ import (
 	"github.com/ngnl47/tx/meta"
 )
 
+// RedisRouteValue 返回带类型的路由值，并说明记录键是否另带分片字段。
+func RedisRouteValue(spec meta.TypeSpec, key RecordKey) (any, bool) {
+	if spec.Redis != nil && routeRequiresShardKey(spec.Redis.Route, spec.Redis.IDField) && key.ShardKey != nil {
+		return key.ShardKey, true
+	}
+	return key.ID, false
+}
+
 // ValidateRecordKey 校验存储操作的稳定记录定位。ID 始终必填；当元数据把
 // routeBy 与 idField 分开时，ShardKey 也必须存在，不能悄悄回退为 ID。
 func ValidateRecordKey(spec meta.TypeSpec, key RecordKey) error {

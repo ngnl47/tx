@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/ngnl47/tx/internal/metricstest"
 	"github.com/ngnl47/tx/modules/tasks"
 )
 
@@ -63,4 +65,23 @@ func TestProcessorWaitsForCompletion(t *testing.T) {
 			}
 		})
 	}
+}
+
+type renewalFailure struct{ taskMessage }
+
+func (*renewalFailure) InProgress() error { return errors.New("renew failed") }
+
+// 续期失败不能冒充业务失败，也不阻止业务完成后确认。
+func TestRenewalFailuresPreserveCompletion(t *testing.T) {
+	metricstest.ExpectIncrease(t, `tx_taskqueue_errors_total{stage="renew"}`, 2)
+	synctest.Test(t, func(t *testing.T) {
+		msg := &renewalFailure{taskMessage{data: []byte("{}")}}
+		p := Processor{Timeout: 5 * time.Second, Handle: func(context.Context, tasks.Message) error {
+			time.Sleep(2500 * time.Millisecond)
+			return nil
+		}}
+		if err := p.Process(t.Context(), msg, time.Second); err != nil || !msg.acked {
+			t.Fatalf("续期失败后处理结果 %v，确认 %v", err, msg.acked)
+		}
+	})
 }

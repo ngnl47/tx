@@ -3,8 +3,12 @@ package call
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/dobyte/due/v2/cluster/node"
+	"github.com/ngnl47/tx/metrics"
+	"github.com/ngnl47/tx/tracing"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Source 是本次调用的可信入口类别，与传输协议和响应出口无关。
@@ -19,6 +23,12 @@ const (
 
 type sourceKey struct{}
 
+// 大厅投递沿用来源键，一次 SetValue 携带跨邮箱的时间点和采样决定。
+type gateEntry struct {
+	received, queued time.Time
+	span             trace.Span
+}
+
 // WithSource 供可信接入建立本次调用来源，保留取消、期限和业务上下文。
 // 不接受客户端正文作为来源；跨进程调用由接收入口重新建立来源。
 func WithSource(ctx context.Context, source Source) context.Context {
@@ -27,7 +37,11 @@ func WithSource(ctx context.Context, source Source) context.Context {
 
 // SourceOf 返回服务端建立的来源；未建立时为零，不默认授予权限。
 func SourceOf(ctx context.Context) Source {
-	source, _ := ctx.Value(sourceKey{}).(Source)
+	v := ctx.Value(sourceKey{})
+	if _, ok := v.(*gateEntry); ok {
+		return Client
+	}
+	source, _ := v.(Source)
 	return source
 }
 
@@ -45,8 +59,10 @@ func RequireSource(ctx context.Context, allowed Source) error {
 // SetValue 使用原生 Context，使 Next 保留来源及原生响应目标。
 func Enter(c node.Context, source Source) error {
 	valid := false
+	var received time.Time
 	switch source {
 	case Client:
+		received = metrics.ActorStart(false)
 		valid = c.GID() != ""
 	case Cluster:
 		valid = c.GID() == "" && c.NID() != ""
@@ -55,6 +71,17 @@ func Enter(c node.Context, source Source) error {
 	}
 	if !valid {
 		return fmt.Errorf("actor: invalid transport identity for source %d", source)
+	}
+	if source == Client {
+		start := tracing.Gate().Start
+		if start != nil || !received.IsZero() {
+			var span trace.Span
+			if start != nil {
+				span = start(c.Context())
+			}
+			c.SetValue(sourceKey{}, &gateEntry{received: received, queued: metrics.ActorStart(span != nil && span.IsRecording()), span: span})
+			return nil
+		}
 	}
 	c.SetValue(sourceKey{}, source)
 	return nil

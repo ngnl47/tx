@@ -25,9 +25,9 @@ func (s *Server) PubRole(ctx context.Context, binding RoleBinding, payload []byt
 }
 
 func (s *Server) broadcastRole(ctx context.Context, roleID int64, expected *RoleBinding, payload []byte) (result BroadcastResult, err error) {
-	started := time.Now()
+	started := txmetrics.StartMsgQPublish()
 	defer func() {
-		txmetrics.RecordMsgQPublish(txmetrics.PublishRole, result.Delivered, time.Since(started), err)
+		txmetrics.FinishMsgQPublish(txmetrics.PublishRole, result.Delivered, started, err)
 	}()
 	if s == nil {
 		return BroadcastResult{}, ErrServerNil

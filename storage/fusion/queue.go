@@ -17,6 +17,8 @@ type DelayedSave struct {
 	Type     meta.TypeRef
 	Key      storage.RecordKey
 	RunAfter time.Duration
+	// DueAt 非零时沿用 Dirty 中登记的绝对到期时间，发布延迟不能重置计时。
+	DueAt time.Time
 }
 
 // DelayedSaveQueue 定义 Fusion 模式使用的延迟保存队列。
@@ -49,17 +51,26 @@ func (q *TaskQueue) Enqueue(ctx context.Context, save DelayedSave) error {
 	if q == nil || isNilFusionDependency(q.backend) {
 		return ErrTaskBackendNotConfigured
 	}
-	item := task.DelayTask{
-		Type:     delayedTaskType(save.Type),
-		ID:       save.Key.ID,
-		ShardKey: save.Key.ShardKey,
-		Action:   delayedSaveAction,
-		DueAt:    q.now().Add(save.RunAfter),
-	}
+	item := save.Task(q.now())
 	if err := task.ValidateDelayTask(item); err != nil {
 		return err
 	}
 	return q.backend.Enqueue(ctx, item)
+}
+
+// Task 在变脏时确定绝对到期时间，排队和补漏均可使用同一记录身份。
+func (save DelayedSave) Task(now time.Time) task.DelayTask {
+	due := save.DueAt
+	if due.IsZero() {
+		due = now.Add(save.RunAfter)
+	}
+	return task.DelayTask{
+		Type:     delayedTaskType(save.Type),
+		ID:       save.Key.ID,
+		ShardKey: save.Key.ShardKey,
+		Action:   delayedSaveAction,
+		DueAt:    due,
+	}
 }
 
 func delayedTaskType(ref meta.TypeRef) string {

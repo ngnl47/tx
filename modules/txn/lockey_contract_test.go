@@ -3,11 +3,13 @@ package txn
 import (
 	"context"
 	"errors"
-	"github.com/ngnl47/tx/change"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ngnl47/tx/change"
+	"github.com/ngnl47/tx/internal/metricstest"
 )
 
 type prelockedProcedure struct {
@@ -141,5 +143,26 @@ func TestDynamicEnlistDeadlockKeepsProcedureTrace(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("未检测到动态补锁环路")
+	}
+}
+
+// 真正的等待环由上面的动态补锁测试覆盖。这里固定连续两轮都选中本事务。
+func TestDeadlockRetryStopsAfterSecondVictim(t *testing.T) {
+	metricstest.ExpectIncrease(t, `tx_procedure_deadlock_retries_total`, 2)
+	lock := NewLockey("RoleLock", 1, 1001)
+	for _, call := range []func(context.Context, Procedure) error{Call, NewRuntime().Call} {
+		attempts, finished := 0, 0
+		err := call(t.Context(), prelockedProcedure{lock, func(tx *Tx) error {
+			if attempts != finished {
+				t.Fatal("上一轮未释放就开始重试")
+			}
+			attempts++
+			tx.OnFinish(func() { finished++ })
+			tx.deadlock = &DeadlockError{}
+			return tx.deadlock
+		}})
+		if !errors.Is(err, ErrDeadlock) || attempts != 2 || finished != 2 {
+			t.Fatalf("死锁尝试 %d 次，完成 %d 次，结果 %v", attempts, finished, err)
+		}
 	}
 }

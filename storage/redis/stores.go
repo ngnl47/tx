@@ -47,7 +47,7 @@ func (c *Stores) ApplyChangesWithOptions(ctx context.Context, spec meta.TypeSpec
 	if err != nil {
 		return err
 	}
-	return adapter.ApplyChangesWithOptions(ctx, spec, key, source, resolver, values, options)
+	return adapter.applyValidatedChanges(ctx, spec, key, source, resolver, values, options)
 }
 
 func (c *Stores) ReplaceDocumentWithOptions(ctx context.Context, spec meta.TypeSpec, key storage.RecordKey, doc map[string]any, options storage.ApplyOptions) error {

@@ -14,7 +14,12 @@ var (
 	lockRecordScript       = mustReadLuaScript("scripts/lock_record.lua")
 	readRevisionScript     = mustReadLuaScript("scripts/read_revision.lua")
 	unlockRecordScript     = mustReadLuaScript("scripts/unlock_record.lua")
-	updateDocumentScript   = mustReadLuaScript("scripts/update_document.lua")
+	documentPatch          = mustReadLuaScript("scripts/document_patch.lua") + "\n"
+	updateDocumentScript   = documentPatch + mustReadLuaScript("scripts/update_document.lua")
+	commitFusionScript     = documentPatch + mustReadLuaScript("scripts/commit_fusion.lua")
+	confirmFusionScript    = mustReadLuaScript("scripts/confirm_fusion.lua")
+	deleteFusionScript     = mustReadLuaScript("scripts/delete_fusion.lua")
+	dirtyPageScript        = mustReadLuaScript("scripts/dirty_page.lua")
 )
 
 func mustReadLuaScript(name string) string {

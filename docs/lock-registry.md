@@ -132,7 +132,7 @@ T2 [PRefreshGuild -> PLoadOwner] --guild:7----> T1
 
 `DeadlockError.Cycle` 的每个 `DeadlockStep` 都包含 `Waiter`、`Blocker`、`Lock` 和 `ProcedurePath`。`Blocker` 可能是当前锁持有者，也可能是 FIFO 队列中必须先推进的前驱事务；它准确表达等待图中的直接依赖，不把排队者误报为锁 owner。正常链路不构造诊断切片；只有确认成环时才分配完整链。错误可通过 `errors.Is(err, txn.ErrDeadlock)` 和 `errors.As(err, *txn.DeadlockError)` 识别。
 
-标准 `txn.Call` 与 `txn.Runtime.Call` 最多自动重试三次死锁受害者。每次重试前完整 undo、解绑 recorder、释放锁和 Runtime 容量预留，并输出带完整等待链的 warning。`CallWithOptions` 供高级调用方设置 `DeadlockRetries`；零表示不重试。锁等待超时仍返回 context deadline/cancel 错误，不混同为死锁。
+标准 `txn.Call`、`txn.Runtime.Call` 和已接纳的 `Submit` 对本地死锁受害者最多自动重试一次。重试前完整 undo、解绑 recorder、释放锁、提交预留和本轮对象，输出含等待链的 warning。重试仍占用原根工作的准入名额。`CallWithOptions` 的 `DeadlockRetries` 只接受 0 或 1，零表示不重试。取消、普通锁等待超时、业务错误和提交后错误不触发死锁重试。
 
 框架不会跨 goroutine 强制回滚另一个正在执行的根事务。当前请求者只让自己的根事务失败，符合 Go 同步调用和局部 undo 的所有权边界。Procedure 如果捕获 `tx.Call` 的死锁错误，根事务仍被标记为必须回滚；业务应立即返回该错误，不应继续外部副作用。
 

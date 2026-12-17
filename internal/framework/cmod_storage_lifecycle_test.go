@@ -3,11 +3,11 @@ package framework
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,12 +17,18 @@ import (
 	"github.com/ngnl47/tx/component"
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/meta"
+	"github.com/ngnl47/tx/metrics"
 	storageconfig "github.com/ngnl47/tx/storage/config"
 	redis "github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/mongo"
 )
 
 func TestBuiltInStorageCModsWaitForFusionWorkerBeforeRollbackConnections(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testFusionRollback(t, false) })
+	t.Run("indexed", func(t *testing.T) { testFusionRollback(t, true) })
+}
+
+func testFusionRollback(t *testing.T, indexed bool) {
 	workerEntered := make(chan struct{})
 	releaseWorker := make(chan struct{})
 	var releaseOnce sync.Once
@@ -43,6 +49,29 @@ func TestBuiltInStorageCModsWaitForFusionWorkerBeforeRollbackConnections(t *test
 			Health:    HealthConfig{Interval: time.Hour, Timeout: time.Second},
 		},
 	}
+	if indexed {
+		config.Runtime.Fusion.DirtyNamespace = "rollback"
+		config.Storage.Redis.Stores["main"] = redisURI
+	}
+	checkSource := func(running bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		body := w.Body.String()
+		for _, backend := range []string{"redis", "mongo"} {
+			name := `tx_storage_admission_blocked{backend="` + backend + `"} `
+			if running && !strings.Contains(body, name+"0\n") || !running && strings.Contains(body, name) {
+				t.Errorf("存储准入状态与模组生命周期不符，后端 %s，运行中 %t", backend, running)
+			}
+		}
+		if running && indexed {
+			if !strings.Contains(body, "tx_fusion_source_available 1\n") || !strings.Contains(body, "tx_fusion_save_inflight 1\n") {
+				t.Fatal("回滚尚未等到在途回写退出，统计来源应仍可用")
+			}
+		} else if !strings.Contains(body, "tx_fusion_source_available 0\n") || strings.Contains(body, "tx_fusion_save_inflight ") {
+			t.Fatal("无索引或回滚后不应上报在途任务")
+		}
+	}
 	types := meta.NewRegistry()
 	if err := types.RegisterType(meta.TypeSpec{
 		Type: meta.Type{
@@ -59,7 +88,7 @@ func TestBuiltInStorageCModsWaitForFusionWorkerBeforeRollbackConnections(t *test
 	failure := errors.New("后续模组启动失败")
 	var redisClient redis.Cmdable
 	var mongoClient *mongo.Client
-	host := newCModHost(t.Context(), newCModContext(server), cmodGraph{ordered: []CMod{
+	graph := cmodGraph{ordered: []CMod{
 		server.redisCMod(), server.mongoCMod(), server.fusionCMod(),
 		&builtInCMod{spec: CModSpec{ID: "failure", Requires: []CModID{CModFusionStorage}}, start: func(CModContext) error {
 			select {
@@ -79,7 +108,9 @@ func TestBuiltInStorageCModsWaitForFusionWorkerBeforeRollbackConnections(t *test
 			mongoClient = database.Client()
 			return failure
 		}},
-	}})
+	}}
+	server.runtime.selectedCMods = newCModSelection(graph.IDs()...).ids
+	host := newCModHost(t.Context(), newCModContext(server), graph)
 	t.Cleanup(func() {
 		release()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -97,6 +128,7 @@ func TestBuiltInStorageCModsWaitForFusionWorkerBeforeRollbackConnections(t *test
 	if !errors.Is(err, component.ErrStopDeferred) {
 		t.Fatalf("回滚未等待仍在执行的 Fusion worker: %v", err)
 	}
+	checkSource(true)
 	if root.Err() != nil {
 		t.Fatal("局部回滚取消了进程根生命周期")
 	}
@@ -113,6 +145,7 @@ func TestBuiltInStorageCModsWaitForFusionWorkerBeforeRollbackConnections(t *test
 	if err := host.stop(ctx); err != nil {
 		t.Fatalf("worker 退出后重试回滚: %v", err)
 	}
+	checkSource(false)
 	if err := redisClient.Ping(ctx).Err(); !errors.Is(err, redis.ErrClosed) {
 		t.Fatalf("回滚后 Redis 错误 = %v，期望连接已关闭", err)
 	}
@@ -132,13 +165,7 @@ func TestBuiltInStorageCModsWaitForFusionWorkerBeforeRollbackConnections(t *test
 // 使用真实 Redis 客户端、任务解码和 Fusion handler，只替换数据库 I/O。
 func newStorageRedisFixture(t *testing.T, workerEntered chan<- struct{}, releaseWorker <-chan struct{}) string {
 	t.Helper()
-	lease, err := json.Marshal([]map[string]any{{
-		"body":  `{"type":"RollbackRecord","id":{"kind":"int64","value":"7"},"action":"save","dueAt":"2020-01-01T00:00:00Z"}`,
-		"token": "existing-lease", "attempts": 1,
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	const lease = `[{"key":"14:RollbackRecord7:int64:73:nil4:save","dueAt":"1577836800000","token":"existing-lease","attempts":1}]`
 	var claimed atomic.Bool
 	var entered sync.Once
 	address := newStorageTCPFixture(t, func(conn net.Conn) {
@@ -160,7 +187,7 @@ func newStorageRedisFixture(t *testing.T, workerEntered chan<- struct{}, release
 					entered.Do(func() { close(workerEntered) })
 					<-releaseWorker
 					response = "-ERR fixture write interrupted\r\n"
-				} else if len(command) > 3 && command[3] == "rollback:{0}:due" && claimed.CompareAndSwap(false, true) {
+				} else if len(command) > 3 && command[3] == "rollback:0:{s7920}:due" && claimed.CompareAndSwap(false, true) {
 					response = fmt.Sprintf("$%d\r\n%s\r\n", len(lease), lease)
 				} else {
 					response = "$2\r\n[]\r\n"

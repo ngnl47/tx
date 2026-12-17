@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	txlog "github.com/ngnl47/tx/log"
 )
 
 const maxDeliveryEvent = "io.nats.jetstream.advisory.v1.max_deliver"
@@ -53,13 +53,13 @@ func (r Recovery) Process(ctx context.Context, msg jetstream.Msg) error {
 	}
 	// 防止历史通知误删同名重建资源；资源变更仍须先停止消费并清理积压。
 	if event.Timestamp.Before(source.Created) || event.Timestamp.Before(consumer.Created) {
-		slog.Error("stale task exhaustion advisory", "stream", event.Stream, "consumer", event.Consumer, "sequence", event.Sequence)
+		txlog.ErrorContext(ctx, "stale task exhaustion advisory", "stream", event.Stream, "consumer", event.Consumer, "sequence", event.Sequence)
 		return msg.DoubleAck(ctx)
 	}
 	task, err := r.Source.GetMsg(ctx, event.Sequence)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		// 可能已由前次恢复移除，也可能因保留策略丢失；不能伪称业务成功。
-		slog.Error("exhausted task source missing", "stream", event.Stream, "sequence", event.Sequence)
+		txlog.ErrorContext(ctx, "exhausted task source missing", "stream", event.Stream, "sequence", event.Sequence)
 		return msg.DoubleAck(ctx)
 	}
 	if err != nil {

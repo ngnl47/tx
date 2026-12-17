@@ -16,10 +16,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/ngnl47/tx/change"
-	txlog "github.com/ngnl47/tx/log"
+	"github.com/ngnl47/tx/internal/workstats"
+	"github.com/ngnl47/tx/storage"
 )
 
 type contextKey struct{}
@@ -38,7 +40,14 @@ type StoreTarget struct {
 	Key   StoreKey
 	Lock  Lockey
 	Store change.UndoBindable
+
+	// 本轮加载或创建的完整根不交给跨请求写回。
+	localRoot StoreProvider
+	revision  string
 }
+
+// TransactionLocal 表示根对象只在本轮事务内有效，提交参与者不得延迟持有。
+func (target StoreTarget) TransactionLocal() bool { return target.localRoot != nil }
 
 // NewStoreTarget 创建事务对象登记；对象身份与一致性域锁分别管理。
 func NewStoreTarget(lock Lockey, store change.UndoBindable) StoreTarget {
@@ -72,7 +81,7 @@ type CallOptions struct {
 	// 有状态运行时会在多次事务之间合并 Store 脏状态，因此需要显式开启。
 	AllowPendingChanges bool
 	// DeadlockRetries 是根 Procedure 被选为死锁受害者后的最大重试次数。
-	// 零表示不重试；每次重试都会从干净根状态重新执行 Process。
+	// 只允许 0 或 1；重试从新根状态重新执行 Process。
 	DeadlockRetries int
 }
 
@@ -85,7 +94,7 @@ type callHooks struct {
 	catchCommittedPanic   bool
 }
 
-const defaultDeadlockRetries = 3
+const maxDeadlockRetries = 1
 
 type deadlockVictimError struct {
 	err error
@@ -106,7 +115,7 @@ type Tx struct {
 
 	active     bool
 	locks      map[Lockey]int
-	stores     map[StoreKey]change.UndoBindable
+	stores     map[StoreKey]int // 对应 targets 中的登记顺序
 	targets    []StoreTarget
 	heldLocks  heldLockSet
 	dirty      map[StoreKey]struct{}
@@ -121,6 +130,7 @@ type Tx struct {
 
 	creator   CreationParticipant
 	creations []creation
+	fusion    *fusionScope
 
 	undos         []change.UndoFunc
 	afterCommit   []func(context.Context) error
@@ -240,7 +250,7 @@ func (tx *Tx) Call(procedure Procedure) error {
 	if err != nil {
 		return fmt.Errorf("transaction: procedure %s locks: %w", procedureName(procedure), err)
 	}
-	if err := tx.acquire(locks, tx.procedureTrace(procedure)); err != nil {
+	if err := tx.acquire(tx.ctx, locks, tx.procedureTrace(procedure)); err != nil {
 		return err
 	}
 	return tx.Do(func(tx *Tx) error { return tx.call(procedure) })
@@ -317,15 +327,16 @@ func (tx *Tx) rollbackTo(point savepoint, runCallbacks bool) {
 	tx.undos = tx.undos[:point.undos]
 	for i := len(tx.creations) - 1; i >= point.creations; i-- {
 		entry := tx.creations[i]
-		entry.reservation.Abort()
+		if entry.reservation != nil {
+			entry.reservation.Abort()
+		}
 		delete(tx.dirty, entry.target.Key)
 		entry.target.Store.SetUndoRecorder(nil)
+		index := tx.stores[entry.target.Key]
 		delete(tx.stores, entry.target.Key)
-		for i, target := range tx.targets {
-			if target.Key == entry.target.Key {
-				tx.targets = append(tx.targets[:i], tx.targets[i+1:]...)
-				break
-			}
+		tx.targets = slices.Delete(tx.targets, index, index+1)
+		for i := index; i < len(tx.targets); i++ {
+			tx.stores[tx.targets[i].Key] = i
 		}
 	}
 	tx.creations = tx.creations[:point.creations]
@@ -444,7 +455,7 @@ func run(ctx context.Context, locks Lockeys, fn func(*Tx) error, options CallOpt
 		id:        transaction,
 		active:    true,
 		locks:     make(map[Lockey]int, len(prepared)),
-		stores:    make(map[StoreKey]change.UndoBindable),
+		stores:    make(map[StoreKey]int),
 		heldLocks: heldLocks,
 		dirty:     make(map[StoreKey]struct{}, len(prepared)),
 		options:   options,
@@ -466,6 +477,12 @@ func run(ctx context.Context, locks Lockeys, fn func(*Tx) error, options CallOpt
 				tx.finish[i]()
 			}()
 		}
+		// 即使调用方保留了失效的 ctx，也不再通过登记表或闭包持有本轮对象。
+		tx.stores, tx.targets, tx.undos = nil, nil, nil
+		tx.creations, tx.removals = nil, nil
+		tx.fusion = nil
+		tx.finish, tx.afterCommit, tx.afterRollback = nil, nil, nil
+		tx.hooks = callHooks{}
 		if failure != nil {
 			if committed && hooks.catchCommittedPanic {
 				err = errors.Join(err, &AfterCommitError{Err: newPanicError(failure)})
@@ -491,10 +508,7 @@ func run(ctx context.Context, locks Lockeys, fn func(*Tx) error, options CallOpt
 			rollbackCallbacks := append([]func(context.Context){}, tx.afterRollback...)
 			tx.rollbackTo(savepoint{}, false)
 			clear(tx.dirty)
-			for _, lock := range tx.targets {
-				lock.Store.SetUndoRecorder(nil)
-			}
-			releaseLocks(transaction, &tx.heldLocks)
+			tx.release()
 			for _, callback := range rollbackCallbacks {
 				callback(ctx)
 			}
@@ -520,15 +534,19 @@ func run(ctx context.Context, locks Lockeys, fn func(*Tx) error, options CallOpt
 			}
 		}
 	}
+	if err == nil && tx.fusion != nil {
+		err = tx.commitFusion()
+		if errors.Is(err, storage.ErrCommitUnknown) {
+			// 未确认时仅解除本轮所有权，不宣称已回滚，也不运行成功回调。
+			tx.release()
+			return err
+		}
+	}
 	if err != nil {
 		rollbackCallbacks := append([]func(context.Context){}, tx.afterRollback...)
 		tx.rollbackTo(savepoint{}, false)
 		clear(tx.dirty)
-		for _, lock := range tx.targets {
-			lock.Store.SetUndoRecorder(nil)
-		}
-		releaseLocks(transaction, &tx.heldLocks)
-		tx.active = false
+		tx.release()
 		rolledBack = true
 		for _, callback := range rollbackCallbacks {
 			callback(ctx)
@@ -542,7 +560,9 @@ func run(ctx context.Context, locks Lockeys, fn func(*Tx) error, options CallOpt
 	// 内部提交在持锁时完成登记；业务 AfterCommit 在解绑和释放锁后执行。
 	tx.finalizeDirtyTargets()
 	for _, entry := range tx.creations {
-		entry.reservation.Commit()
+		if entry.reservation != nil {
+			entry.reservation.Commit()
+		}
 	}
 	tx.creations = nil
 	for _, r := range tx.removals {
@@ -554,13 +574,18 @@ func run(ctx context.Context, locks Lockeys, fn func(*Tx) error, options CallOpt
 		tx.hooks.commitLocked(tx.dirtyTargets())
 	}
 	tx.undos = nil
-	for _, lock := range tx.targets {
-		lock.Store.SetUndoRecorder(nil)
-	}
-	releaseLocks(transaction, &tx.heldLocks)
-	tx.active = false
+	tx.release()
 	committed = true
 	return runAfterCommit(ctx, tx.afterCommit)
+}
+
+// release 只解除对象绑定和本机锁，成功、回滚和结果未知共用同一释放边界。
+func (tx *Tx) release() {
+	for _, target := range tx.targets {
+		target.Store.SetUndoRecorder(nil)
+	}
+	releaseLocks(tx.id, &tx.heldLocks)
+	tx.active = false
 }
 
 // WithLocks 在不创建事务、undo log 或回调的前提下持有一组本机锁执行 fn。
@@ -588,24 +613,10 @@ func WithLocks(ctx context.Context, locks Lockeys, fn func(context.Context) erro
 	return fn(ctx)
 }
 
-func validateCleanStoreTargets(locks []StoreTarget, options CallOptions) error {
-	if options.AllowPendingChanges || !CurrentConfig().Debug.CheckCleanLockTargets {
-		return nil
-	}
-	for _, lock := range locks {
-		store, ok := lock.Store.(change.Source)
-		if !ok || !store.HasChanges() {
-			continue
-		}
-		return fmt.Errorf("transaction: lock target %s has pending changes before transaction", lock.Key.String())
-	}
-	return nil
-}
-
 // Call 使用 Procedure 声明的直接锁集创建根事务。
 // 已在事务内时必须改用 tx.Call，以复用当前事务身份和 savepoint。
 func Call(ctx context.Context, procedure Procedure) error {
-	return CallWithOptions(ctx, procedure, CallOptions{DeadlockRetries: defaultDeadlockRetries})
+	return CallWithOptions(ctx, procedure, CallOptions{DeadlockRetries: maxDeadlockRetries})
 }
 
 // CallWithOptions 使用 Procedure 声明的直接锁集创建根事务，并应用执行选项。
@@ -623,8 +634,8 @@ func callWithHooks(ctx context.Context, procedure Procedure, options CallOptions
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if options.DeadlockRetries < 0 {
-		return errors.New("transaction: deadlock retries cannot be negative")
+	if options.DeadlockRetries < 0 || options.DeadlockRetries > maxDeadlockRetries {
+		return errors.New("transaction: deadlock retries must be 0 or 1")
 	}
 	for attempt := 0; ; attempt++ {
 		locks, err := procedure.Locks(ctx)
@@ -648,13 +659,7 @@ func callWithHooks(ctx context.Context, procedure Procedure, options CallOptions
 		if attempt >= options.DeadlockRetries || ctx.Err() != nil {
 			return victim.err
 		}
-		txlog.WarnContext(
-			ctx,
-			"transaction deadlock detected, retry scheduled",
-			"attempt", attempt+1,
-			"maxRetries", options.DeadlockRetries,
-			"err", victim.err,
-		)
+		workstats.DeadlockRetries.Add(1)
 	}
 }
 

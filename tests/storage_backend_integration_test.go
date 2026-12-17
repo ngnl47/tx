@@ -764,7 +764,7 @@ func TestFusionDispatcherRecoversRedisPublicationFailure(t *testing.T) {
 		RedisApplier: redisAdapter, MongoLoader: mongoAdapter, DelaySubmitter: dispatcher,
 	}
 	// payload 是入队脚本的第一个写入点；错误类型使真实发布失败而不留下半写入任务。
-	payloadKey := taskPrefix + ":{0}:payload"
+	payloadKey := taskPrefix + ":0:{s7920}:payload"
 	if err := redisClient.Set(ctx, payloadKey, "blocked", 0).Err(); err != nil {
 		t.Fatalf("block task publication: %v", err)
 	}

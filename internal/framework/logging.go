@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/ngnl47/tx/internal/logoutput"
 	txlog "github.com/ngnl47/tx/log"
 )
 
@@ -18,19 +19,22 @@ func configureLogger(config LogConfig) error {
 	if err != nil {
 		return err
 	}
-	options := &slog.HandlerOptions{
-		AddSource:   true,
-		Level:       level,
-		ReplaceAttr: replaceJSONLogAttr,
-	}
+	var handler slog.Handler
 	switch strings.ToLower(strings.TrimSpace(config.Format)) {
 	case "", "console":
-		txlog.SetDefault(slog.New(newConsoleHandler(output, level)))
+		handler = newConsoleHandler(output, level)
 	case "json":
-		txlog.SetDefault(slog.New(slog.NewJSONHandler(output, options)))
+		handler = slog.NewJSONHandler(output, &slog.HandlerOptions{
+			AddSource:   true,
+			Level:       level,
+			ReplaceAttr: replaceJSONLogAttr,
+		})
 	default:
 		return fmt.Errorf("framework: unknown log format %q", config.Format)
 	}
+	shared := &logoutput.Shared{Handler: handler}
+	txlog.SetDefault(slog.New(shared))
+	configureDueLogger(shared)
 	return nil
 }
 

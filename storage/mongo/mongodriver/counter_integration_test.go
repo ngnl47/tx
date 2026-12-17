@@ -71,13 +71,18 @@ func TestCounterReserveMongoIntegration(t *testing.T) {
 	if high, err := stores[0].Reserve(ctx, "counters", "limit", 10); err != nil || high != math.MaxInt64 {
 		t.Fatalf("reserve last interval = %d, %v", high, err)
 	}
-	if high, err := stores[1].Reserve(ctx, "counters", "limit", 1); err == nil || high != 0 {
-		t.Fatalf("overflow reservation = %d, %v", high, err)
+	if _, err := db.Collection("counters").InsertOne(ctx, bson.M{"_id": "negative", "value": int64(-1)}); err != nil {
+		t.Fatal(err)
 	}
-	var saved struct {
-		Value int64 `bson:"value"`
-	}
-	if err := db.Collection("counters").FindOne(ctx, bson.M{"_id": "limit"}).Decode(&saved); err != nil || saved.Value != math.MaxInt64 {
-		t.Fatalf("overflow changed counter: %d, %v", saved.Value, err)
+	for key, want := range map[string]int64{"limit": math.MaxInt64, "negative": -1} {
+		if high, err := stores[1].Reserve(ctx, "counters", key, 1); !mongo.IsDuplicateKeyError(err) || high != 0 {
+			t.Fatalf("%s reservation = %d, %v", key, high, err)
+		}
+		var saved struct {
+			Value int64 `bson:"value"`
+		}
+		if err := db.Collection("counters").FindOne(ctx, bson.M{"_id": key}).Decode(&saved); err != nil || saved.Value != want {
+			t.Fatalf("%s changed: %d, %v", key, saved.Value, err)
+		}
 	}
 }

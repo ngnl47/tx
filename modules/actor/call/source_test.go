@@ -8,6 +8,7 @@ import (
 
 	"github.com/dobyte/due/v2/cluster"
 	"github.com/dobyte/due/v2/cluster/node"
+	"github.com/ngnl47/tx/metrics"
 )
 
 func TestSourcePermissionAndContext(t *testing.T) {
@@ -61,6 +62,45 @@ func (c *sourceRequest) SetValue(key, value any)  { c.ctx = context.WithValue(c.
 func (c *sourceRequest) GID() string              { return c.gate }
 func (c *sourceRequest) NID() string              { return c.nid }
 func (c *sourceRequest) Proxy() *node.Proxy       { return c.proxy }
+
+type failedReply struct {
+	*sourceRequest
+	sends int
+	err   error
+}
+
+func (c *failedReply) Response(any) error {
+	c.sends++
+	return c.err
+}
+
+func TestGateSubmitFailurePreservesCallbackWithoutRetry(t *testing.T) {
+	metrics.SetActorMetrics(true)
+	defer metrics.SetActorMetrics(false)
+	c := &failedReply{sourceRequest: &sourceRequest{ctx: t.Context(), gate: "gate"}, err: errors.New("原连接已关闭")}
+	if err := Enter(c, Client); err != nil {
+		t.Fatal(err)
+	}
+	method := metrics.ActorMethod{Service: "game", Kind: "role", Method: "Role.Ping", Command: "System_Ping"}
+	failures := 0
+	HandleGate(c, &method, func(ctx node.Context) ([]byte, error) {
+		r := Begin(ctx, &method)
+		if ctx != c || r == nil || SourceOf(ctx.Context()) != Client {
+			t.Fatal("未保留大厅入口和可信来源")
+		}
+		r.Handled(r.HandlerStart(), nil)
+		return []byte{1}, nil
+	}, func(orig node.Context, err error) error {
+		failures++
+		if orig != c || err != c.err {
+			t.Fatal("未转交原响应错误")
+		}
+		return nil
+	})
+	if c.sends != 1 || failures != 1 {
+		t.Fatalf("响应 %d 次，失败回调 %d 次", c.sends, failures)
+	}
+}
 
 func TestSourceTrustedNativeEntry(t *testing.T) {
 	n := node.NewNode(node.WithID("local-node"))

@@ -20,7 +20,9 @@ Due Node / Actor                   # Route 分派、串行执行与原生生命�
 
 全局实体 UID 不重复；同一 UID 的不同 Actor Kind 可共享同一服务 Node，邮箱仍各自独立。取消 MainServerID 共节点规则，同机与跨机采用相同业务流程，不通过同机检测直接修改其他实体的 GD。
 
-发起方先确定实际宿主，再定向发送准备请求。首次缺失时在相应服务的 work 候选中选择，通过 Locator 的 `BindNodeIfAbsent` 原子返回获胜 NID；并发请求使用同一获胜归属。已有绑定沿用 Due 的位置与成员能力，不按成员数量重新散列。
+发起方先确定实际宿主，再定向发送请求。首次缺失时从同服务的 Work 候选中选择，通过 Locator 的 `BindNodeIfAbsent` 原子返回获胜 NID。并发请求沿用同一获胜归属，已有绑定不随成员数变化重新散列。
+
+Work 只说明 Node 已登记为工作状态。[本地业务准入](../server/node_test.go)在服务启动完成后才开放。当前发起方先绑定，仍可能选到未就绪或状态已变化的宿主。[目标侧准入方案](adr/0002-service-lifecycle.md#allocation-contract)保留在设计阶段。
 
 Role actor 负责建房意图校验、选择 Pvp node 并通过内部 RPC 建房。房间是否存在、玩家能否加入由房间业务判断。玩家进入绑定与房间实体归属分开。
 

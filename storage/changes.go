@@ -41,6 +41,13 @@ type ChangeStore interface {
 	ClearChanges()
 }
 
+// FusionUpdate 将本轮 Store 和加载时的修订成对交给存储。Domain 由应用声明。
+type FusionUpdate struct {
+	Domain   string
+	Store    ChangeStore
+	Revision string
+}
+
 // CollapsibleChangeStore 描述能把细粒度变更收敛为顶层字段替换的持久化 Store。
 // writeback.Manager 启用 MaxRootChanges 时要求持久化 Store 实现该契约。
 type CollapsibleChangeStore interface {

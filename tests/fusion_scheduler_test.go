@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ngnl47/tx/lifecycle"
@@ -294,7 +295,7 @@ func TestFusionSchedulerRunOnceRetriesFailedTask(t *testing.T) {
 		t.Fatalf("log records = %#v, want one retry error", records)
 	}
 	record := records[0]
-	if record.Level != slog.LevelError || record.Message != "delay task failed, retry scheduled" {
+	if record.Level != slog.LevelError || record.Message != "delay task handler failed" {
 		t.Fatalf("log record = %#v", record)
 	}
 	if !recordHasStringAttr(record, "taskType", "role") ||
@@ -368,7 +369,9 @@ func TestFusionSchedulerSettlesRemainingLeasesAfterRetryError(t *testing.T) {
 		retryErrors: map[string]error{"1": retryErr},
 	}
 	handled := make([]string, 0, 2)
+	stats := new(task.SaveStats)
 	scheduler := fusion.NewSchedulerWithOptions(backend, fusion.SchedulerOptions{
+		Stats: stats,
 		Handler: fusion.DelayTaskHandlerFunc(func(_ context.Context, item task.DelayTask) error {
 			id := fmt.Sprint(item.ID)
 			handled = append(handled, id)
@@ -380,6 +383,9 @@ func TestFusionSchedulerSettlesRemainingLeasesAfterRetryError(t *testing.T) {
 	})
 
 	count, err := scheduler.RunOnce(context.Background(), time.Unix(100, 0))
+	if stats.HandlerErrors.Load() != 1 || stats.RetryErrors.Load() != 1 {
+		t.Fatal("处理失败和退避登记失败应各自计数，另一条正常任务不计")
+	}
 	if count != 2 || !errors.Is(err, handlerErr) || !errors.Is(err, retryErr) {
 		t.Fatalf("RunOnce count=%d error=%v, want two with handler and retry errors", count, err)
 	}
@@ -450,12 +456,137 @@ func TestFusionSchedulerStartLogsRunOnceError(t *testing.T) {
 	ctx.WaitDoneAndWaitGroupWait()
 
 	record := records[0]
-	if record.Level != slog.LevelError || record.Message != "delay task scheduler failed" {
+	if record.Level != slog.LevelWarn || record.Message != "delay task scheduler failed" {
 		t.Fatalf("log record = %#v, want scheduler error", record)
 	}
 	if !recordHasStringAttr(record, "err", "claim failed") {
 		t.Fatalf("log attrs = %#v, want claim failed", recordAttrs(record))
 	}
+}
+
+func TestFusionSchedulerDoesNotLeaseWaitingWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := lifecycle.NewWaitGroupContext(t.Context())
+		backend := memory.NewBackend()
+		release := make(chan struct{})
+		defer func() {
+			ctx.Cancel()
+			close(release)
+			ctx.Wait()
+		}()
+		scheduler := fusion.NewSchedulerWithOptions(backend, fusion.SchedulerOptions{
+			Handler: fusion.DelayTaskHandlerFunc(func(context.Context, task.DelayTask) error {
+				<-release
+				return nil
+			}),
+		})
+		for id := 1; id <= 3; id++ {
+			if err := scheduler.Schedule(ctx, task.DelayTask{Type: "role", ID: id, Action: "save", DueAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := scheduler.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		leases, err := backend.ClaimDue(ctx, time.Now(), 3)
+		if err != nil || len(leases) != 2 {
+			t.Fatalf("默认串行执行时另外两条应仍可由其他实例领取，实际 %d，错误 %v", len(leases), err)
+		}
+	})
+}
+
+func TestFusionSchedulerReportsPartialClaimAfterSettlement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := &recordingSlogHandler{}
+		txlog.SetDefault(slog.New(logs))
+		defer txlog.SetDefault(nil)
+		ctx := lifecycle.NewWaitGroupContext(t.Context())
+		release := make(chan struct{})
+		defer func() { ctx.Cancel(); ctx.Wait() }()
+		backend := &partialDelayTaskBackend{
+			leases:   []task.DelayTaskLease{{Task: task.DelayTask{Type: "role", ID: "1", Action: "save"}, Token: "ok", Attempts: 1}},
+			claimErr: errors.New("missing payload"),
+		}
+		s := fusion.NewSchedulerWithOptions(backend, fusion.SchedulerOptions{
+			Concurrency: 2, PollInterval: time.Hour,
+			Handler: fusion.DelayTaskHandlerFunc(func(context.Context, task.DelayTask) error {
+				<-release
+				return nil
+			}),
+		})
+		if err := s.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		early := len(logs.Records())
+		close(release)
+		synctest.Wait()
+		if early != 0 || len(logs.Records()) != 1 || fmt.Sprint(backend.completed) != "[1]" {
+			t.Fatalf("应先结算有效租约再报告领取错误，提前日志 %d，结算 %v", early, backend.completed)
+		}
+	})
+}
+
+func TestFusionSchedulerRefillsFreeSlotsAndDrains(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := lifecycle.NewWaitGroupContext(t.Context())
+		started := make(chan int, 4)
+		release := make(chan struct{})
+		defer func() {
+			ctx.Cancel()
+			close(release)
+			ctx.Wait()
+		}()
+		stats := new(task.SaveStats)
+		s := fusion.NewSchedulerWithOptions(memory.NewBackend(), fusion.SchedulerOptions{
+			Stats:       stats,
+			Concurrency: 2, BatchSize: 3, PollInterval: time.Hour,
+			Handler: fusion.DelayTaskHandlerFunc(func(_ context.Context, item task.DelayTask) error {
+				started <- item.ID.(int)
+				<-release
+				return nil
+			}),
+		})
+		for id := 1; id <= 4; id++ {
+			if err := s.Schedule(ctx, task.DelayTask{Type: "role", ID: id, Action: "save", DueAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(started) != 2 {
+			t.Fatalf("只允许两个任务同时执行，实际 %d", len(started))
+		}
+		release <- struct{}{}
+		synctest.Wait()
+		if stats.Inflight.Load() != 2 || stats.Claimed.Load() != 3 {
+			t.Fatalf("空位补领统计错误 %+v", stats)
+		}
+		if len(started) != 3 {
+			t.Fatal("不能等慢任务结束或下一轮定时器才补位")
+		}
+		ctx.Cancel()
+		done := make(chan struct{})
+		go func() { ctx.Wait(); close(done) }()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("仍有两条任务未退出")
+		default:
+		}
+		release <- struct{}{}
+		release <- struct{}{}
+		<-done
+		if stats.Inflight.Load() != 0 {
+			t.Fatal("排水结束后仍有在途任务")
+		}
+		if len(started) != 3 {
+			t.Fatal("取消后仍发起第四条任务")
+		}
+	})
 }
 
 func TestFusionSchedulerStartUsesLifecycleWaitGroup(t *testing.T) {
@@ -548,4 +679,32 @@ func (b *failingDelayTaskBackend) Complete(context.Context, task.DelayTaskLease)
 
 func (b *failingDelayTaskBackend) Retry(context.Context, task.DelayTaskLease, time.Time, error) error {
 	return nil
+}
+
+func TestFusionHandlerErrorMetricExcludesShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		shutdown bool
+		want     uint64
+	}{{true, 0}, {false, 1}} {
+		ctx, cancel := context.WithCancel(t.Context())
+		stats := new(task.SaveStats)
+		backend := &partialDelayTaskBackend{leases: []task.DelayTaskLease{
+			{Task: task.DelayTask{Type: "role", ID: "1", Action: "save"}, Token: "lease-1", Attempts: 1},
+		}}
+		s := fusion.NewSchedulerWithOptions(backend, fusion.SchedulerOptions{
+			Stats: stats,
+			Handler: fusion.DelayTaskHandlerFunc(func(ctx context.Context, _ task.DelayTask) error {
+				if tc.shutdown {
+					cancel()
+					return ctx.Err()
+				}
+				return context.DeadlineExceeded
+			}),
+		})
+		n, err := s.RunOnce(ctx, time.Now())
+		cancel()
+		if n != 1 || err != nil || stats.HandlerErrors.Load() != tc.want {
+			t.Fatalf("停服 %t，领取 %d，处理错误 %d，结算结果 %v", tc.shutdown, n, stats.HandlerErrors.Load(), err)
+		}
+	}
 }

@@ -37,9 +37,12 @@ type LoadOptions struct {
 // Redis 适配器负责即时写入热数据；DelaySubmitter 只把根记录登记到进程内
 // 分发器，实际延迟任务发布不阻塞业务保存。
 type Strategy struct {
+	// Indexed 启用锁内条件写和同槽索引。未接入修订的旧写入口拒绝写入。
+	Indexed IndexedStores
+	Hints   *DelayTaskDispatcher
 	// RedisApplier 把业务变更即时写入 Redis 热文档。
 	RedisApplier storage.ChangeApplier
-	// RedisLoader 读取 Redis 热文档；为空时尝试从 RedisBackfiller 复用读取能力。
+	// RedisLoader 供无索引策略读取热文档，缺省时复用 RedisApplier。索引模式使用对应后端的 Reader。
 	RedisLoader storage.DocumentLoader
 	// RedisBackfiller 把 Mongo 回源文档以版本保护方式写回 Redis。
 	RedisBackfiller storage.DocumentBackfiller
@@ -61,13 +64,13 @@ type Strategy struct {
 // Redis/Mongo/延迟队列组件的半装配实例进入业务服务。
 func (s Strategy) Validate() error {
 	missing := make([]string, 0, 8)
-	if isNilFusionDependency(s.RedisApplier) {
+	if s.Indexed == nil && isNilFusionDependency(s.RedisApplier) {
 		missing = append(missing, "redis change applier")
 	}
-	if isNilFusionDependency(s.redisLoader()) {
+	if s.Indexed == nil && isNilFusionDependency(s.redisLoader()) {
 		missing = append(missing, "redis document loader")
 	}
-	if isNilFusionDependency(s.redisBackfiller()) {
+	if s.Indexed == nil && isNilFusionDependency(s.redisBackfiller()) {
 		missing = append(missing, "redis document backfiller")
 	}
 	if isNilFusionDependency(s.redisLocker()) {
@@ -76,7 +79,11 @@ func (s Strategy) Validate() error {
 	if isNilFusionDependency(s.MongoLoader) {
 		missing = append(missing, "mongo document loader")
 	}
-	if isNilFusionDependency(s.DelaySubmitter) {
+	if s.Indexed != nil {
+		if s.Hints == nil || s.Hints.limit == 0 {
+			missing = append(missing, "indexed dispatcher")
+		}
+	} else if !s.hasRequiredSubmitter() {
 		missing = append(missing, "delay task submitter")
 	}
 	if len(missing) > 0 {
@@ -89,6 +96,9 @@ func (s Strategy) Validate() error {
 // 不等待延迟任务持久发布或 Mongo 回写；无变更时不执行 I/O。
 // dirtyTTL 保护尚未回写的热文档，后续任务完成 Mongo 回写与版本保护的 TTL 收敛。
 func (s Strategy) ApplyChangesWithOptions(ctx context.Context, spec meta.TypeSpec, key storage.RecordKey, source change.Source, resolver change.FieldNameResolver, values change.ValueResolver, options storage.ApplyOptions) error {
+	if s.Indexed != nil {
+		return errors.New("fusion: indexed updates require a revision")
+	}
 	if err := change.ValidateSource(source); err != nil {
 		return err
 	}
@@ -98,11 +108,8 @@ func (s Strategy) ApplyChangesWithOptions(ctx context.Context, spec meta.TypeSpe
 	if err := storage.ValidateRecordKey(spec, key); err != nil {
 		return err
 	}
-	dirtyTTL, err := (Config{DirtyTTL: s.DirtyTTL}).validateDirtyTTL()
+	dirtyTTL, err := (Config{DirtyTTL: s.DirtyTTL}).DirtyTTLFor(spec)
 	if err != nil {
-		return err
-	}
-	if err := validateDirtyTTLForType(dirtyTTL, spec); err != nil {
 		return err
 	}
 	redisWriter, err := s.writeDependencies()
@@ -121,11 +128,18 @@ func (s Strategy) ApplyChangesWithOptions(ctx context.Context, spec meta.TypeSpe
 
 // LoadDocument 优先从 Redis 读取，未命中时回源 Mongo。
 func (s Strategy) LoadDocument(ctx context.Context, spec meta.TypeSpec, key storage.RecordKey, fields ...string) (map[string]any, bool, error) {
-	doc, exists, err := s.LoadDocumentWithOptions(ctx, spec, key, LoadOptions{}, fields...)
-	if errors.Is(err, storage.ErrDeletionPending) {
-		return nil, false, nil
+	return s.LoadDocumentWithOptions(ctx, spec, key, LoadOptions{}, fields...)
+}
+
+// BackfillOnMiss 在带修订的热读未命中后，直接取锁复查并按需回填。
+// 返回 true 时调用方仍须同时读取正文和修订，不能把 Mongo 快照与新修订配对。
+func (s Strategy) BackfillOnMiss(ctx context.Context, spec meta.TypeSpec, key storage.RecordKey) (bool, error) {
+	loader, err := s.readDependencies(spec)
+	if err != nil {
+		return false, err
 	}
-	return doc, exists, err
+	_, found, err := s.loadCold(ctx, loader, spec, key, LoadOptions{})
+	return found, err
 }
 
 func (s Strategy) LoadDocumentWithOptions(ctx context.Context, spec meta.TypeSpec, key storage.RecordKey, options LoadOptions, fields ...string) (map[string]any, bool, error) {
@@ -135,33 +149,37 @@ func (s Strategy) LoadDocumentWithOptions(ctx context.Context, spec meta.TypeSpe
 	if err := storage.ValidateLoadFields(spec, fields); err != nil {
 		return nil, false, err
 	}
-	redisLoader, err := s.readDependencies()
+	redisLoader, err := s.readDependencies(spec)
 	if err != nil {
 		return nil, false, err
 	}
 	doc, exists, err := loadFusionDocument(ctx, redisLoader, "redis document loader", spec, key, fields...)
-	if err != nil {
-		return nil, false, err
+	if err == nil && !exists {
+		if options.SkipRedisBackfill && s.Indexed == nil {
+			return loadFusionDocument(ctx, s.MongoLoader, "mongo document loader", spec, key, fields...)
+		}
+		doc, exists, err = s.loadCold(ctx, redisLoader, spec, key, options, fields...)
 	}
-	if exists {
-		return doc, true, nil
+	if errors.Is(err, storage.ErrDeletionPending) {
+		return nil, false, nil
 	}
-	if options.SkipRedisBackfill {
-		return loadFusionDocument(ctx, s.MongoLoader, "mongo document loader", spec, key, fields...)
-	}
-	return s.loadMongoDocumentAndBackfillRedis(ctx, spec, key, fields...)
+	return doc, exists, err
 }
 
 // LoadDocuments 批量读取文档，Redis 缺失的行再批量回源 Mongo。
 func (s Strategy) LoadDocuments(ctx context.Context, spec meta.TypeSpec, keys []storage.RecordKey, fields ...string) ([]map[string]any, []bool, error) {
-	docs, exists, err := s.LoadDocumentsWithOptions(ctx, spec, keys, LoadOptions{}, fields...)
+	return s.LoadDocumentsWithOptions(ctx, spec, keys, LoadOptions{}, fields...)
+}
+
+func (s Strategy) LoadDocumentsWithOptions(ctx context.Context, spec meta.TypeSpec, keys []storage.RecordKey, options LoadOptions, fields ...string) ([]map[string]any, []bool, error) {
+	docs, exists, err := s.loadDocuments(ctx, spec, keys, options, fields...)
 	if !errors.Is(err, storage.ErrDeletionPending) {
 		return docs, exists, err
 	}
 	docs = make([]map[string]any, len(keys))
 	exists = make([]bool, len(keys))
 	for i, key := range keys {
-		docs[i], exists[i], err = s.LoadDocument(ctx, spec, key, fields...)
+		docs[i], exists[i], err = s.LoadDocumentWithOptions(ctx, spec, key, options, fields...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -169,7 +187,7 @@ func (s Strategy) LoadDocuments(ctx context.Context, spec meta.TypeSpec, keys []
 	return docs, exists, nil
 }
 
-func (s Strategy) LoadDocumentsWithOptions(ctx context.Context, spec meta.TypeSpec, keys []storage.RecordKey, options LoadOptions, fields ...string) ([]map[string]any, []bool, error) {
+func (s Strategy) loadDocuments(ctx context.Context, spec meta.TypeSpec, keys []storage.RecordKey, options LoadOptions, fields ...string) ([]map[string]any, []bool, error) {
 	docs := make([]map[string]any, len(keys))
 	exists := make([]bool, len(keys))
 	if err := storage.ValidateLoadFields(spec, fields); err != nil {
@@ -182,7 +200,7 @@ func (s Strategy) LoadDocumentsWithOptions(ctx context.Context, spec meta.TypeSp
 		return nil, nil, err
 	}
 
-	redisLoader, err := s.readDependencies()
+	redisLoader, err := s.readDependencies(spec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -214,20 +232,31 @@ func (s Strategy) LoadDocumentsWithOptions(ctx context.Context, spec meta.TypeSp
 	if len(missingKeys) == 0 {
 		return docs, exists, nil
 	}
-	if options.SkipRedisBackfill {
+	if options.SkipRedisBackfill && s.Indexed == nil {
 		return s.loadMongoMissingDocuments(ctx, spec, missingIndexes, missingKeys, docs, exists, fields...)
 	}
-	if err := s.requireRedisBackfillDependencies(); err != nil {
-		return nil, nil, err
-	}
-	if err := s.loadMissingDocumentsWithProtectedBackfill(ctx, spec, missingIndexes, missingKeys, docs, exists, fields...); err != nil {
-		return nil, nil, err
+	// 每条冷记录在同一记录锁内读取 Mongo，禁止使用锁外的旧批次快照。
+	for pos, idx := range missingIndexes {
+		doc, found, err := s.loadCold(ctx, redisLoader, spec, missingKeys[pos], options, fields...)
+		if err != nil {
+			return nil, nil, err
+		}
+		docs[idx], exists[idx] = doc, found
 	}
 	return docs, exists, nil
 }
 
-func (s Strategy) readDependencies() (storage.DocumentLoader, error) {
-	redisLoader := s.redisLoader()
+func (s Strategy) readDependencies(spec meta.TypeSpec) (storage.DocumentLoader, error) {
+	var redisLoader storage.DocumentLoader
+	if s.Indexed != nil {
+		store, err := s.Indexed.lookup(spec)
+		if err != nil {
+			return nil, err
+		}
+		redisLoader = store.Reader()
+	} else {
+		redisLoader = s.redisLoader()
+	}
 	if isNilFusionDependency(redisLoader) {
 		return nil, fmt.Errorf("%w: redis document loader", ErrStrategyDependenciesNotConfigured)
 	}
@@ -237,6 +266,14 @@ func (s Strategy) readDependencies() (storage.DocumentLoader, error) {
 	return redisLoader, nil
 }
 
+// 无索引的写入不能交给允许丢弃提示的发布器。
+func (s Strategy) hasRequiredSubmitter() bool {
+	if d, ok := s.DelaySubmitter.(*DelayTaskDispatcher); ok {
+		return d != nil && d.limit == 0
+	}
+	return !isNilFusionDependency(s.DelaySubmitter)
+}
+
 func (s Strategy) writeDependencies() (storage.ChangeApplier, error) {
 	if isNilFusionDependency(s.RedisApplier) {
 		return nil, ErrRedisNotConfigured
@@ -244,7 +281,7 @@ func (s Strategy) writeDependencies() (storage.ChangeApplier, error) {
 	if isNilFusionDependency(s.MongoLoader) {
 		return nil, fmt.Errorf("%w: mongo document loader", ErrStrategyDependenciesNotConfigured)
 	}
-	if isNilFusionDependency(s.DelaySubmitter) {
+	if !s.hasRequiredSubmitter() {
 		return nil, ErrDelayTaskSubmitterNotConfigured
 	}
 	return s.RedisApplier, nil
@@ -291,24 +328,10 @@ func (s Strategy) loadMongoMissingDocuments(ctx context.Context, spec meta.TypeS
 	return docs, exists, nil
 }
 
-func (s Strategy) loadMissingDocumentsWithProtectedBackfill(ctx context.Context, spec meta.TypeSpec, missingIndexes []int, missingKeys []storage.RecordKey, docs []map[string]any, exists []bool, fields ...string) error {
-	// 每条冷记录在同一记录锁内读取 Mongo 并回填，禁止使用锁外的旧批次快照。
-	for pos, idx := range missingIndexes {
-		doc, found, err := s.loadMongoDocumentAndBackfillRedis(ctx, spec, missingKeys[pos], fields...)
-		if err != nil {
-			return err
-		}
-		docs[idx] = doc
-		exists[idx] = found
-	}
-	return nil
-}
-
-func (s Strategy) loadMongoDocumentAndBackfillRedis(ctx context.Context, spec meta.TypeSpec, key storage.RecordKey, fields ...string) (document map[string]any, exists bool, err error) {
+func (s Strategy) loadCold(ctx context.Context, redisLoader storage.DocumentLoader, spec meta.TypeSpec, key storage.RecordKey, options LoadOptions, fields ...string) (document map[string]any, exists bool, err error) {
 	if err := s.requireRedisBackfillDependencies(); err != nil {
 		return nil, false, err
 	}
-	backfiller := s.redisBackfiller()
 	locker := s.redisLocker()
 	lock, err := locker.LockRecord(ctx, spec, key, storage.LockOptions{TTL: s.loadLockTTL(), Wait: s.loadLockWait()})
 	if err != nil {
@@ -319,42 +342,51 @@ func (s Strategy) loadMongoDocumentAndBackfillRedis(ctx context.Context, spec me
 	}
 	defer func() { releaseRecordLock(ctx, lock, &err) }()
 
-	if redisLoader := s.redisLoader(); !isNilFusionDependency(redisLoader) {
-		document, exists, err = loadFusionDocument(ctx, redisLoader, "redis document loader", spec, key, fields...)
+	document, exists, err = loadFusionDocument(ctx, redisLoader, "redis document loader", spec, key, fields...)
+	if err != nil || exists {
+		return document, exists, err
+	}
+	var indexed IndexedStore
+	if s.Indexed != nil {
+		indexed, err = s.Indexed.lookup(spec)
 		if err != nil {
 			return nil, false, err
 		}
-		if exists {
-			return document, true, nil
+		// 未确认的热记录丢失时，不能用较旧的 Mongo 快照掩盖缺口。
+		if _, _, err = indexed.LoadDirty(ctx, spec, key, lock); err != nil {
+			return nil, false, err
+		}
+		if options.SkipRedisBackfill {
+			return loadFusionDocument(ctx, s.MongoLoader, "mongo document loader", spec, key, fields...)
 		}
 	}
-	ttl, err := s.redisBackfillTTL(spec)
-	if err != nil {
-		return nil, false, err
+	var ttl time.Duration
+	if indexed == nil {
+		ttl, err = (Config{DirtyTTL: s.DirtyTTL}).BackfillTTLFor(spec)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 	document, exists, err = loadFusionDocument(ctx, s.MongoLoader, "mongo document loader", spec, key)
 	if err != nil {
 		return document, exists, err
 	}
 	if !exists {
-		return loadFusionDocument(ctx, s.redisLoader(), "redis document loader after mongo miss", spec, key, fields...)
+		return loadFusionDocument(ctx, redisLoader, "redis document loader after mongo miss", spec, key, fields...)
 	}
-	options := storage.ApplyOptions{
-		Upsert: true,
-		TTL:    ttl,
+	var inserted bool
+	if indexed != nil {
+		inserted, _, err = indexed.FillLocked(ctx, spec, key, document, lock, false)
+	} else {
+		inserted, err = s.redisBackfiller().BackfillDocumentWithOptions(ctx, spec, key, document, storage.ApplyOptions{Upsert: true, TTL: ttl})
 	}
-	inserted, err := backfiller.BackfillDocumentWithOptions(ctx, spec, key, document, options)
 	if err != nil {
 		return nil, false, err
 	}
 	if inserted {
 		return projectDocument(spec, document, fields), true, nil
 	}
-	return s.loadRedisAfterConcurrentBackfill(ctx, spec, key, fields...)
-}
-
-func (s Strategy) loadRedisAfterConcurrentBackfill(ctx context.Context, spec meta.TypeSpec, key storage.RecordKey, fields ...string) (map[string]any, bool, error) {
-	document, exists, err := loadFusionDocument(ctx, s.redisLoader(), "redis document loader after concurrent backfill", spec, key, fields...)
+	document, exists, err = loadFusionDocument(ctx, redisLoader, "redis document loader after concurrent backfill", spec, key, fields...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -373,24 +405,6 @@ func releaseRecordLock(ctx context.Context, lock storage.RecordLock, result *err
 		}
 		*result = errors.Join(*result, unlockErr)
 	}
-}
-
-func (s Strategy) redisBackfillTTL(spec meta.TypeSpec) (time.Duration, error) {
-	ttl := spec.Storage.DelayDelete.Duration
-	if ttl <= 0 {
-		dirtyTTL, err := (Config{DirtyTTL: s.DirtyTTL}).validateDirtyTTL()
-		if err != nil {
-			return 0, err
-		}
-		if err := validateDirtyTTLForType(dirtyTTL, spec); err != nil {
-			return 0, err
-		}
-		ttl = dirtyTTL
-	}
-	if err := storage.ValidateExpiringTTL(ttl); err != nil {
-		return 0, fmt.Errorf("fusion: redis backfill TTL: %w", err)
-	}
-	return ttl, nil
 }
 
 func (s Strategy) loadRedisDocumentsOneByOne(ctx context.Context, spec meta.TypeSpec, keys []storage.RecordKey, loader storage.DocumentLoader, docs []map[string]any, exists []bool, missingIndexes *[]int, missingKeys *[]storage.RecordKey, fields ...string) error {
@@ -459,24 +473,13 @@ func (s Strategy) redisBackfiller() storage.DocumentBackfiller {
 }
 
 func (s Strategy) requireRedisBackfillDependencies() error {
-	if isNilFusionDependency(s.redisBackfiller()) {
+	if s.Indexed == nil && isNilFusionDependency(s.redisBackfiller()) {
 		return fmt.Errorf("%w: redis document backfiller", ErrStrategyDependenciesNotConfigured)
 	}
 	if isNilFusionDependency(s.redisLocker()) {
 		return fmt.Errorf("%w: redis record locker", ErrStrategyDependenciesNotConfigured)
 	}
 	return nil
-}
-
-func enqueueDelayedWrites(ctx context.Context, queue DelayedSaveQueue, spec meta.TypeSpec, key storage.RecordKey) error {
-	if isNilFusionDependency(queue) {
-		return ErrDelayedSaveQueueNotConfigured
-	}
-	return queue.Enqueue(ctx, DelayedSave{
-		Type:     spec.Type.Ref,
-		Key:      key,
-		RunAfter: spec.Storage.DelaySave.Duration,
-	})
 }
 
 func (s Strategy) redisLocker() storage.RecordLocker {

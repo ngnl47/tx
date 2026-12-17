@@ -10,7 +10,7 @@ import (
 )
 
 // BackfillDocumentWithOptions 创建尚未存在的 Fusion 根记录。
-// 与回源共用记录锁，检查冷数据后以 Redis 条件写防止覆盖；inserted=true 时已登记本地延迟写回。
+// 与回源共用记录锁，检查冷数据后以 Redis 条件写防止覆盖。索引模式以热数据和 Dirty 确认为准。
 // 不等待延迟任务持久发布或 Mongo 回写；inserted=false 表示已有记录，不进行覆盖。
 func (s Strategy) BackfillDocumentWithOptions(ctx context.Context, spec meta.TypeSpec, key storage.RecordKey, document map[string]any, options storage.ApplyOptions) (inserted bool, err error) {
 	if document == nil {
@@ -22,12 +22,11 @@ func (s Strategy) BackfillDocumentWithOptions(ctx context.Context, spec meta.Typ
 	if err = s.Validate(); err != nil {
 		return false, err
 	}
-	ttl, err := (Config{DirtyTTL: s.DirtyTTL}).validateDirtyTTL()
-	if err != nil {
-		return false, err
-	}
-	if err = validateDirtyTTLForType(ttl, spec); err != nil {
-		return false, err
+	if s.Indexed == nil {
+		options.TTL, err = (Config{DirtyTTL: s.DirtyTTL}).DirtyTTLFor(spec)
+		if err != nil {
+			return false, err
+		}
 	}
 	lock, err := s.redisLocker().LockRecord(ctx, spec, key, storage.LockOptions{TTL: s.loadLockTTL(), Wait: s.loadLockWait()})
 	if err != nil {
@@ -49,7 +48,17 @@ func (s Strategy) BackfillDocumentWithOptions(ctx context.Context, spec meta.Typ
 	if err != nil || exists {
 		return false, err
 	}
-	options.TTL = ttl
+	if s.Indexed != nil {
+		store, err := s.Indexed.lookup(spec)
+		if err != nil {
+			return false, err
+		}
+		created, hint, err := store.FillLocked(ctx, spec, key, document, lock, true)
+		if created && err == nil {
+			s.Hints.Publish(hint)
+		}
+		return created, err
+	}
 	inserted, err = s.redisBackfiller().BackfillDocumentWithOptions(ctx, spec, key, document, options)
 	if err == nil && inserted {
 		s.DelaySubmitter.Submit(spec, key)

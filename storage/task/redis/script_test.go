@@ -11,17 +11,15 @@ func TestTaskLuaScriptsNameProtocolValues(t *testing.T) {
 		"complete": completeScript,
 		"retry":    retryScript,
 	} {
-		for _, want := range []string{
-			`local RESULT_OK = "ok"`,
-			`local RESULT_STALE = "stale"`,
-		} {
-			if !strings.Contains(body, want) {
-				t.Fatalf("%s script missing protocol constant %q", name, want)
-			}
+		if !strings.Contains(body, `local RESULT_OK = "ok"`) {
+			t.Fatalf("%s 脚本缺少成功结果", name)
+		}
+		if name != "enqueue" && !strings.Contains(body, `local RESULT_STALE = "stale"`) {
+			t.Fatalf("%s 脚本缺少租约失效结果", name)
 		}
 	}
 	if !strings.Contains(enqueueScript, `local RESULT_LEASED = "leased"`) {
-		t.Fatal("enqueue script missing leased protocol constant")
+		t.Fatal("登记脚本缺少已领取结果")
 	}
 	if !strings.Contains(claimScript, `return "[]"`) {
 		t.Fatal("claim script must return an empty JSON array for an empty lease batch")

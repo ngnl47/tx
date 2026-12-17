@@ -31,7 +31,9 @@ func TestAuthorityChecksOwnerAndService(t *testing.T) {
 	f.exits["b"] = true
 	for _, invalid := range []*registry.ServiceInstance{
 		{ID: "b", Alias: "pvp", State: cluster.Work.String()},
+		{ID: "b", Alias: "game", State: cluster.Busy.String()},
 		{ID: "b", Alias: "game", State: cluster.Hang.String()},
+		{ID: "b", Alias: "game", State: cluster.Shut.String()},
 	} {
 		a.Discovery = candidateDiscovery{members: []*registry.ServiceInstance{
 			{ID: "other", Alias: "game", State: cluster.Work.String()}, invalid,
