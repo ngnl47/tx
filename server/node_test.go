@@ -349,35 +349,37 @@ type routeService struct {
 	received   chan<- string
 	starts     *atomic.Int32
 	wantStarts int32
-	actor      *node.Actor
+	kind       *node.ActorKind
 }
 
 func (s *routeService) Init(context.Context) error {
 	if s.starts.Load() != 0 {
 		return errors.New("绑定完成前 Node 已经启动")
 	}
-	s.proxy.AddRouteHandler(s.route, func(node.Context) { s.actor.Invoke(func() { s.received <- s.name }) }, node.AuthorizedRoute)
-	s.proxy.AddHookListener(cluster.Close, func(*node.Proxy) {
-		if s.actor != nil {
-			s.actor.Destroy()
+	k, err := s.proxy.RegisterActorKind(s.name, 1, nil)
+	if err != nil {
+		return err
+	}
+	s.kind = k
+	if err = k.AddMethod(s.route, func(node.Context, any) ([]byte, error) {
+		s.received <- s.name
+		return nil, nil
+	}); err != nil {
+		return err
+	}
+	return k.Expose(s.route, node.ActorRoute{RouteOptions: node.AuthorizedRoute, Handler: func(c node.Context) {
+		if err := c.Next(); err != nil {
+			s.received <- err.Error()
 		}
-	})
-	return nil
+	}})
 }
-func (s *routeService) Start(context.Context) error {
+
+func (s *routeService) Start(ctx context.Context) error {
 	if s.starts.Load() != s.wantStarts {
 		return errors.New("服务启动时 Node 尚未就绪")
 	}
-	var err error
-	s.actor, err = s.proxy.Spawn(func(*node.Actor, ...any) node.Processor { return &node.BaseProcessor{} },
-		node.WithActorKind(s.name), node.WithActorID("1"), node.WithActorNonDispatch())
+	_, _, err := s.kind.Activate(ctx, 1)
 	return err
-}
-func (s *routeService) Stop(context.Context) error {
-	if s.actor != nil {
-		s.actor.Destroy()
-	}
-	return nil
 }
 
 // 本地注册夹具记录真实 Node 发布的路由和监听地址，不参与业务寻址。

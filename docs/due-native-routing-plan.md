@@ -1,6 +1,6 @@
 # Due 原生路由主线实施计划
 
-当前维护日期：2026-11-28。活动工程为 tx、Due fork、txgen、txgame 和 txclient。本页只维护当前契约、N2/N3 验收边界和后续方向；不维护退役方案施工过程。N2 分批证据不等于同一构建的完整验收，N3 须单独授权。N3 有限本地验收及证据归档已收口。v2.6.8 升级后的两项同包补验已完成，结果另列；未改生产实现、未压测、未提交。
+2026-12-18 · 当前 Actor 接入遵循 [ADR 0003](adr/0003-actor-runtime.md)。活动工程为 tx、Due fork、txgen、txgame 和 txclient。本页只维护当前契约、N2/N3 验收边界和后续方向；不维护退役方案施工过程。N2 分批证据不等于同一构建的完整验收，N3 须单独授权。N3 有限本地验收及证据归档已收口。v2.6.8 升级后的两项同包补验已完成，结果另列；未改生产实现、未压测、未提交。
 
 ## 当前契约
 
@@ -54,7 +54,7 @@ sequenceDiagram
     G-->>C: Ready（SID、角色恢复凭据）
     C->>G: 业务 Route
     G->>N: Due 原生定位与分派
-    N->>R: BindActor / Context.Next
+    N->>R: Context.Next 按 UID 查已有 Role
     R-->>G: Due Response / Push
     G-->>C: SID 邮箱 → 当前连接 pump
     C->>G: 累计 Ack，裁剪邮箱
@@ -83,7 +83,7 @@ Role actor 校验建房意图
 进入房间
   → Role actor 业务编排 → 已选 Pvp node 校验实例与资格
   → 玩家 UID 绑定 Pvp node（BindNode）
-  → 玩家 UID 绑定 Room actor（BindActor）
+  → 玩家 UID 绑定 Room 本代实例（Actor.Bind）
   → 后续客户端 Route 经 Gate node 直达 Pvp node
   → Context.Next 分派到 Room actor
 

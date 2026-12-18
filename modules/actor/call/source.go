@@ -37,12 +37,16 @@ func WithSource(ctx context.Context, source Source) context.Context {
 
 // SourceOf 返回服务端建立的来源；未建立时为零，不默认授予权限。
 func SourceOf(ctx context.Context) Source {
-	v := ctx.Value(sourceKey{})
-	if _, ok := v.(*gateEntry); ok {
+	switch v := ctx.Value(sourceKey{}).(type) {
+	case *gateEntry:
 		return Client
+	case *callEntry:
+		return v.source
+	case Source:
+		return v
+	default:
+		return 0
 	}
-	source, _ := v.(Source)
-	return source
 }
 
 // RequireSource 在业务 Handler 前检查生成声明允许的来源。

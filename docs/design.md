@@ -209,7 +209,7 @@ Role actor Handler / Game node → UID + PVP 服务名定位 NID
 
 没有 Node 的 Gate 使用真实 Gate 的原生 Route/Linker；Call-only 调用方仅借 Transporter，不创建隐藏 Node。发送前旧端点缺失可有限重新定位，发送后不重投。
 
-`CModOpener.Open` 为通信模组提供绑定后的开放阶段。Node 在此发布完整路由集合，服务的 Start 可使用已启动的 Node。服务需要在开放通信后执行必备加载时，Handler 仍应通过本服务 Admission 拒绝未就绪请求。原生 Actor 的释放由所属服务绑定关闭 Hook，或通过已有 Actor 排水入口完成；Node.Close 等待这些工作结束。
+`CModOpener.Open` 为通信模组提供绑定后的开放阶段。Node 在此发布完整路由集合，服务的 Start 可使用已启动的 Node。服务需要在开放通信后执行必备加载时，Handler 仍应通过本服务 Admission 拒绝未就绪请求。单个 Actor 可由本代句柄请求停止。Node 关闭时统一停止其余实例并等待实际退出。
 
 统一装配复用 `internal/framework` 的依赖顺序和启动回滚。`Run` 等待退出触发后，将整个进程的有序资源组交给 due Container 关闭；不会再次启动服务，也不会将同一 Node 和存储单独登记给 Container 并行销毁。txgame 使用统一 `server/` 和服务级 Node，组合与拆分部署沿用相同通信路径。
 
@@ -281,7 +281,7 @@ Procedure 对 Redis、Mongo、Fusion 都声明弱顺序依赖，保证已选存�
 
 txgame 的 Gate node 持有 due 监听器和玩家连接。Gate 排水取消连接上下文，等待 due Gate 关闭及会话协程实际退出，再释放会话路由、发送器和内嵌邮箱。等待超时保留资源供重试。
 
-进程发现 Running、子服务 Running、Actor Ready 是三种状态。服务 Start 可用控制接口加载必备 Actor，不能等待尚未开放的普通业务入口。
+进程发现 Running、子服务 Running 和实体已激活分别判断。服务 Init 完成 Kind 与共享方法装配，Start 不能等待尚未开放的普通业务入口。
 
 Setup 将 `Context.Runtime()` Provider 绑定到项目 `db`、Actor 调用等入口；Handler 不保存装配 Context。Handler 外的应用适配层创建操作范围，业务 GD 查询显式沿用 ctx，Procedure 内使用 `tx.Context()`。取消和期限是执行边界，不是“传了 ctx 就自动进入事务”。
 
@@ -349,16 +349,18 @@ type Resolver func(ctx context.Context, uid int64, service string) (string, erro
 
 ```text
 tx/modules/actor/
-├── lifecycle/entities.go   # [L2] 原生 Actor 唯一创建与 Node 生命周期
-│   ├── Prepare             # 按需取得实体，默认驻留至 Node 关闭
-│   ├── Destroy             # 业务结束时提交原生串行销毁
-│   ├── Dispatch / Deliver  # 内部 Tell 准备；不接管客户端分派
-│   └── destroy / close     # 原生 Invoke 内回收，等待已开始 Handler
-├── call/call.go            # [L2] 内部 Call 结果与等待取消
-└── location/location.go    # [L2] 借用 Due 目录，不另建缓存
+├── lifecycle/entities.go   # 宿主核验与冷访问权限
+│   ├── Lookup              # 只查已有实例，冷路径核验后复查
+│   └── Activate            # 授权入口按需激活，返回本代句柄和新建标记
+├── call/call.go            # 单次调用完成与等待取消
+└── location/location.go    # 借用 Due 目录，不另建缓存
+
+due-for-tx/cluster/node/
+├── actor_kind.go           # 静态方法、实例表和显式玩家绑定
+└── actor.go                # 本代邮箱、执行、停止与退出确认
 ```
 
-客户端使用 Due BindActor 和 Context.Next，RoleUID 与目标 RoomID 不必相同。登录或显式进入负责准备和绑定，普通帧不隐式创建实体。内部 RPC 继续按显式实体 ID 定位。
+[Actor 内核与实例生命周期](adr/0003-actor-runtime.md)约定启动前装配共享方法。`Context.Next` 按已认证 UID 查 Role，或按玩家绑定查本代 Room。普通上行和内部 Tell 不冷建。内部 Call 按实体 ID 定位，由应用决定只查或允许激活。房间只有内部 Create 能冷建。停止使用本代 `RequestStop`，外部可等待 `Done` 确认实际退出。
 
 Role 按需创建并驻留至 Node 关闭；离线操作完成或 SID 结束不自动回收。Gate 本地邮箱与绑定清理不依赖 Game。Room 正常结束在 KCP 终局发送与连接回收完成后显式请求销毁；PVP 进程关闭则先等待 Actor，再由业务 Flush 结束对局。不保留 idle/timer/pending、资源引用计数或旧 Closing 状态机。回收允许丢弃未开始普通消息；已开始 Handler、Procedure 和写回边界保持。
 
@@ -439,7 +441,7 @@ workspace/
     └── server/gen/cmd/     # 活动示例生成 DTO 与描述表
 ```
 
-命令标识是消息名的固定 32 位哈希，由 txgen 生成完整描述表并检查本次输入碰撞；不使用人工消息号池或服务号段。Gate node 根据原生 Route、已认证 UID 和 Due 绑定转发；目标 Node 通过 BindActor/Context.Next 分派。Gate 不从业务正文提取 RoomID 来定位，也不解析业务 BON；命令名不在 BON 正文重复传输。
+命令标识是消息名的固定 32 位哈希，由 txgen 生成完整描述表并检查本次输入碰撞；不使用人工消息号池或服务号段。Gate node 根据原生 Route、已认证 UID 和 Due 绑定转发；目标 Node 通过 `Context.Next` 查本地实例或显式玩家绑定。Gate 不从业务正文提取 RoomID 来定位，也不解析业务 BON；命令名不在 BON 正文重复传输。
 
 ### 签票、接入与业务初始化时序
 
@@ -475,7 +477,7 @@ sequenceDiagram
     G-->>A: 准备完成
     A-->>C: Ready(roleID、sessionID、recoveryCredential)
     C-)A: 常规上行
-    A-)G: Due Route、BindActor / Context.Next
+    A-)G: Due Route、Context.Next 按 UID 查已有 Role
     G-)A: Due Response / Push / 频道
     A->>Q: 下行委托写入 SID 邮箱
     Q-)A: 从当前 SID 邮箱读取下行
@@ -1181,7 +1183,7 @@ Mesh 一元调用 → 客户端 / 服务端分别记录接口、状态与耗时 
 
 宿主在共享 Transporter 上按需装配 [Mesh 一元 RPC 指标](api-reference.md#mesh-rpc)。客户端记录进入 gRPC 后到调用返回的时间，服务端记录进入拦截器后到服务方法返回的时间，包含 Prepare 和等待 Actor 结果。指标按接口聚合，不在 Handler 内埋点，也无法单独推算邮箱等待或业务执行时间。
 
-[Actor 分段指标](api-reference.md#actor-metrics)由生成方法共享，首次按通道绑定采集句柄。大厅在可信来源的同一次 `SetValue` 中携带时间。Mesh 和直连复用 [Calls 的 pending](../modules/actor/call/call.go)，不增加第二份等待表。生成代码在[分派入口](../modules/actor/call/observe.go)截取等待终点，校验和解码通过后才包围真实业务调用。关闭排水仍由原执行边界负责，指标不持有实体或延长等待。
+[Actor 分段指标](api-reference.md#actor-metrics)由生成方法共享，首次按通道绑定采集句柄。大厅在可信来源的同一次 `SetValue` 中携带时间。Mesh 和直连由 [call.Do](../modules/actor/call/call.go) 随请求传递入队时间及采样上下文，结果交给本次调用的单槽通道。生成代码在[分派入口](../modules/actor/call/observe.go)截取等待终点，校验和解码通过后才包围真实业务调用。关闭排水仍由原执行边界负责，指标不持有实体或延长等待。
 
 [Fusion 低频观测](api-reference.md#fusion-save-metrics)复用业务已经得到的结果。每个索引式运行时拥有一组原子计数。发布时沿用本地队列锁更新待发数，后台按轮询、结算和补漏事件更新统计。抓取只读这些数值，不占队列锁，不遍历桶或槽，不查询 Redis 和 Mongo。固定标签只表达结果和候选年龄，记录身份留给既有异常日志。
 
@@ -1264,7 +1266,7 @@ Gate 原址重启后取得新 InstanceID，原进程的回放队列随进程退�
 
 ## 如何扩展与验收
 
-新增业务节点通常只需要应用 ServiceRegistration、生成 cmd 类型及 Handler/Actor 工厂，复用现有 CMod；不修改 tx 的 Origin 枚举或增加专用连接管理。新增业务模块只依赖项目公开模块入口；模块单例不负责 Actor 投递与分布式锁。
+新增业务节点通常只需要应用 ServiceRegistration、生成 cmd 类型、共享 Handler 与 Kind 装配，复用现有 CMod；不修改 tx 的 Origin 枚举或增加专用连接管理。新增业务模块只依赖项目公开模块入口；模块单例不负责 Actor 投递与分布式锁。
 
 新增存储后端、公共协议或运行时行为时，更新实际契约、生成器和相应验证，不能仅替换 README 示例。测试职责：tx 保留可靠性和并发边界，txgen 保留生成契约，应用/客户端负责真实集群接入与吞吐。功能通过不等于 race 通过，有限本地请求不等于云端容量。
 

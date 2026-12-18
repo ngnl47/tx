@@ -37,19 +37,18 @@ Procedure、共享实体与执行上下文分别以 [调用契约](procedure-cal
 ```go
 func (s *Service) Init(ctx context.Context) error {
     if err := s.initModules(ctx); err != nil { return err }
-    s.bindHandlers()
-    return nil
+    return s.bindMethods()
 }
 
-// 可选：复用框架控制面加载项目要求的 Actor，等待业务初始化成功。
+// 可选。通信就绪后启动已装配的调度器。
 func (s *Service) Start(ctx context.Context) error {
-    return s.loadRequiredActors(ctx)
+    return s.startScheduler(ctx)
 }
 ```
 
-框架依次执行全部 Init → RPC/控制监听与进程发现 Running → 全部可选 Start → 开放业务准入。启动钩子可以使用 Actor 控制接口，不应同步等待仍未开放的普通业务消息。启动钩子响应调用方取消；长期后台任务使用服务 Context 的 `Tasks()`。
+框架依次执行全部 Init → RPC/控制监听与进程发现 Running → 全部可选 Start → 开放业务准入。启动钩子不应同步等待仍未开放的普通业务消息。启动钩子响应调用方取消；长期后台任务使用服务 Context 的 `Tasks()`。
 
-`server.ServiceStatus(name)` 返回 `lifecycle.ServiceStatus`，阶段为 Created、Initializing、Initialized、Starting、Running、Draining、Stopped；停止后仍保留 Failure。进程发现 Running 只表示基础设施就绪；Actor Ready 表示该激活的工厂及初始化成功，它们不等同于子服务 Running。排水超时保留资源和 Draining，不伪装成 Stopped。
+`server.ServiceStatus(name)` 返回 `lifecycle.ServiceStatus`，阶段为 Created、Initializing、Initialized、Starting、Running、Draining、Stopped；停止后仍保留 Failure。进程发现 Running 只表示基础设施就绪。子服务 Running 与某个实体是否已激活分别判断，Actor 的 Debug 标记 `ready` 仅表示本代消费循环启动。排水超时保留资源和 Draining，不伪装成 Stopped。
 
 ## 定位
 
@@ -830,9 +829,12 @@ Game node 与 Pvp node 合启仍使用两个 Node、两个端点，跨 Node 经�
 
 ### 原生分派、调用与生命周期
 
-`modules/actor/lifecycle.New(proxy, kind, authorize, bind)` 管理原生 Actor 的按需创建与显式销毁。客户端经 BindActor/Context.Next 分派；内部 Tell 通过 Dispatch 准备实体并投递原生邮箱，Call 通过 Prepare。Role actor 驻留至 Node 关闭，Room actor 由业务结束时显式销毁；不保留通用空闲计时器或逐消息生命周期计数，旧激活句柄不可投递到下一代。
+[A4-E](IMPLEMENTATION_PLAN.md#actor-a4-e) 由[生成入口](../../txgen/docs/due-native-declarations.md)统一装配。`BindX(kind.AddMethod, …)` 绑定共享方法，`RegisterXRoutes` 选择 Node 可接收的路由，`RegisterXService` 在 Mesh 解包后将 `call.Request` 交给应用决定准入。
 
-`modules/actor/call.Calls` 关联内部 Call 的完成结果；普通 Tell 借 Due Proxy.Deliver，Gate 借原生 Gate 收发，Call-only 调用方仅借 Transporter。取消不证明远端没有执行，普通请求不重投。
+- `lifecycle.New(proxy, kind, capacity, authorize)` 返回 `(*Entities, error)`。启动前通过 `Entities.Kind()` 装配一次共享方法和公开路由。客户端普通帧经 `Context.Next` 只查本地实例，按需使用本代 `Actor.Bind(uid)` 建立玩家绑定。
+- `Entities.Lookup(ctx, id)` 只查，`(nil, nil)` 表示确认缺失。`Entities.Activate(ctx, id)` 限有创建权限的入口，返回本代句柄、新建标记和错误。Work 冷路径在实例表锁外核验宿主，Busy 只复用。`Actor.RequestStop()` 请求本代停止，外部可等 `Done()`。
+- `call.GateRoute(method, fail)` 同时装配入口转交和未开工清队的观测收尾。生成层选择公开方法、路由选项及绑定方式。普通 Tell 不等待执行结果。
+- `call.Do(ctx, actor, call.Request{…})` 使用已由可信接收端建立来源的 ctx 和独占载荷。`DirectChannel` 仅标明直连观测通道（Direct 或 KCP）。业务方法仍须核验来源。提交拒绝或消费者确认跳过时调用可选的 `NotStarted`，可能晚于等待方离开。已开工的执行结果独立交付，取消或 panic 不证明未执行，普通请求不重投。
 
 ### 角色归属基础 API
 
@@ -1281,14 +1283,14 @@ sum by (grpc_service, grpc_method, grpc_code) (
 | 指标 | 常驻维度 | 样本边界 |
 | --- | --- | --- |
 | `tx_actor_protocol_seconds` | 外部方法 | 大厅从目标 Node 路由入口到生成分派返回或 Next 失败。KCP 从收包入口到分派返回，含已知协议的预检拒绝。均排除响应提交。通用直连由宿主在相应边界调用 `Protocol` |
-| `tx_actor_wait_seconds` | `service, kind, channel` | 大厅从可信接入调用 Next 前开始，含调度与绑定查找。Mesh 和直连从 Prepare 后登记投递开始，含本地 Deliver。终点是进入有效分派，随后才校验来源和解码 |
+| `tx_actor_wait_seconds` | `service, kind, channel` | 大厅从可信接入调用 Next 前开始，含调度与绑定查找。Mesh 和直连从取得本代句柄后在 call.Do 内开始，含本地 Submit 等待。终点是进入共享分派，排除 Mesh 接收端已完成的解包 |
 | `tx_actor_submit_seconds` | `service, channel` | 每次外部响应提交到本机出口的耗时。大厅记录 `c.Response` 和实际调用的错误响应回调，KCP 记录原连接 `peer.Send` |
 | `tx_actor_handled_total` | 外部和 Mesh 方法 | 业务方法实际返回次数，含业务拒绝。预检、来源或解码失败不计 |
 | `tx_actor_submissions_total` | 外部和 Mesh 方法 | 按实际提交尝试计数，含失败。Mesh 交回本机结果时检查取消状态。成功单向操作没有提交 |
 | `tx_actor_handler_seconds` | Tell 和 local 方法 | 实际执行分布及其 `_count`。单向投递不补造等待或提交样本 |
 | `tx_actor_failures_total` | 方法及 `stage` | KCP 预检 `admission`、投递 `delivery`、来源 `source`、解码 `decode`、业务 `handler`、编码 `encode` 和提交 `submit`。一次请求可在多个阶段失败 |
 
-通信 Actor 成功登记计入 `tx_actor_activations_total`，实际移除计入 `tx_actor_removals_total`，重复 Prepare 不增加激活数。两者按服务和 Actor 类型同时初始化。存活数由面板按同一实例、服务及类型的当前累计值相减，原 `tx_actor_active` 已移除。
+通信 Actor 成功登记计入 `tx_actor_activations_total`，实际移除计入 `tx_actor_removals_total`，复用已有实例不增加激活数，自停与 Node 关闭在同一移除点计数。两者按服务和 Actor 类型同时初始化。存活数由面板按同一实例、服务及类型的当前累计值相减，原 `tx_actor_active` 已移除。
 
 ```promql
 (tx_actor_activations_total - tx_actor_removals_total) >= 0
@@ -3973,4 +3975,4 @@ Gate node 通过项目 AccountAccess/IdentityResolver 完成账号验票和原 S
 
 ### Actor 归属与显式回收
 
-服务级 Node 复用 Due Locator；通信 Actor 使用 `modules/actor/lifecycle.Entities` 按需创建和显式销毁。Role actor 驻留至 Node 关闭，Room actor 由对局结束回调销毁；业务实例生命周期仍独立，不由通信 Actor 销毁负责。参见 [归属](actor-placement.md)与[生命周期](service-actor-lifecycle.md)。
+服务级 Node 复用 Due Locator；通信 Actor 通过 `modules/actor/lifecycle.Entities` 按需激活，由本代句柄请求停止。Role actor 驻留至 Node 关闭，Room actor 由对局结束回调销毁；业务实例生命周期仍独立，不由通信 Actor 销毁负责。参见 [归属](actor-placement.md)与[生命周期](service-actor-lifecycle.md)。

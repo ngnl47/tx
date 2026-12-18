@@ -45,49 +45,63 @@ func TestServiceNodesFormalRPC(t *testing.T) {
 					}},
 					Factory: func(c server.Context) (server.Service, error) {
 						p := c.CModNode()
-						calls := new(call.Calls)
-						entities := lifecycle.New(p, name, func(context.Context, int64) error { return nil }, func(a lifecycle.Actor, _ int64) {
-							a.AddRouteHandler(101, func(c node.Context) {
-								calls.Handle(c, func(c node.Context) ([]byte, error) {
-									input := new(wrapperspb.BytesValue)
-									if err := c.Parse(input); err != nil {
-										return nil, err
-									}
-									body := input.Value
-									if name == "game" {
-										if string(body) == "local" {
-											return body, nil
-										}
-										client, err := network.NewClient("direct://" + proxies["pvp"].GetID())
-										if err != nil {
-											return nil, err
-										}
-										out := new(wrapperspb.BytesValue)
-										if err = client.Call(c.Context(), "test.Actor", "Echo", wrapperspb.Bytes(body), out); err != nil {
-											return nil, err
-										}
-										return out.Value, nil
-									}
-									roomCalls.Add(1)
-									return body, nil
-								})
-							})
-							a.AddRouteHandler(102, func(c node.Context) {
-								message := new(wrapperspb.BytesValue)
-								if err := c.Parse(message); err != nil {
-									t.Error(err)
-									return
-								}
-								roomCalls.Add(1)
-								seen <- message.Value[0]
-							})
+						entities, err := lifecycle.New(p, name, 4, func(ctx context.Context, id int64) error {
+							if id != uid {
+								return fmt.Errorf("目标 %d 不属于当前服务", id)
+							}
+							return nil
 						})
-						p.AddRouteHandler(102, func(c node.Context) {
-							if err := entities.Dispatch(c); err != nil {
+						if err != nil {
+							return nil, err
+						}
+						kind := entities.Kind()
+						if err = kind.AddMethod(101, func(c node.Context, input any) ([]byte, error) {
+							if err := call.RequireSource(c.Context(), call.Cluster); err != nil {
+								return nil, err
+							}
+							in, ok := input.(*wrapperspb.BytesValue)
+							if !ok || in == nil || c.Actor().ID() != uid {
+								return nil, fmt.Errorf("请求类型或目标错误")
+							}
+							if name == "game" {
+								if string(in.Value) == "local" {
+									return in.Value, nil
+								}
+								client, err := network.NewClient("direct://" + proxies["pvp"].GetID())
+								if err != nil {
+									return nil, err
+								}
+								out := new(wrapperspb.BytesValue)
+								if err = client.Call(c.Context(), "test.Actor", "Echo", in, out); err != nil {
+									return nil, err
+								}
+								return out.Value, nil
+							}
+							roomCalls.Add(1)
+							return in.Value, nil
+						}); err != nil {
+							return nil, err
+						}
+						if err = kind.AddMethod(102, func(c node.Context, _ any) ([]byte, error) {
+							message := new(wrapperspb.BytesValue)
+							if err := c.Parse(message); err != nil {
+								t.Error(err)
+								return nil, err
+							}
+							roomCalls.Add(1)
+							seen <- message.Value[0]
+							return nil, nil
+						}); err != nil {
+							return nil, err
+						}
+						if err = kind.Expose(102, node.ActorRoute{RouteOptions: node.StatefulRoute, Handler: func(c node.Context) {
+							if err := c.Next(); err != nil {
 								t.Error(err)
 							}
-						}, node.StatefulRoute)
-						p.AddServiceProvider("test.Actor", &nativeEchoDesc, &nativeEchoService{calls: calls, entities: entities, uid: uid})
+						}}); err != nil {
+							return nil, err
+						}
+						p.AddServiceProvider("test.Actor", &nativeEchoDesc, &nativeEchoService{entities: entities, uid: uid})
 						return initService{}, nil
 					},
 				}
@@ -185,22 +199,17 @@ func TestServiceNodesFormalRPC(t *testing.T) {
 }
 
 type nativeEchoService struct {
-	calls    *call.Calls
 	entities *lifecycle.Entities
 	uid      int64
 }
 
 func (s *nativeEchoService) Echo(ctx context.Context, in *wrapperspb.BytesValue) (*wrapperspb.BytesValue, error) {
-	body, err := proto.Marshal(in)
+	a, _, err := s.entities.Activate(ctx, s.uid)
 	if err != nil {
 		return nil, err
 	}
-	a, err := s.entities.Prepare(ctx, s.uid)
-	if err != nil {
-		return nil, err
-	}
-	// 实体驻留至 Node 关闭，多次 Tell 继续进入同一邮箱。
-	out, err := s.calls.Do(ctx, 101, body, func(m *cluster.Message) error { return a.Deliver(s.uid, m) })
+	// 直接交出 gRPC 已解码的独立对象，不在邮箱边界二次序列化。
+	out, err := call.Do(call.WithSource(ctx, call.Cluster), a, call.Request{UID: s.uid, Route: 101, Input: in})
 	return wrapperspb.Bytes(out), err
 }
 

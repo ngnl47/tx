@@ -12,8 +12,23 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// ForwardGate 只在可信 Node 路由抽样。Next 成功即交出上下文，不能在这里结束 Span。
-func ForwardGate(c node.Context, method *metrics.ActorMethod, fail func(node.Context, error) error) {
+// GateRoute 配对装配 Gate 入口和清队出口。生成层另行选择路由选项和绑定方式。
+// 未开工的已接纳请求只结束入口观测，不补发响应。
+func GateRoute(method *metrics.ActorMethod, fail func(node.Context, error) error) node.ActorRoute {
+	return node.ActorRoute{
+		Handler: func(c node.Context) { forwardGate(c, method, fail) },
+		Discard: func(c node.Context) {
+			method.On(metrics.Gate).Failed(metrics.Delivery)
+			if stamp, ok := c.Context().Value(sourceKey{}).(*gateEntry); ok && stamp.span != nil {
+				stamp.span.SetName("Gate " + method.Command)
+				tracing.Abort(stamp.span)
+			}
+		},
+	}
+}
+
+// forwardGate 只在可信 Node 路由抽样。Next 成功即交出上下文，不能在这里结束 Span。
+func forwardGate(c node.Context, method *metrics.ActorMethod, fail func(node.Context, error) error) {
 	if err := Enter(c, Client); err != nil {
 		method.On(metrics.Gate).Failed(metrics.Source)
 		_ = fail(c, err)
@@ -24,6 +39,8 @@ func ForwardGate(c node.Context, method *metrics.ActorMethod, fail func(node.Con
 		HandleGate(c, method, func(node.Context) ([]byte, error) { return nil, err }, fail)
 	}
 }
+
+type dueContext = node.Context
 
 // handlerContext 只覆盖本次业务调用的标准上下文。原生身份、消息和回复出口仍由 Due 持有。
 type handlerContext struct {
@@ -84,46 +101,37 @@ func StartHandler(c node.Context, method *metrics.ActorMethod) (node.Context, tr
 	return &handlerContext{dueContext: c, ctx: ctx}, span
 }
 
-// Begin 在生成分派的共用入口结束投递等待。只有 Handle 匹配过且未取消的请求才带有 pending。
-// 权限由 RequireSource 独立核验，观测通道不参与授权。
+// Begin 在共享分派入口记录等待，来源权限由 RequireSource 独立核验。
 func Begin(c node.Context, method *metrics.ActorMethod) *metrics.ActorRoute {
-	if op, ok := c.(operationContext); ok {
-		if op.wait.mark.IsZero() {
+	var (
+		route   *metrics.ActorRoute
+		elapsed time.Duration
+		span    trace.Span
+	)
+	switch v := c.Context().Value(sourceKey{}).(type) {
+	case *callEntry:
+		elapsed = time.Since(v.queued)
+		route, span = v.route, v.span
+	case *gateEntry:
+		if v.queued.IsZero() {
 			return nil
 		}
-		elapsed := time.Since(op.wait.mark)
-		channel := metrics.Mesh
-		if SourceOf(c.Context()) == Client {
-			channel = op.direct
+		// 首次绑定指标句柄的开销不计入邮箱等待。
+		elapsed = time.Since(v.queued)
+		route, span = method.On(metrics.Gate), v.span
+	case Source:
+		if v == Local {
+			return method.On(metrics.Local)
 		}
-		r := method.On(channel)
-		r.Waited(elapsed)
-		if op.wait.sampled {
-			trace.SpanFromContext(op.wait.ctx).SetAttributes(attribute.Int64("tx.actor.wait_ns", elapsed.Nanoseconds()))
-		}
-		if channel == metrics.Mesh {
-			op.wait.mesh = r
-			op.wait.handoff = op.wait.sampled
-		}
-		return r
+		return method.On(metrics.Tell)
+	default:
+		return nil
 	}
-	source := c.Context().Value(sourceKey{})
-	if stamp, ok := source.(*gateEntry); ok {
-		if stamp.queued.IsZero() {
-			return nil
-		}
-		elapsed := time.Since(stamp.queued)
-		r := method.On(metrics.Gate)
-		r.Waited(elapsed)
-		if stamp.span != nil && stamp.span.IsRecording() {
-			stamp.span.SetAttributes(attribute.Int64("tx.actor.wait_ns", elapsed.Nanoseconds()))
-		}
-		return r
+	route.Waited(elapsed)
+	if span != nil && span.IsRecording() {
+		span.SetAttributes(attribute.Int64("tx.actor.wait_ns", elapsed.Nanoseconds()))
 	}
-	if source == Local {
-		return method.On(metrics.Local)
-	}
-	return method.On(metrics.Tell)
+	return route
 }
 
 // Submit 只测外部响应的原路提交。抽样入口和通道直方图共用一次计时，不包含客户端确认。

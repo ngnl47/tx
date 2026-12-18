@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dobyte/due/v2/cluster"
 	"github.com/dobyte/due/v2/cluster/node"
 	"github.com/ngnl47/tx/metrics"
 )
@@ -34,19 +33,9 @@ func TestSourcePermissionAndContext(t *testing.T) {
 	if got, _ := ctx.Deadline(); got.IsZero() {
 		t.Fatal("丢失期限")
 	}
-	var calls Calls
-	_, err := calls.Do(ctx, 7, nil, func(m *cluster.Message) error {
-		calls.Handle(request{seq: m.Seq}, func(c node.Context) ([]byte, error) {
-			if err := RequireSource(c.Context(), Client); err != nil {
-				t.Fatal(err)
-			}
-			cancel()
-			return nil, c.Context().Err()
-		})
-		return nil
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
+	cancel()
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("来源标记丢失取消信号")
 	}
 }
 

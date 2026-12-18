@@ -1,6 +1,8 @@
 # 当前基线与后续验收计划
 
-2026-12-17 · **[feature/observability 按研发基线收口](#delivery)。** [R1](#delivery-r1)、[R2](#delivery-r2) 已完成。R3～R5 转为待检查项，本分支停止迭代。下一阶段独立研判 Actor 运行时，再复核[生命周期专项](#node-lifecycle)。
+2026-12-18 · **[Actor 运行时 A4-F](#actor-a4-f) 四仓联合验收通过，A4 按当前研发基线收口。** [ADR 0003](adr/0003-actor-runtime.md) 记录职责与删除条件。[验收报告](acceptance/actor-runtime-a4-f-20261218.md)列出同版制品、实际排水、自然回写及资源对照。四仓需配套交付，尚未提交或发布。
+
+2026-12-17 · **[feature/observability 按研发基线收口](#delivery)。** [R1](#delivery-r1)、[R2](#delivery-r2) 已完成。R3～R5 转为待检查项，该分支停止迭代。[生命周期专项](#node-lifecycle)保持暂停。
 
 2026-12-16 · **[M7-E](#m7-e) 以评估结论收口，不新增存储准入拒绝计数。** M7-F 已完成一期观测只读审查。现有数据可支持初判。
 
@@ -1128,7 +1130,7 @@ L2-B 在 tx 单独运行 `go test -race -count=1 -run '^TestServiceNodeRegistrat
 
 ## 当前主线
 
-[本轮可观测性与存储重构](#delivery)已按研发基线收口。后续独立研判 Actor 运行时，不预设替换 Due。再结合选型结论复核 [L2-C 方案 B](#l2-c-wiring)、摘流、灰度与滚动发布设计。[生命周期专项](#node-lifecycle)保持暂停。
+[可观测性与存储重构](#delivery)和 [Actor 运行时 A4](#actor-runtime) 已按研发基线收口。[Actor 自动回收与单节点容量](#actor-residency)仅登记待研判。后续再复核 [L2-C 方案 B](#l2-c-wiring)、摘流、灰度与滚动发布设计。[生命周期专项](#node-lifecycle)保持暂停。
 
 以 Due 为底座，tx 提供数据、会话及生命周期增强。活动应用由 txgame、txclient 和 txbot 承接；服务级 Node、进程级排水、WS Gate、SID 邮箱、原生 Actor 分派与实体归属以[主线计划](due-native-routing-plan.md)为唯一契约来源。
 
@@ -1137,6 +1139,126 @@ L2-B 在 tx 单独运行 `go test -race -count=1 -run '^TestServiceNodeRegistrat
 - [N3 有限验收](due-native-routing-plan.md)：已收口；普通包九项、当前专项与继承 N2 分列，见[总表](../../txgame/docs/acceptance/n3-entry-map.md)。
 
 文档只维护当前方案与仍有意义的证据，不保留退役原型和专属旧方案报告。新增 fork、协议或职责边界变更先评审。
+
+<a id="actor-runtime"></a>
+## Actor 运行时 A4 · 正式重构计划
+
+**A4-A～F 已完成。** A1～A2 完成选型与边界研判，A3-A～D 完成隔离验证，A3-E 收口。目标见 [ADR 0003](adr/0003-actor-runtime.md)，[历史证据与限制](adr/0003-actor-runtime.md#evidence)不得代替正式回归。当前不调整线上协议、正式配置、生命周期专项或下方 RPC 研判排期。
+
+| 顺序 | 主要仓库与工作 | 完成条件 |
+| --- | --- | --- |
+| A4-A | tx 文档。按 [EC-01](engineering-conventions.md#ec-01) 复核反例、[跨仓接口](adr/0003-actor-runtime.md#interfaces)与[删除清单](adr/0003-actor-runtime.md#removal) | 已区分框架保证、应用编排和试验前提。正式接线及运行验证留到对应批次 |
+| [A4-B](#actor-a4-b) | due-for-tx。复现并修正 Node 过期零值与 Router 转交后访问原请求 | 已通过普通与 race 回归。两个正常退出入口与登记互斥复核，转交成功后旧栈不再访问原请求，失败仍能反馈并回收 |
+| [A4-C](#actor-a4-c) | due-for-tx。静态 Kind、共享分派、单邮箱、只查与激活、实例停止及完成出口 | 已验证唯一实例、开工、满载、清队和换代。不引入首次空闲检查、业务接管回调或通用回收策略 |
+| [A4-D](#actor-a4-d) | tx。接入唯一实例表、宿主核验、Call 完成和观测，收敛 lifecycle 与 call | 取消、迟到结果、panic、丢弃、Span、Procedure 排水和正常退出确认通过。复用 Node 计数，不另起等待体系 |
+| [A4-E](#actor-a4-e) | txgen → txgame。核对方法权限、生成整包及应用装配，验证 Game / Pvp / Sched、Gate 登录恢复与 KCP | 七份 Handler 和支持文件可重复生成。先证明仅 Create 冷建及缺失语义，再删除分散清理。服务拆分与组合沿用原通信边界 |
+| [A4-F](#actor-a4-f) | 四仓。依据替换证据移除残留旧路径，同步生命周期、路由、生成和接入文档。正式制品联合验收 | 同一组版本可构建，完成下表联合验收与差异复核。记录未验证边界，不把历史分批结果拼成当轮通过 |
+
+A4-C～E 按依赖顺序连续适配，共同切换。中间批次按受影响模块验证并记录尚未适配的调用者，不交付半套接线，不为中间编译状态增加兼容层。
+
+### A4-A · 2026-12-18 契约复核
+
+- [房间入口](adr/0003-actor-runtime.md#admission)由业务装配决定。只有唯一建房方的 Create 可以激活房间 Actor，其他房间 Call、Tell、Gate 与 KCP 只取已有实例。Game、Sched 的授权激活不变。Pvp 对已确认缺失的查询、加入与离开保留各自结果，不能把网络错误当作业务拒绝。
+- [创建与销毁](adr/0003-actor-runtime.md#retirement)由 Pvp 区分创建未完成与正常终局。非创建入口无权清理空实例。撤回两条未证明可由合法编排触发的房间 P1 推演。保留内核本代句柄、准入、实际退出和每次调用的结算保证。
+- [A1、A3 反例复核](adr/0003-actor-runtime.md#counterexamples)区分合法交错、绕过托管入口、试验注入条件和业务约束。同步依赖由应用避免循环，发起方设有限期限。Gate 登录及恢复准备需补齐操作预算。保留隔离证据，不扩展为通用死锁检测或跨代补偿。
+
+<a id="actor-a4-b"></a>
+### A4-B · 2026-12-18 Due 正常退出与请求转交
+
+- [Node 退出](../../due-for-tx/cluster/node/node.go)沿用原计数。旧 Kind 归零、新 Kind 已登记，以及 Close 读零后 Hang 期间成功提交 Proxy.Task，两种交错在修正前都能让 Close 带着计数 1 返回。现在 Close 与最后一次归还共用 `tryFinishClose`，在登记锁内复核零值并决定 Hang → Shut。锁不覆盖 Hook、任务和等待。Destroy 强制中断不提供正常排水证明。
+- [请求转交](../../due-for-tx/cluster/node/context.go)改由串行分派方保存持有记录。原生池下曾复现 Router 读取与 Actor 登记 Defer 的竞争。强制同一地址复用时，旧栈曾提前执行新请求的 Defer 和 PostRoute，并把 UID/Seq 从 7/2 清成 0/0。当时的 `Actor.Next`（A4-C 已移至 [request.Next](../../due-for-tx/cluster/node/request.go)）写入前解除关联，失败时恢复，成功后由消费者切换 Actor、清空旧链。Task 保留原实现继承 Defer 的行为。事件广播仍投递副本。Handler 成功交付后停止使用原请求，业务自行决定拒绝后的反馈。
+- 本轮先用临时编译探针固定上述两处退出交错，普通与 race 各三轮，修正前均提前退出，修正后均等待最后一项工作。[正式计数回归](../../due-for-tx/cluster/node/node_extra_lifecycle_test.go)、[请求回归](../../due-for-tx/cluster/node/request_ownership_test.go)和[事件回归](../../due-for-tx/cluster/node/node_extra_event_test.go)共七项，普通与 race 均以 `-cpu=1,4 -count=20` 通过。临时测试另核对同址复用两次、真实满邮箱超时和 Task 各一次，取出、清空和回池次数一致。控制复用只验证后果，不估算发生率。正式代码没有测试探针。
+- 持有记录内嵌在各串行分派方，避免为每个 Actor 单独分配持有对象。现有 `BenchmarkActorQueueRoundTrip` 预热后对 request 和 event 各跑三轮，每轮 10,000 次，均为 0 B/op、0 allocs/op。该结果仅覆盖原生队列往返，不能外推到激活、业务 Handler 或整条链路。
+- Due `./cluster/node` 构建、vet、全包普通与 race 通过。tx 的 Actor Call、Node 退出与 Procedure 排水顺序，txgame 的 Pvp 准备、Gate 错误反馈及 Trace 共 17 个顶层用例通过普通与 race。lifecycle 无独立测试，由 Pvp 接入覆盖。未变更协议、生成物、配置或业务编排。单邮箱停止、执行权换代和四仓制品联验仍按后续批次验收。
+
+<a id="actor-a4-c"></a>
+### A4-C · 2026-12-18 Due 静态装配与单邮箱
+
+- [Kind](../../due-for-tx/cluster/node/actor_kind.go) 启动前按 Node 登记一次，方法默认仅本地可用，`Expose` 单独选择 Router 入口。共享 Handler 从 `ctx.Actor()` 取得实体身份，消息 UID 独立传递。直寻实体无需玩家索引，仅间接寻址显式绑定。入口负责验证来源，宿主和激活权限由接入层核验，房间编排留在应用。
+- `Lookup` 只查，`Activate` 在同一实例表内返回本代与新建标记。Work 可新建，Busy 可复用，Hang 和 Shut 拒绝。删除 Processor、逐实例装配、独立函数队列、Actor.Invoke 和按 ID 销毁。Node 级 Proxy 任务和定时器保留。[单邮箱](../../due-for-tx/cluster/node/actor.go) 按入队顺序执行，普通请求满载即拒绝。独立调用只在已有期限内等空位，接纳后由消费者结算未开工、正常返回或 panic。旧句柄停止、投递、解绑与回复不会追随后继。
+- **反例与修正**。原生旧句柄误停同 ID 后继，普通与 race 各三轮均复现。[换代与并发结算](../../due-for-tx/cluster/node/actor_runtime_test.go)逐条核对拒绝、执行和丢弃。[混合入口清队](../../due-for-tx/cluster/node/node_extra_scheduler_test.go)曾误将本地直投交给 Router 丢弃回调，改为仅共享 Handler，入口策略单独保存。自动停止最后一个空闲实例后，[Close Hook 的合法任务](../../due-for-tx/cluster/node/node_extra_lifecycle_test.go)曾被提前拒绝，普通与 race 各三轮复现。[Node](../../due-for-tx/cluster/node/node.go) 进入 Hang 时为关闭流程本身登记一次，Hook 返回后归还。所有正常退出统一通过最后一次归还复核。
+- **本轮实测**。Due `./cluster/node ./errors` 构建与 vet 通过。普通与 race 各通过 119 + 7 个顶层用例。28 个重点用例分别以 `-cpu=1,4 -count=10` 通过普通与 race。其中六项装配、结算和关闭交错另以 `-cpu=1,4 -count=50` 通过普通与 race。预热后 request 和 event 各三轮 10,000 次 [邮箱往返](../../due-for-tx/cluster/node/actor_queue_regression_test.go)，均为 0 B/op、0 allocs/op。该口径不含激活、编解码、业务或网络。
+- **切换边界**。tx 旧 `./modules/actor/call` 独立普通与 race 通过。实测 [lifecycle](../modules/actor/lifecycle/entities.go) 仍依赖 BaseProcessor、Spawn、BindActor、Next、Invoke 及动态注册，tx lifecycle / server 测试和 txgame 的 Game、Pvp、Sched 编译受阻。A4-D 迁移 tx 与 [server 测试](../server/node_test.go)。A4-E 迁移[模板](../../txgen/gen/templates/protocol.go.tmpl)、生成物、服务装配及相关夹具。未改业务、配置或协议，未运行四仓联合验收。
+
+<a id="actor-a4-d"></a>
+### A4-D · 2026-12-18 tx 宿主核验、调用完成与排水
+
+- [lifecycle](../modules/actor/lifecycle/entities.go) 只保存 Kind 和宿主核验函数。复用 Due 唯一实例表，冷路径锁外核验后复查。只查不创建，只有 `Lookup` 返回 `(nil, nil)` 才表示确认缺失。实测 Busy 未命中曾继续查宿主并误报缺失，[Kind](../../due-for-tx/cluster/node/actor_kind.go) 统一准入后直接拒绝，热访问仍可复用。可选计数出口只在表内实际插入、移除时递增，[覆盖自停、换代和 Node 关闭](../../due-for-tx/cluster/node/actor_runtime_test.go)。移除 tx 实例表、逐实例装配和销毁等待逻辑。临时夹具抓取实际 `/metrics` 处理器，启动、创建并复用、自停、同 ID 重建、Node 关闭后的激活与移除累计值依次为 `0/0 → 1/0 → 1/1 → 2/1 → 2/2`，普通与 race 一致。
+- **调用完成**。用临时 Go overlay 将旧 `Calls.Do/Handle` 接入真实 Due 邮箱。无期限等待遇 Handler panic 或开工前清队，实例退出后仍需额外取消才能返回，普通与 race 各三轮均复现。[call.Do](../modules/actor/call/call.go) 改用 `Actor.Submit` 和每次调用独立的单槽结果通道，删除 pending 表、本地 Seq、结果查找和调用方代结算。确认未开工才触发 `NotStarted`。取消只结束等待，提交后 panic 不回滚、不重投。[组合与拆分 RPC 夹具](../server/service_node_rpc_test.go) 直接交付解包后的请求。
+- **观测与退出**。[Gate 入口](../modules/actor/call/call_test.go) 用真实 OTel SDK 核对拒绝、清队、成功和 panic 的根段结束。[真实 Node 回归](../server/actor_call_test.go) 核对宿主、排队取消、迟到结果、Handler 子段和 Mesh 等待、交接计时。关闸后拒绝新投递，已接纳根 Procedure 继续嵌套和提交后同步调用，复用 Node 等待及服务关闭流程，再 Flush、写回和确认退出。宿主目录与最终写回使用测试替身。
+- **本轮实测**。tx 全模块构建通过。tx `./modules/actor/... ./server ./modules/txn ./metrics` 和 Due `./cluster/node ./errors` 构建、vet 及普通、race 通过，分别为 101、127 个顶层用例。tx 其中 9 项以 `-cpu=1,4 -count=10` 重复，普通与 race 各 180 次通过。相同 Due 邮箱下 [BenchmarkActorCall](../server/actor_call_test.go) 新旧各五轮 10,000 次，旧 `376 B/op、8 allocs/op`，新 `280 B/op、5 allocs/op`。仅测本地单次往返，关闭指标与 Trace，不含定位、编解码、网络和业务。
+- **切换边界**。实测 txgame 的 Game、Pvp、Sched 构建仍受[旧装配](../../txgame/server/internal/routing/entities.go) 和[生成代码](../../txgame/server/gen/cmd/account_handler.go) 中 `lifecycle.Actor`、旧 `New`、`call.Calls` 阻塞。A4-E 迁移模板、生成物与应用入口，再验证实际权限、期限和房间收尾。本轮未变更 txgen、txgame、正式配置或网络协议，未执行 A4-F 联合验收。
+
+<a id="actor-a4-e"></a>
+### A4-E · 2026-12-18 静态方法装配与应用接入
+
+- **生成边界**。切换前旧产物依赖 `call.Calls`、`lifecycle.Actor`，无法与 A4-D 编译。[模板](../../txgen/gen/templates/protocol.go.tmpl)按 Kind 一次登记共享方法，按实际来源区分 Gate、直连、内部 Tell 和本代 Post。Mesh 解包后将方法、目标和强类型请求一次交给应用。移除本地 Seq、私有直连编号和内部请求二次 BON 中转。线上 Route、Seq 和 DTO 保持原约定。
+- **应用装配**。[Game](../../txgame/server/services/game/binding.go) 和[合法调度单例](../../txgame/server/services/sched/service.go)允许按需激活。Role 按 UID，房间大厅入口按本代玩家绑定。保留单实例邮箱容量 1024。[Gate](../../txgame/server/services/gate/control.go) 为登录和恢复的准备步骤设 10 秒期限，保留断连取消。Game 操作继承短父期限。
+- **房间权限**。[内部 Create](../../txgame/server/services/pvp/binding.go)独占冷建权。只有核验宿主且复查确实缺失才执行[应用结算](../../txgame/server/services/pvp/handler/fightroom.go)。[实际目录](../../txgame/server/services/pvp/create_cleanup_integration_test.go)覆盖在途建房查询、匹配 pending 的拒绝、重复创建和原实例保持。[内部 Act](../../txgame/server/services/pvp/actor_integration_test.go)可先于大厅进入，迟到投递拒绝。用激活计数差值核对非创建入口零激活。
+- **收尾**。[满载拒绝与排队取消](../../txgame/server/services/pvp/admission_actor_test.go)只停止本次新实例，等待方取消后仍须消费者确认未开工。已开工由首次创建入口判定执行器是否接管。用目录确认错误注入核对原实例仍可查询。回收后旧句柄不能停止后继或解除新绑定。[KCP](../../txgame/server/services/pvp/battle.go) 只查，不再从返回路径回收。正常收尾沿用业务 OnEnd，停服仍等 Node 和 Flush。
+- **本轮验证**。txgen 含客户端投影的定向普通与 race 各通过 111 个顶层测试。两次生成逐文件 SHA-256 一致，覆盖 txgen 的 `tests/output` 55 文件和 txgame 的 `server/gen` 194 文件，后者只有七份 Handler 变化。txgame 服务端整包构建、测试编译及两仓定向 vet 通过。txgame 定向普通与 race 各通过 165 个顶层测试（按名称去重，不含隔离夹具），覆盖真实 Gate 登录恢复、Tell 入队后 Call 顺序、KCP、Trace、[多 Actor 退出和 Procedure 排水](../../txgame/server/services/tests/duegame/formal_shutdown_test.go)、[Sched 独启和两种组合装配](../../txgame/server/tests/integration/sched_mailbox_test.go)。崩溃子进程入口单独枚举时跳过，父用例实际启动并通过。未开工、目录确认、预检后结束与销毁等待四项另以 `-cpu=1,4 -count=5` 重复验证。旧 M6-E3 夹具改用窗口外的后继 Ping 确认顺序，仅跑关闭 Trace 的短轮。
+- **证据边界**。使用本机依赖及 Go 测试进程，目录确认错误为定点注入。未进行正式制品跨进程联合验收、资源基准或容量测试。A4-F 单独确认，当前不得拆开发布依赖 A4-C～E 的仓库。
+
+<a id="actor-a4-f"></a>
+### A4-F · 2026-12-18 四仓联合验收
+
+- **旧路径与接入**。按 [ADR 删除条件](adr/0003-actor-runtime.md#5-替换与删除条件)复核。Actor 不再持有 Task 队列、动态路由和本地 Seq 等待表。保留 Node 自身任务及退出计数。原归属恢复用例先因缺少实体激活标记失败，修复 [Due Debug 起止记录](../../due-for-tx/cluster/node/actor.go)后同包复验，未增加业务消息日志。
+- **同版验证**。四仓定向普通和 race 各通过 513 个顶层测试，生成夹具 55 个文件和服务端 194 个文件无漂移。普通 test 包分批通过 12 个跨进程场景，含拆分、Pvp 与 Game 合启、归属恢复、房间终局、排水及补齐输入后复验的配置发布。项目级构建和定向静态检查通过。
+- **存储与退出**。正式装配覆盖执行中 Procedure、失败重试和耗尽保留。跨 Game 读回奖励与等级，修订递增且原排期不变。600 秒自然到期后停服前已读到 MongoDB 新值，停服后复读一致，Dirty Index 归零。Debug 标记、drained 和等待超时均不能替代退出与落库证据。
+- **成本与范围**。六轮交替对照，处理过一次 Ping 的 Role 驻留增量中位数下降 35.9%，每实例仍有一个 goroutine。Tell 分配基本不变，Mesh 服务端 Ping 每次减少约 920 B 和 12 次分配。详见[验收报告](acceptance/actor-runtime-a4-f-20261218.md)。本轮不调整容量、协议、部署配置，不启动通信收敛或生命周期专项。
+
+<a id="actor-acceptance"></a>
+### A4 验收矩阵
+
+缺陷先在受支持的原路径确认触发条件，再验证修正。新契约按下表验证可观察结果。仅靠绕过入口或违反编排约定的反例，不列为框架阻塞项。核对实际终态，不以等待超时、跳过或测试进程结束作为退出证据。
+
+| 批次 | 关键用例与判据 |
+| --- | --- |
+| B · 退出与请求所有权 | 跨 Kind 归零后新登记、Hang 合法 Task、原生池竞争和受控同指针复用。工作未结束时 Close 不得返回。新请求身份、Defer、PostRoute、缓冲和回池次数正确 |
+| C · 内核 | 只查不创建，区分确实缺失与拒绝。并发激活唯一，能区分新建与复用。验证首包、Busy 热访问、Hang 拒绝、热点隔离、满载自停、重复停止、写者取消和同 ID 换代。旧句柄不能影响后继，逐条核对拒绝、执行或丢弃一次 |
+| D · 调用与排水 | 无期限底层调用遇清队或 panic 也能返回。排队取消不执行，已开工可迟到提交，提交后 panic 不回滚或重投。节点等实际退出，已接纳 Procedure 内部嵌套和同步后续完成。入口失败、丢弃和成功均结束 Trace |
+| E · 接入与期限 | 验证真实宿主核验、同 ID 异 Kind、首次进入大厅前的合法 Act 和迟到 Tell 拒绝。复核 [Tell → Call 顺序](../../txgame/server/services/tests/duegame/native_delivery_test.go)、Post 旧句柄、KCP 认证、Gate 登录恢复、Sched 单例。确认短父期限、等待取消与实际退出边界 |
+| E · 房间入口 | 有效房间始终由原实例承接。缺失时非创建入口零激活。验证在途 Create 前 Membership 返回未找到且不撤销占位、[已知拒绝只释放匹配的 pending](../../txgame/server/services/internal/fightroom/directory_test.go)、重复 Leave 及[离开重绑](../../txgame/server/services/pvp/modules/room_binding_test.go)。错宿主、停止、满载、超时不得伪装为缺失 |
+| E · 房间收尾 | 新建后投递拒绝、调用方先离开且消费者跳过、建房失败均不泄漏。已有实例上的重复创建失败、建房成功后目录确认失败不得误停。迁移 [KCP 预检后结束](../../txgame/server/services/pvp/admission_actor_test.go)用例，核对不再创建。正常终局等通知和连接回收，停服核对 [Flush 等待](../../txgame/server/services/pvp/service_test.go) |
+| F · 联合验收 | 四仓定向普通、race 与生成一致性分列。真实定位、拆分与组合进程、登录恢复、建角、建房、上下行及正常退出。复核 [正式排水](../../txgame/server/services/tests/duegame/formal_shutdown_test.go)、同步 Fusion 提交、Redis 与 MongoDB 读回，未确认收尾不得宣告交接成功。同条件对比驻留、激活销毁、排队对象占用、常态消息与 RPC 分配，不外推云端容量 |
+
+## 后续架构研判待办 · tx 与 Due 的 RPC 基础设施收敛
+
+**仅登记，暂未排期。** 后续整体研判 Actor 运行时与通信架构时，将 Due DRPC、Mesh RPC 与 tx Shared RPC Host 放在同一项中评估。此项不纳入 `feature/actor-runtime-evaluation` 的交付或验收，也不改变 `feature/observability` 的交付范围及收口顺序。本轮不开展选型、实验或代码调整，不扩展 Due fork。
+
+| 当前通信机制 | 传输方式 | 主要职责 |
+| --- | --- | --- |
+| Due DRPC | TCP 长连接、自定义二进制协议 | Gate 与 Node 上下行投递、Actor Tell 及部分内部控制命令 |
+| Due Mesh RPC | gRPC | Actor 业务 Call |
+| tx Shared RPC Host | 原生 gRPC | 跨 Gate 的 SID 会话控制 |
+| tx Control RPC | gRPC | 独立的进程生命周期及运维控制 |
+
+据初步核对，DRPC 协议支持单向 Push 和请求响应式 Call，尚未开放与 Mesh 等价的通用业务 RPC 注册及执行结果返回能力。暂倾向保留独立的 Control RPC，评估业务通信异常时运维入口能否继续工作。
+
+**研判问题。** 从 Gate 上下行、Actor 内部通信和跨 Gate 会话控制的实际需求出发，逐层判断哪些能力可以共享、哪些需要独立。重点核对 Tell 与 Call 能否共用连接管理与回收、消息编解码、服务注册与发现、实例身份与定向寻址、实体定位、消息投递及 Actor 邮箱分派。
+
+- **通信协议与运行时。** 比较保留 DRPC + gRPC 双协议、统一采用 gRPC（Unary + Stream）、吸收并扩展 DRPC、复用第三方 Actor 运行时原生通信能力。结合 Actor 选型，从零评估通信分层，不预设单一协议更优或现有选型必须保留。
+- **服务装配与职责归属。** 比较 Shared RPC Host 与 Mesh 并存、无业务 Node 的 Gate 独立装配 Due `cluster/mesh`、tx 直接复用 Due `Transporter` 创建服务端和客户端并自行管理服务发现与生命周期。分别判断协议复用和服务装配是否值得统一。
+
+**有效契约。** 普通 Tell 不等待业务结果，Call 等待执行结果。发送后结果未知不自动重投，可靠任务由独立机制保障。保留业务调用与会话控制各自的确认语义，以及 Actor 准入、已开始 Handler 和已接纳 Procedure 的排水、待写数据持久化及安全释放依赖的边界。
+
+**比较口径。** 统一对照通信语义、吞吐、延迟、CPU、内存、连接数、协程数、背压、消息顺序、故障隔离与恢复、协议生成、监控与 Trace、组合部署、优雅关闭及长期维护成本。结合 tx 吸收 Due 的长期目标，列明可删除的重复实现、新增复杂度和最终由 tx 自主维护的能力，以架构完整、简洁、可维护为取舍依据。
+
+<a id="actor-residency"></a>
+## 后续架构研判待办 · Actor 自动回收与单节点容量管理
+
+**仅登记，暂未排期。** 保持 [A4 交付范围](#actor-a4-f)及现行驻留契约，不预设采用 TTL、LRU 或其他回收机制。
+
+**风险。** Role 按需激活，断线、登出、SID 过期均不触发回收。若持续有不同角色访问同一 Game，即使在线人数稳定，实例数、goroutine 数和邮箱内存仍会随本次进程运行期内激活过的不同角色数增长。[A4-F 本机样本](acceptance/actor-runtime-a4-f-20261218.md)中，执行过一次 Ping 的空闲 Role 每实例堆栈增量的六轮中位数约 23.2 KiB，每实例常驻一个 goroutine。Node 退出计数只负责等待，单个邮箱容量也不限制实例总数。该风险尚未量化为生产容量上限。
+
+**先核对两项契约。** [Kind 实例表](../../due-for-tx/cluster/node/actor_kind.go)已隔离同 ID 的新旧代，但还不能直接把停服语义用于在线回收。
+
+1. 已登录玩家静默后仍可发送上行。[Context.Next](../../due-for-tx/cluster/node/request.go)只查已有 Role，[允许激活的 Mesh 入口](../../txgame/server/internal/routing/entities.go)不会由这条上行自动触发。须先明确哪些实例可以回收，回收后谁有权在原宿主重新激活、如何处理首条消息及其顺序。Busy 允许访问已有实例但拒绝冷建，需单独核对存量访问。
+2. 邮箱为空时仍可能有在途投递或执行中的 Handler。[RequestStop](../../due-for-tx/cluster/node/actor.go)允许清理未开工消息。评估空闲判定与投递、积压、已接纳 Procedure、实际退出和重新激活的竞争，确保同实体串行，不因后台回收丢失正常服务期应执行的工作。
+
+- **策略与职责**。Role 的 GD 已由存储层独立管理。分别界定通信实例、业务数据、实体路由归属和玩家会话的生命周期。按 Kind 对比维持驻留、空闲超时、容量驱动淘汰和业务显式销毁，保留 Room 由业务决定终局的边界。
+- **容量与准入**。区分单节点资源保护、已有归属的再次激活和新增分配。结合 [Fleet 与 Allocation](adr/0002-service-lifecycle.md)评估分组、候选筛选与目标节点实际准入的职责，避免把本地回收等同于解除归属或重新选址。
+- **收益与成本**。以在线量稳定、不同角色持续轮换为场景，比较驻留峰值与趋势、回收收益、重复激活开销、扫描与计时成本、热路径锁竞争及维护复杂度。优先评估能满足单节点预算的低成本方案。
 
 ## v2.6.8 升级收尾
 
