@@ -170,7 +170,7 @@ Due fork 仅保留[当前清单](due-fork-retention.md)中有真实调用或明�
 
 ## v2.6.8 升级收尾
 
-Due fork 使用 `due-for-tx` 独立仓库：`main` 保留官方 v2.6.8（`75fb214d`），`feature/tx-integration` 维护集成改动（`a55dceb0`）。活动工程通过本地 replace 使用集成分支，不将官方 main 当作 tx 可直接运行的依赖。
+本次升级基于官方 `v2.6.8`（`75fb214d`）和当时的集成提交 `a55dceb0`。当前工程通过本地 `replace` 使用 tx 自主维护的 `due-for-tx/main`，见[维护约定](due-fork-retention.md)。
 
 1. 同步版本、路径与分支说明，保留现有工作区改动。
 2. 生成一个普通 test 包，复用该归档执行 Game/PVP 拆分和合启；合启开启受管数据与最终 Mongo 读回。覆盖 WS 登录、回放、Gate 重启重登、PVP 操作与正常退出，不重复完整九项矩阵。

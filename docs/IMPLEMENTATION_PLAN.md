@@ -1,6 +1,6 @@
 # 当前基线与后续验收计划
 
-2026-12-18 · **[Actor 运行时 A4-F](#actor-a4-f) 四仓联合验收通过，A4 按当前研发基线收口。** [ADR 0003](adr/0003-actor-runtime.md) 记录职责与删除条件。[验收报告](acceptance/actor-runtime-a4-f-20261218.md)列出同版制品、实际排水、自然回写及资源对照。四仓需配套交付，尚未提交或发布。
+2026-12-18 · **[Actor 运行时 A4-F](#actor-a4-f) 四仓联合验收通过，A4 按当前研发基线收口。** [ADR 0003](adr/0003-actor-runtime.md) 记录职责与删除条件。[验收报告](acceptance/actor-runtime-a4-f-20261218.md)列出同版制品、实际排水、自然回写及资源对照。四仓已配套合入主线。Due 的 `feature/tx-integration` 已快进合入 `main`（`99734ecf`），后续以 `main` 为[自主维护主线](due-fork-retention.md)。
 
 2026-12-17 · **[feature/observability 按研发基线收口](#delivery)。** [R1](#delivery-r1)、[R2](#delivery-r2) 已完成。R3～R5 转为待检查项，该分支停止迭代。[生命周期专项](#node-lifecycle)保持暂停。
 
@@ -936,7 +936,7 @@ tx 的 metrics、modules/entitycache、modules/txn、modules/writeback、storage
 
 ## T2 常驻客户端与 KCP 交付
 
-T2-A～E 已按[统一计划](client-protocol-txbot-plan.md#t2-常驻客户端与-kcp-接入)完成实现及分批本地验证。KCP 直连已合回主线：tx、txgen、txclient、txbot 使用 main，txgame 使用 master。txconfig 在 main 维护配置，Due fork 的运行依赖仍取 feature/tx-integration。 Pvp node 示例验证安全 KCP 直连和乐观帧同步。开放房间与房主开战用于构造测试对局，容量预估、宿主预占及建房调度优化均在示例范围之外。 当前追帧契约与正式补验见[重连专项](client-protocol-txbot-plan.md#kcp-live-recovery)。T2-A～E 原构建见[原交付核对](acceptance/t2-delivery-20261203.md)，F1～F6 六工程清单见[F 阶段原构建交付](acceptance/t2-f-delivery-20261204.md)；提交和推送由用户操作。
+T2-A～E 已按[统一计划](client-protocol-txbot-plan.md#t2-常驻客户端与-kcp-接入)完成实现及分批本地验证。KCP 直连已合回主线。tx、txgen、txclient、txbot、txconfig 和 due-for-tx 使用 `main`，txgame 使用 `master`。Pvp node 示例验证安全 KCP 直连和乐观帧同步。开放房间与房主开战用于构造测试对局，容量预估、宿主预占及建房调度优化均在示例范围之外。 当前追帧契约与正式补验见[重连专项](client-protocol-txbot-plan.md#kcp-live-recovery)。T2-A～E 原构建见[原交付核对](acceptance/t2-delivery-20261203.md)，F1～F6 六工程清单见[F 阶段原构建交付](acceptance/t2-f-delivery-20261204.md)；提交和推送由用户操作。
 
 - txbot 的 Runtime、玩家 API、stdin/stdout 与有限场景共用核心；KCP 是普通客户端功能，压测装配独立。
 - Actor 接口是唯一 Handler 声明来源；`@invokeFrom client/cluster/local` 声明允许的入口，`@resp:"说明"` 登记主动通知。客户端只生成协议，直连开放集合由同一声明生成，Gate 保留显式登记范围；可信入口建立来源，生成包装在 Handler 前核对允许集合。
@@ -1262,7 +1262,7 @@ A4-C～E 按依赖顺序连续适配，共同切换。中间批次按受影响�
 
 ## v2.6.8 升级收尾
 
-Due 官方基线为 v2.6.8，运行依赖使用 `due-for-tx` 的 `feature/tx-integration`，`main` 保留官方版本。同一普通 test 归档的拆分、合启与最终 Mongo 读回均通过，见 [升级补验](../../txgame/docs/acceptance/due-v268-package-20261128.md)；19 条进程退出记录均为 0，临时依赖已回收。旧 N3 九项结果保留原构建适用范围。本轮不提交、不压测、不扩展生产链路。
+当次升级以官方标签 `v2.6.8` 为基线，当前分支与本地依赖见 [Due 维护约定](due-fork-retention.md)。同一普通 test 归档的拆分、合启与最终 Mongo 读回均通过，见 [升级补验](../../txgame/docs/acceptance/due-v268-package-20261128.md)；19 条进程退出记录均为 0，临时依赖已回收。旧 N3 九项结果保留原构建适用范围。本轮不提交、不压测、不扩展生产链路。
 
 ## 生产待办与进入条件
 

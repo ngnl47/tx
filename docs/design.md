@@ -12,7 +12,7 @@ Actor 寻址与正常关闭归属见 [Actor 放置](actor-placement.md)，通信
 
 ```text
 workspace/
-├── due-for-tx/     # Due 集成分支；原生接入、Node、Actor、Registry/Locator 与通信
+├── due-for-tx/     # tx 自主维护的 Due 主线，负责接入、Node、Actor、Registry/Locator 与通信
 ├── tx/             # Due 增强、SID 邮箱、事务、存储及进程装配；不实现玩法
 ├── txgen/          # GD/Store、cmd/调用器及配置生成；不承接运行中的存储和集群
 ├── txconfig/       # 策划 Excel 与组织规则；不保存运行时合服状态或部署连接信息

@@ -18,7 +18,7 @@
 | 确认已完成能力与下一阶段计划 | [当前计划](docs/IMPLEMENTATION_PLAN.md)、[N2/N3 总表](docs/due-native-routing-plan.md) |
 | 升级 Due 时核对增强与修复 | [fork 保留清单](docs/due-fork-retention.md)、[官方示例对比](docs/due-official-examples-review.md) |
 
-[txgame](https://github.com/ngnl47/txgame/blob/master/README.md) 展示受管角色数据、Procedure 和短时对战房间。[txclient](https://github.com/ngnl47/txclient/blob/main/README.md) 展示 TS 协议与大厅 WS；[txbot](https://github.com/ngnl47/txbot/blob/main/README.md) 通过 Due Client 驱动大厅与 Pvp node 的 KCP 乐观帧同步示例。运行时依赖 [due-for-tx](https://github.com/ngnl47/due-for-tx) 的 `feature/tx-integration`，该仓库 main 保留官方 v2.6.8 基线。
+[txgame](https://github.com/ngnl47/txgame/blob/master/README.md) 展示受管角色数据、Procedure 和短时对战房间。[txclient](https://github.com/ngnl47/txclient/blob/main/README.md) 展示 TS 协议与大厅 WS；[txbot](https://github.com/ngnl47/txbot/blob/main/README.md) 通过 Due Client 驱动大厅与 Pvp node 的 KCP 乐观帧同步示例。运行时通过本地 `replace` 使用同级 [due-for-tx](https://github.com/ngnl47/due-for-tx) 工作副本，默认检出 tx 自主维护的 `main`。详见 [Due 维护约定](docs/due-fork-retention.md)。
 
 ## 最小系统模型
 

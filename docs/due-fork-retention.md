@@ -1,6 +1,10 @@
 # Due fork 当前保留清单
 
-本页维护当前 fork 的实际调用、测试与保留依据。当前使用正式 v2.6.8（`75fb214d63bee63cde8e6363124c6fae2f32d37f`）作为 `due-for-tx` 基线，按相对该标签的完整差异核对扩展；不能只看未暂存的 `git diff --stat` 而遗漏已提交或新增文件。活动应用为 txgame/txclient。
+**维护主线。** 自 2026-12-18 起，tx 自主维护 `due-for-tx/main`。原集成分支已快进合入 `main`（`99734ecf`）。后续功能分支从 `main` 切出并合回，按需评估上游改动。Actor 内核决策与验证见 [ADR 0003](adr/0003-actor-runtime.md) 和 [A4-F 联合验收](acceptance/actor-runtime-a4-f-20261218.md)。
+
+**本地接入。** 各工程的 `go.mod` 通过 `replace` 读取同级 `due-for-tx` 工作副本。常规开发检出 `main`，跨仓联调使用相互匹配的功能分支。Go 不会根据版本声明自动切换工作副本。
+
+**上游对照。** 官方标签 `v2.6.8` 固定在 `75fb214d63bee63cde8e6363124c6fae2f32d37f`。核对主线相对上游的累计差异可在 Due 仓库运行 `git diff v2.6.8..main`，另用 `git status` 检查工作区新增和未提交的文件。
 
 玩家入口使用 WS，业务下行由 SID 邮箱接管。下表其余用例不表示本轮重跑全部 fork，历史结果以各批报告为准。N3 已按普通包、当前专项与继承 N2 分类收口，见[证据总表](../../txgame/docs/acceptance/n3-entry-map.md)；本页不将既有用例成绩升级为本轮重跑，未压测。
 
@@ -90,7 +94,7 @@ N2 已于 2026-11-28 完成文档收口。上述证据覆盖各批实现和本�
 
 ## v2.6.8 基线核对（2026-11-28）
 
-- 上游标签为正式发布版本，不跟踪移动中的官方 main。`due-for-tx/main` 保留官方 v2.6.8；tx 集成在 `feature/tx-integration`（`a55dceb0`）维护，本地依赖使用该集成分支。
+- 当次核对使用官方 `v2.6.8` 标签与当时的集成提交 `a55dceb0`。
 - 官方与集成补丁重叠的文件只有架构说明、`registry/etcd/registrar.go` 和 `registry.go`。保留官方 `WaitGroup.Go` 续租组织与 Watch 装配整理，不带回旧的 Add/Done 组织。
 - 官方已使 etcd Watch 重复 Stop 返回 nil，并为人工集成脚本增加 `integration` 标签；直接使用官方实现，未追加替代补丁。
 - SID 委托、绑定保留、原子首次绑定、发送前有限重定位、绑定关闭计数、动态端口、Redis Watch 取消和注销错误/期限契约尚无官方等效替代。保留清单不变，不为减少文件数删除有效能力。
