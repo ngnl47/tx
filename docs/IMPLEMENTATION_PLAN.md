@@ -1,5 +1,7 @@
 # 当前基线与后续验收计划
 
+2026-12-20 · **[通信选型 feature 已完成收口审查](#communication-review)。** [ADR 0004](adr/0004-cluster-communication.md) 选定 GD 与 N1，[ADR 0005](adr/0005-due-absorption.md) 记录 Due 吸收与装配决策。现行通信未切换。下一步在独立 feature 执行 [DA4-A 迁移基线](#da4)，[DA6 独立验收](#da6)通过后再[正式重构通信](#communication-cutover)。
+
 2026-12-18 · **[Actor 运行时 A4-F](#actor-a4-f) 四仓联合验收通过，A4 按当前研发基线收口。** [ADR 0003](adr/0003-actor-runtime.md) 记录职责与删除条件。[验收报告](acceptance/actor-runtime-a4-f-20261218.md)列出同版制品、实际排水、自然回写及资源对照。四仓已配套合入主线。Due 的 `feature/tx-integration` 已快进合入 `main`（`99734ecf`），后续以 `main` 为[自主维护主线](due-fork-retention.md)。
 
 2026-12-17 · **[feature/observability 按研发基线收口](#delivery)。** [R1](#delivery-r1)、[R2](#delivery-r2) 已完成。R3～R5 转为待检查项，该分支停止迭代。[生命周期专项](#node-lifecycle)保持暂停。
@@ -1130,7 +1132,7 @@ L2-B 在 tx 单独运行 `go test -race -count=1 -run '^TestServiceNodeRegistrat
 
 ## 当前主线
 
-[可观测性与存储重构](#delivery)和 [Actor 运行时 A4](#actor-runtime) 已按研发基线收口。[Actor 自动回收与单节点容量](#actor-residency)仅登记待研判。后续再复核 [L2-C 方案 B](#l2-c-wiring)、摘流、灰度与滚动发布设计。[生命周期专项](#node-lifecycle)保持暂停。
+[可观测性与存储重构](#delivery)和 [Actor 运行时 A4](#actor-runtime) 已按研发基线收口。`feature/cluster-communication` 交付[通信架构决策](#cluster-communication)、[单向基础设施选型](#communication-components)及 [Due 吸收设计](#due-absorption)。后续先选择性吸收 Due，再[在 tx 内重构通信](#communication-cutover)，两阶段独立验收。[跨语言通信协议与序列化](#protocol-serialization)和 [Actor 自动回收与单节点容量](#actor-residency)仅登记待研判。后续再复核 [L2-C 方案 B](#l2-c-wiring)、摘流、灰度与滚动发布设计。[生命周期专项](#node-lifecycle)保持暂停。
 
 以 Due 为底座，tx 提供数据、会话及生命周期增强。活动应用由 txgame、txclient 和 txbot 承接；服务级 Node、进程级排水、WS Gate、SID 邮箱、原生 Actor 分派与实体归属以[主线计划](due-native-routing-plan.md)为唯一契约来源。
 
@@ -1222,27 +1224,149 @@ A4-C～E 按依赖顺序连续适配，共同切换。中间批次按受影响�
 | E · 房间收尾 | 新建后投递拒绝、调用方先离开且消费者跳过、建房失败均不泄漏。已有实例上的重复创建失败、建房成功后目录确认失败不得误停。迁移 [KCP 预检后结束](../../txgame/server/services/pvp/admission_actor_test.go)用例，核对不再创建。正常终局等通知和连接回收，停服核对 [Flush 等待](../../txgame/server/services/pvp/service_test.go) |
 | F · 联合验收 | 四仓定向普通、race 与生成一致性分列。真实定位、拆分与组合进程、登录恢复、建角、建房、上下行及正常退出。复核 [正式排水](../../txgame/server/services/tests/duegame/formal_shutdown_test.go)、同步 Fusion 提交、Redis 与 MongoDB 读回，未确认收尾不得宣告交接成功。同条件对比驻留、激活销毁、排队对象占用、常态消息与 RPC 分配，不外推云端容量 |
 
-## 后续架构研判待办 · tx 与 Due 的 RPC 基础设施收敛
+<a id="cluster-communication"></a>
+## 集群内部通信 · C5-E 选型已收口
 
-**仅登记，暂未排期。** 后续整体研判 Actor 运行时与通信架构时，将 Due DRPC、Mesh RPC 与 tx Shared RPC Host 放在同一项中评估。此项不纳入 `feature/actor-runtime-evaluation` 的交付或验收，也不改变 `feature/observability` 的交付范围及收口顺序。本轮不开展选型、实验或代码调整，不扩展 Due fork。
+**2026-12-19 采用 [ADR 0004](adr/0004-cluster-communication.md) 的 GD 方案。** tx 和 Due 按同一团队的长期维护范围评估。普通投递使用 Go net，静态 Actor 路由在满足准入条件时直接尝试入邮箱。需要远端确认或业务结果的调用使用 grpc-go Unary，运维 Control 独立。只交付一种数据通道。SD 的适用条件及重评依据保留在 [ADR 证据与取舍](adr/0004-cluster-communication.md#evidence)。
 
-| 当前通信机制 | 传输方式 | 主要职责 |
-| --- | --- | --- |
-| Due DRPC | TCP 长连接、自定义二进制协议 | Gate 与 Node 上下行投递、Actor Tell 及部分内部控制命令 |
-| Due Mesh RPC | gRPC | Actor 业务 Call |
-| tx Shared RPC Host | 原生 gRPC | 跨 Gate 的 SID 会话控制 |
-| tx Control RPC | gRPC | 独立的进程生命周期及运维控制 |
+**[通信头与业务正文解耦](adr/0004-cluster-communication.md#wire)。** 单向内核解析必要的二进制通信头，路由适配读取业务包头，正文由收发端按生成契约编解码。保留 BON 与客户端协议，暂缓 TTHeader。具体线格式、额度和默认连接数未定。现行 [EC-09](engineering-conventions.md#ec-09) 及 [Due 接入契约](due-native-routing-plan.md)在正式切换前继续适用。
 
-据初步核对，DRPC 协议支持单向 Push 和请求响应式 Call，尚未开放与 Mesh 等价的通用业务 RPC 注册及执行结果返回能力。暂倾向保留独立的 Control RPC，评估业务通信异常时运维入口能否继续工作。
+| 当前正式路径 | 吸收后正式重构的目标 |
+| --- | --- |
+| Due DRPC 的 Gate 上下行、事件、Actor Tell 及确认命令 | 普通投递走有界单向通道，按 [操作完成条件](adr/0004-cluster-communication.md#completion)拆出确认命令 |
+| Due Mesh Actor Call 与 tx Shared RPC Host 跨 Gate 会话控制 | 进程共享业务 Unary 宿主，按服务实例寻址。保留 Actor 和会话各自的授权、准入与结果语义。支持无需 Actor 的节点级定向业务 RPC |
+| tx Control RPC | 继续独立提供生命周期与运维控制。负载快照、预占及容量分配留给 [Fleet 与 Allocation](adr/0002-service-lifecycle.md) |
 
-**研判问题。** 从 Gate 上下行、Actor 内部通信和跨 Gate 会话控制的实际需求出发，逐层判断哪些能力可以共享、哪些需要独立。重点核对 Tell 与 Call 能否共用连接管理与回收、消息编解码、服务注册与发现、实例身份与定向寻址、实体定位、消息投递及 Actor 邮箱分派。
+### 隔离证据与验收边界
 
-- **通信协议与运行时。** 比较保留 DRPC + gRPC 双协议、统一采用 gRPC（Unary + Stream）、吸收并扩展 DRPC、复用第三方 Actor 运行时原生通信能力。结合 Actor 选型，从零评估通信分层，不预设单一协议更优或现有选型必须保留。
-- **服务装配与职责归属。** 比较 Shared RPC Host 与 Mesh 并存、无业务 Node 的 Gate 独立装配 Due `cluster/mesh`、tx 直接复用 Due `Transporter` 创建服务端和客户端并自行管理服务发现与生命周期。分别判断协议复用和服务装配是否值得统一。
+**C3～C4-B。** C3-E3 的 A（精简 DRPC）与 B（单向投递加 Unary）对照了 Node → Gate 的普通投递和回执处理。C3-F2 只在发起端换用 Netpoll，未比较收发两端重新分工的方案。C4-B1～B3 的缓冲所有权、实例换代、局部顺序和慢目标隔离用例可用于其他候选。这些局部用例须在正式内核复验。
 
-**有效契约。** 普通 Tell 不等待业务结果，Call 等待执行结果。发送后结果未知不自动重投，可靠任务由独立机制保障。保留业务调用与会话控制各自的确认语义，以及 Actor 准入、已开始 Handler 和已接纳 Procedure 的排水、待写数据持久化及安全释放依赖的边界。
+**C4-C～C5-C1。** 沿实际收发路径拆解成熟组件，对照异步 Unary、Stream 与网络基础库组合。C5-A 验证同宿主下分离数据与结果连接能隔离特定停写和流额度竞争。C5-B 在各 Gate、Node 各自的宿主上接入 Bind、Subscribe、确认 Push 和 Publish，验证了接纳、部分成功和回执中断的差别。以上均为隔离证据。C5-C1 将宿主所有权、协议和监听端口分开决策。通信按服务实例寻址，不持有长期 Actor 句柄，不代替 Fleet 或实体分配。独立运维 Control 保留。
 
-**比较口径。** 统一对照通信语义、吞吐、延迟、CPU、内存、连接数、协程数、背压、消息顺序、故障隔离与恢复、协议生成、监控与 Trace、组合部署、优雅关闭及长期维护成本。结合 tx 吸收 Due 的长期目标，列明可删除的重复实现、新增复杂度和最终由 tx 自主维护的能力，以架构完整、简洁、可维护为取舍依据。
+**C5-C2 本机隔离证据（2026-12-19）。** 先复现旧接法重复注册同名服务、旧批次超出默认接收限制。SD 普通投递独立承载必要投递字段与现有业务包，去掉旧 DRPC 编解码。Gate、Game、房间 Node 共同登记在一个 Unary 宿主，SD 仅注册一次 Feed，建流时选择接收入口。64 条各 80 KiB 的受控队列拆为 51 和 13 条，回环 TCP 按序实收。另验分段缓冲、共享正文、满载与并发关闭。共享 Server 通过实验性 InTapHandle 结束空闲流，分离数据 Server 可独立停流并等待流处理退出，多一个监听端点。两者均可保留受控窗口中的在途 Unary 回执，强停仍会中断等待。
+
+隔离目录 `tx-artifacts/c5-c2-20261219`，按 Go 1.27.0、grpc-go v1.83.1、GOMAXPROCS 1 和 4 执行 40 个测试进程，普通和 race 各 60 次顶层用例执行通过，包含预期失败现象的断言。使用回环 TCP、Redis、etcd 及登录夹具。批次和队列额度仅用于验证。未运行整进程持久化收尾、四仓全量或云端容量验收。未切换正式接线。
+
+**C5-D 已完成。** 对照 SD 分离部署和 GD，统一正文尺寸、发送预算及实收口径。首条立即发送，只合并已有积压，不等时间或数量凑批。每组固定尺寸实收 645,120 条，混合完成 49,152 个 Ping 往返。64 B 和 1 KiB 定速样本每组各档均在窗口内收齐 16,000 条。两组满足这些本机样本，GD 在 12 对混合样本中新增堆分配均较少。隔离记录见工作区 `tx-artifacts/c5-d-20261219/`，含六轮交错、定速、普通及 race 回归和分配画像。尚未完成正式制品、完整退出持久化或[大厅集群容量](client-protocol-txbot-plan.md#lobby-capacity)验收。
+
+**C5-E 已完成。** [单向内核](adr/0004-cluster-communication.md#kernel)、[迁移保留清单](adr/0004-cluster-communication.md#retain)和[替换删除条件](adr/0004-cluster-communication.md#remove)已确定。当前分支不移植原型、不改变正式接线或配置，不提前删除旧实现。
+
+<a id="communication-components"></a>
+## C6 · 单向通信基础设施已收口（2026-12-20）
+
+**N1** 为 Go `net`、有界 channel、每条内部连接的常驻写协程与断开监视读协程。**N2** 为 CloudWeGo Netpoll 单分片 `ShardQueue` 与断开回调。选定 N1 承担 GD 的单向投递，N2 仅保留为实验对照。选择依据见 [ADR 0004](adr/0004-cluster-communication.md#component-evidence)。需要结果的操作仍按目标架构使用业务 Unary，运维 Control 保持独立。现行通信接线未切换。
+
+<a id="c6-a"></a>
+### C6-A · 职责拆解已完成（2026-12-19，只读）
+
+标准库接管 TCP、拨号、读写期限、分段写和关闭。tx 定义[通信头](adr/0004-cluster-communication.md#wire)、寻址、局部顺序、有界准入、使用权和连接退役。普通投递只确认本地接纳，省去传输请求号、等待表、逐条超时、回执队列和跨代恢复。接收侧复用 [Actor 与 SID 准入](adr/0004-cluster-communication.md#completion)，读循环不执行业务 Handler。客户端请求序号、SID 回放和可靠任务独立。
+
+**复用范围。** [现有封帧](../../due-for-tx/internal/transporter/internal/protocol/deliver.go)可在独占正文前预留空间，[多 Gate 广播](../../due-for-tx/internal/link/gate.go)可共用只读正文。[封包](../../due-for-tx/packet/packet.go)与 [WebSocket 写出](../../due-for-tx/network/ws/writer.go)也使用 Due 缓冲，替换通信时仍需保留相应能力。参考[实例缓存](../internal/instanceconn/cache.go)的退役分工，在连接实际接纳处核验本代资格。
+
+**实现参考。** 定宽字段、预读与短读可分别复用 `encoding/binary`、`bufio.Reader` 和 `io.ReadFull`。有界 channel 只限制排队条数，单独使用 [TryAcquire](https://pkg.go.dev/golang.org/x/sync/semaphore#Weighted.TryAcquire) 也不能替代本代准入与结算。[DialContext](https://pkg.go.dev/net#Dialer.DialContext) 成功后，取消拨号上下文不能中断已建立连接上的握手或慢写。
+
+<a id="c6-b"></a>
+### C6-B · 组件筛选已完成
+
+[bufiox](https://pkg.go.dev/github.com/cloudwego/gopkg/bufiox) 等读写组件可管理分段与借用，无法独立结算多目标使用权。按地址清池也无法封闭已取走的旧句柄。C4-D2 的 Netpoll 接法在进入 Flush 时归还额度，tnet 接法在写返回后仍可能有库内积压。因此 C6 统一核算在途字节，保留能同时接管调度、合批与断开通知的 Netpoll 组合，对照标准库常驻与按需写者。按[成熟依赖替代评估](architecture_audit_standard.md#成熟依赖替代评估)比较实际适配与升级成本。
+
+<a id="c6-c"></a>
+### C6-C · 隔离验证已完成
+
+2026-12-19，Go 1.27.0、darwin/amd64、回环 TCP。工作区仓库外 `tx-artifacts/` 下列各目录保存说明、原始记录与 `RESULTS.md`。各轮改变的变量不同，执行数按原始口径分别列出。
+
+| 阶段及归档 | 选定契约与关键证据 |
+| --- | --- |
+| C6-C1 · `c6-c1-20261219` | [按来源管理缓冲](adr/0004-cluster-communication.md#buffer-ownership)。独立字节只读共享，池块单目标移交、多目标复用已有计数，借用期不足才复制。普通与 race 各 30 次顶层契约执行通过，覆盖拒绝及慢端归还 |
+| C6-C2 · `c6-c2-20261219` | [单队列、单写者、即时批写](adr/0004-cluster-communication.md#send-scheduling)。不等待时间或数量凑批。按目标计入冷建连、排队及在途条数与字节。主对照普通与 race 各 162 次顶层契约执行通过，含原生反例。慢端占满试验额度后拒绝第 9 条，快端收齐 9 条 |
+| C6-C3 · `c6-c3-20261219` | [握手、断开、退役与关闭](adr/0004-cluster-communication.md#connection-lifetime)。写者异步拨号，握手后一次阻塞读。目录确认摘除或换址先封旧句柄，再发布新视图，最终等所有代结清。主矩阵 N1 普通与 race 各 12/12 个进程通过，N2 普通 12/12、race 8/12 |
+
+**N2 未通过项。** macOS、`GOMAXPROCS=1` 的 race 构建中有 4 个换代相关进程触发 Netpoll v0.7.2 的 `poll_default_bsd.go:105` panic。独立监听交替探针 3 次复现，简化同址重连探针通过。未报告数据竞争，未定根因，不外推 Linux。
+
+**证据边界。** C6-C3 使用真实 [ServiceDirectory](../modules/discovery/directory.go) 和构造的快照，握手只核对试验服务端标识，未接入 etcd Watch。试验额度、批上限及连接数不进入默认配置。短读、部分写失败、最终帧及真实目录接线留给[正式重构](#communication-cutover)验收，容量按[大厅验收计划](client-protocol-txbot-plan.md#lobby-capacity)另证。
+
+<a id="communication-review"></a>
+## feature/cluster-communication · 选型收口审查（2026-12-20）
+
+**选型与迁移设计可交付。** 对照各自本地主线，tx 的差异限于文档，txgen、txgame、due-for-tx 无配套代码差异。正式制品仍使用 DRPC、Mesh、跨 Gate 会话 RPC 和独立 Control。此次未切换运行时、生成协议或生产配置。
+
+| 复核项 | 结论及证据边界 |
+| --- | --- |
+| 通信职责与组件 | [GD 与 SD 的同口径对照](adr/0004-cluster-communication.md#evidence)支持选择 GD。[N1 与 N2](adr/0004-cluster-communication.md#component-evidence)保留资源取舍及 N2 在 macOS 的未通过项。复核既有隔离记录，未重跑。定速投递实收、混合 Ping 往返和正式大厅 P99 分开判断 |
+| 迁移前提 | [DA2～DA3](adr/0005-due-absorption.md)明确包依赖、资源所有者、跨仓切换与删除条件。下方六模块检查仍在旧工作副本存在时进行，不能替代 DA6 |
+| 遗留风险 | [旧 DRPC 满载关闭与 UID 确认推送](adr/0004-cluster-communication.md#retain)保留反例，隔离修复未进正式路径。[L1 的退出风险](#l1-review)仍适用。按 [DA6 阻塞条件](#da6)复核迁移影响 |
+| 尚待验证 | 最终帧、命令覆盖、真实成员变化与退出交付留到 [GD 正式验收](#communication-cutover)。[大厅容量目标](client-protocol-txbot-plan.md#lobby-capacity)是后续判定口径，现有发流工具与模板仍待适配 |
+
+<a id="due-absorption"></a>
+## Due 吸收 · DA2～DA3 设计已收口，DA4～DA6 待实施
+
+**独立 `feature/due-absorption`。** 采用 [ADR 0005](adr/0005-due-absorption.md#decision) 的方案 B。DA2 确定[服务装配](adr/0005-due-absorption.md#assembly)及[资源作用域](adr/0005-due-absorption.md#ownership)，DA3 确定[包与公开接口](adr/0005-due-absorption.md#packages)及[迁移分类](adr/0005-due-absorption.md#scope)。保持现行通信、Actor、会话、存储和客户端协议，暂不切换 GD。
+
+**2026-12-20 依赖复核。** Go 1.27.0，darwin/amd64。在各模块执行 `GOWORK=off GOPROXY=off go list -mod=readonly -deps -test ./...`，按 Due 包导入路径去重，另查正式入口。共 85 个包，涉及根模块和 29 个嵌套模块中的 7 个。数量用于核对遗漏，不能直接决定保留哪些实现。
+
+| 模块 | 含测试的 Due 包数 | 单独核对的入口与迁移注意事项 |
+| --- | ---: | --- |
+| tx | 69 | [Node 网络回归](../server/node_network_test.go)依赖 TCP。保留 Actor、定位及排水回归 |
+| tx/prototypes/due-registry | 26 | [重连与注销回归](../prototypes/due-registry/registry_test.go)单独运行。先迁入等价集成测试，再移除旧模块依赖 |
+| txgen | 56 | 生成器入口本身不依赖 Due。[模板](../../txgen/gen/templates/actors.go.tmpl)、[受管输出](../../txgen/tests/output/cmd_shared/support_actor_refs.go)、[夹具](../../txgen/tests/testdata/native/selected_routes.go.txt)及[临时编译](../../txgen/tests/generated_compile_test.go)仍需切换 |
+| txgame/gen | 0 | 通过 txgen 导出三端产物，生成器依赖图无法证明生成代码独立 |
+| txgame/server | 85 | 普通及 `txbench` 标签 server、server-merge 各 83。保留工具和[测试专用 TCP](../../txgame/server/services/game/handler/native_notify_test.go) |
+| txbot | 52 | txbot、txbench 各 52。覆盖 WS、KCP、[RSA 握手](../../txbot/modules/transport/kcp.go)及回放 |
+
+生产入口涉及 `registry/etcd`、`locate/redis`、`transport/grpc`、`network/ws`、`network/kcp`、`crypto/rsa`，另有测试使用的 `network/tcp`。迁入 fork 自有回归时还要核对测试辅助包、构建标签和 [Lua 嵌入文件](../../due-for-tx/locate/redis/bind_node.go)。
+
+<a id="da4"></a>
+### DA4 · 核心迁入与跨仓切换
+
+| 批次 | 工作及完成标准 |
+| --- | --- |
+| DA4-A 冻结基线 | 固定配套源码、上游与 fork 来源、许可证、工具链、构建标签及实际选中的依赖版本。按[通信保留清单](adr/0004-cluster-communication.md#retain)和 [fork 回归](due-fork-retention.md)建立调用方、迁入位置、所有者与验证用例的对应关系。保存协议和生成基线、普通与 race 结果及已知反例，区分未跑与失败 |
+| DA4-B 核心迁入 | 按基础类型与缓冲、网络与登记定位、传输、Gate/Node/Client 与 Actor 的依赖顺序迁入 tx。依赖[私有类型](adr/0005-due-absorption.md#packages)的构造与释放代码一并迁入，保持原创建次数与启停时机。验证动态端口、握手、Watch、首次绑定、执行与关闭。禁止在一个正式进程装入两套内核 |
+| DA4-C 成套切换 | tx 公开契约与 [txgen 模板](../../txgen/gen/templates/protocol.go.tmpl)、两套受管输出 `cmd` / `cmd_shared`、原生夹具及临时编译一起切换。通过[服务端与 TS 导出](../../txgame/gen/export-txgame.sh)和 [Go 客户端导出](../../txgame/gen/export-txbot.sh)重新生成，适配 txgame、txbot 和工具。保留跨仓执行断言，禁止手改生成物 |
+| DA4-D 等价检查 | 从空输出目录完整生成、编译并再次生成，核对二次无漂移、与受管产物一致，解释首次差异。路由及命令 ID、BON、包头、握手与完成语义保持一致。清理活动模块的旧 import、require、replace、临时路径及多余适配，运行定向普通和 race 回归 |
+
+DA4-B 与 DA4-C 可分步开发，按同一组源码交付。依赖合并时单列 grpc-go、go-redis 等版本变化。不能将新生成物单独搭配旧内核。需要回退时恢复配套源码和制品，不能据此回退已确认数据。
+
+<a id="da5"></a>
+### DA5 · 装配与资源所有权收敛
+
+| 批次 | 工作及删除条件 |
+| --- | --- |
+| DA5-A 资源接管 | 宿主按依赖图统一管理[进程级 Cluster](../../txgame/server/internal/cluster/resources.go)与服务级 Node。验证 Login 单启、Gate 无隐藏 Node、组合进程共享 Cluster 且服务 NID 独立。证明独立探针可定向调用和查询。验证 Watch 取消能唤醒阻塞读取，实际退出后再释放借用资源，避免重复关闭 |
+| DA5-B 服务声明 | 直接依赖决定强类型能力访问，Node 只声明一次。逐项接管[项目 Assembly](../../txgame/server/services/registration.go)中的配置、区服目录、邮箱、任务与 Procedure 接线，再移除重复声明、项目 Cluster Provider、NodeFactory 与 NodeSpec。验证五种服务的组合、未选配置隔离、未授权访问拒绝、初始化失败清理及重新启动 |
+| DA5-C 全局状态与关闭 | 核对 Packet、运行模式、公布地址、日志与观测身份，验证不同配置连续启动、共享日志并发安全及 panic 堆栈。按[关闭契约](adr/0005-due-absorption.md#lifecycle)接管 Container 有效职责，再移除无主全局状态与重复关闭路径。覆盖启动回滚、并发 Stop、超时、注销失败、写回失败和实际退出 |
+
+<a id="da6"></a>
+### DA6 · 无旧仓独立验收
+
+在独立目录只放配套交付仓库，排除 `due-for-tx`、工作区替换和历史生成缓存。逐项记录版本、命令、结果及未覆盖项，普通、race、真实依赖与多进程证据分列。
+
+| 检查 | 通过条件 |
+| --- | --- |
+| 依赖与生成 | 逐模块核对依赖图、生成输入、夹具、工具与构建脚本，无旧仓或远端 Due 回退。重跑 DA4-D。验证 macOS 开发入口、Linux amd64/arm64 目标构建、普通与 txbench 标签以及 server-merge、txbot、txbench。跨平台编译与运行结果分列 |
+| 正式接入 | 以同版普通 test 制品验证五种服务拆分和组合、登录与恢复、旧 CID 隔离、SID/Ack 回放、订阅、WS 与 KCP 互通、Trace 与实例身份。验证 Actor 首次绑定、满载、换代、Tell/Call 及普通和确认投递的失败与部分成功 |
+| 实际退出 | 复核[定位与收尾顺序](../server/node_location_shutdown_test.go)、[关闭失败](../server/service_node_shutdown_test.go)、[已开工 Actor](../../txgame/server/services/tests/duegame/formal_shutdown_test.go)及异步 Submit。核对资源释放、退出确认与注销结果。超时不重复排水，不提前释放依赖 |
+| 持久化 | [受控失败](../../txgame/server/internal/writeback/process_shutdown_test.go)检查未确认项有限重试与耗尽失败。按 [A4-F](acceptance/actor-runtime-a4-f-20261218.md)完成一次跨 Game 读回，旧 Game 的 Redis 提交由新 Game 延续，保留原 Save 排期，核对到期写回、MongoDB、修订、Dirty Index 及停服后读回 |
+
+**交付阻塞条件。** 新增或加重的数据安全、语义及资源回归，旧仓依赖、生成漂移或必需验收缺证均阻塞吸收交付。单独复核 [Due Fatalf 跳过收尾](#l1-review) 的 P0 路径。若已确认成功的关键数据仅驻内存且不可恢复，阻塞对应部署。接管日志或 Container 时须传回失败，禁止吞错继续启动。其他存量风险保留复现及责任阶段，不借此恢复整个生命周期专项。
+
+DA6 通过后更新接入契约、来源与回归索引，保留原仓历史。此时才进入 GD 正式重构。吸收不要求云端容量达标，新增常驻资源或额外复制时按实际差异补充对照。
+
+<a id="communication-cutover"></a>
+## tx 内 GD 正式重构 · 待吸收验收通过
+
+1. **冻结替换范围。** 逐命令核对调用者、使用权、完成点和删除条件。确认型广播、组播、退订及测试使用的在线核验不能遗漏。按 [N1 契约](adr/0004-cluster-communication.md#kernel)明确新帧定义、额度、节点间版本切换和回退方式，先把仍适用的反例转为正式回归。未知发送结果不自动重投。
+2. **按职责替换。** 先让业务 Unary 宿主承接需要结果的调用和确认命令，再替换单向投递与符合条件的静态准入路径。同步协议源、生成与装配。逐项验证通过再按 [ADR 删除清单](adr/0004-cluster-communication.md#remove)清理重复实现、旧配置和无效测试，保留独立 Control、SID/Ack、可靠任务与持久化边界。
+3. **正式验收。** 对不透明正文、顺序、背压、慢目标、同址换代、超时及缓冲归还做普通和 race 回归。以配套正式制品验证跨进程与组合部署、Actor 与节点定向 RPC、会话切换、确认及部分成功、Trace 与实例身份。验证启动回滚、在途响应、Handler 与 Procedure 排水、最终持久化及资源退出。对齐真实完成量复测资源，核对无旧调用方，再同步 [EC-09](engineering-conventions.md#ec-09) 和接入文档。生产容量及长期稳态仍按[大厅验收计划](client-protocol-txbot-plan.md#lobby-capacity)另行取证。
+
+<a id="protocol-serialization"></a>
+## 后续架构研判待办 · 跨语言通信协议与序列化
+
+**后续新开独立 feature 研判，暂未排期。** 评估是否替换 BON，Protobuf 为候选。此前 `feature/protobuf-client` 的[已保存进度](client-protocol-txbot-plan.md#目标基线与顺序)仅供参考。当前集群通信分支不迁移协议或修改生成产物。
+
+- **跨语言互通。** 从现有 TypeScript、Go 服务端、Go 客户端三套导出出发，评估 BON 的跨平台限制、各端生成与维护成本，以及未来 Node.js 节点参与集群通信的接入需求。
+- **Protobuf 字段编号。** 明确稳定编号由谁分配、在哪里保存、如何校验。比较显式声明与生成器管理的成本，用字段新增、重排、改名和删除验证编号稳定性、废弃编号防复用及新旧版本互通。
+- **决策依据。** 用同一组业务消息比较跨端编解码、协议演进与迁移成本，分别判断客户端协议和集群内部正文是否需要调整。遵循 [ADR 0004 的分层契约](adr/0004-cluster-communication.md#wire)，业务正文字段不进入单向通信头。
 
 <a id="actor-residency"></a>
 ## 后续架构研判待办 · Actor 自动回收与单节点容量管理
@@ -1271,7 +1395,7 @@ A4-C～E 按依赖顺序连续适配，共同切换。中间批次按受影响�
 | 事项 | 进入条件与责任边界 | 需要补齐的证据 |
 | --- | --- | --- |
 | 生产接入与部署 | 应用确定认证、密钥、限流、Gate 稳定地址、备份和升级策略；复用[部署要求](design.md)，不把示例能力等同生产就绪 | 部署契约及恢复步骤在目标环境可执行；控制面认证或 TLS/mTLS 等实现需求另行确认 |
-| 当前版本云端容量与长期稳态 | 用户明确提供环境和目标负载；不自动租赁云实例 | 20/50 目标下完成率、P99、CPU/内存、队列及客户端计划发起延迟；现有有限验收不替代容量测试 |
+| 当前版本大厅集群容量与长期稳态 | [2 万名活跃玩家的大厅往返](client-protocol-txbot-plan.md#lobby-capacity)，Client → Gate → Game → Gate → Client，10/10 达标、20/20 完美达标。先适配工具并明确环境和资源预算，不自动租赁云实例。PVP 的 KCP 直连单列，本次不测 | 客户端响应 P99 ≤ 90 ms 达标、≤ 60 ms 优秀。核对实测拓扑、完整供给、完成率、零丢弃、CPU/内存、队列及计划发起延迟。长期稳态另验 |
 | JetStream 生产可靠性 | 使用可靠任务并确定磁盘、副本及物理故障域，按[部署说明](deployment/jetstream-tasks.md)执行 | 跨宿主故障及持久化恢复；同机容器不证明生产容灾 |
 | 会话积压容量 | 取得实际慢客户端、离线时长和消息大小；当前继续使用既定有界邮箱 | 容量、内存与裁剪表现，不放开无界缓存 |
 | 大量 Submit 下的滚动排水 | 业务实际使用大量异步 Procedure；先确定并发、接纳额度和期限 | 排队、拒绝、结果、写回与实际退出；同步 Role/独占 World 的结果不覆盖该场景 |
@@ -1280,6 +1404,8 @@ A4-C～E 按依赖顺序连续适配，共同切换。中间批次按受影响�
 
 ## 当前验收索引
 
+- [通信选型与 Due 吸收设计收口](#communication-review)
+- [Actor A4-F 同版制品及持久化基线](acceptance/actor-runtime-a4-f-20261218.md)
 - [N2 分批有效证据](due-native-routing-plan.md#n2-验收表)
 - [WS 正式包](acceptance/due-ws-only-20261127.md)
 - [Role actor 驻留、Room actor 销毁与写回](acceptance/due-native-resident-20261127.md)
