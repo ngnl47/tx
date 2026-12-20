@@ -1,0 +1,117 @@
+// Package gate 为服务接入 WebSocket、消息路由和下行委托。逻辑会话由接入服务管理。
+package gate
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	core "github.com/ngnl47/tx/internal/cluster"
+	native "github.com/ngnl47/tx/internal/cluster/gate"
+	"github.com/ngnl47/tx/internal/transport"
+	"github.com/ngnl47/tx/internal/transport/buffer"
+	"github.com/ngnl47/tx/internal/transport/network"
+	"github.com/ngnl47/tx/modules/cluster"
+)
+
+type (
+	BatchPushRequest    = native.BatchPushRequest
+	BatchPushResult     = native.BatchPushResult
+	BatchRecipient      = native.BatchRecipient
+	SubscriptionRequest = native.SubscriptionRequest
+)
+
+const (
+	BatchMulticast = native.BatchMulticast
+	BatchBroadcast = native.BatchBroadcast
+	BatchPublish   = native.BatchPublish
+)
+
+var ErrWriteTimeout = network.ErrWriteTimeout
+
+// Conn 始终指向原物理接入。发送成功后正文不可改写；Shutdown 发起关闭，不等待自己的回调。
+type Conn interface {
+	ID() int64
+	Send(route, seq int32, body []byte) error
+	Shutdown(force bool)
+}
+
+type conn struct {
+	raw *network.Conn
+}
+
+func (c conn) ID() int64           { return c.raw.ID() }
+func (c conn) Shutdown(force bool) { c.raw.Shutdown(force) }
+
+func (c conn) Send(route, seq int32, body []byte) error {
+	return c.raw.SendMessage(route, seq, buffer.Wrap(body))
+}
+
+// Hooks 仅在回调期间借用切片。Filter 返回 true 才将合法上行交给路由。
+// Push 在查找物理连接之前执行；返回已处理或错误时不继续向物理连接发送。
+type Hooks struct {
+	Connect      func(Conn)
+	Filter       func(cid int64, route, seq int32, body []byte, err error) bool
+	Disconnect   func(cid int64)
+	Push         func(context.Context, cluster.Session, int64, bool, []byte) (bool, error)
+	BatchPush    func(context.Context, BatchPushRequest, []BatchRecipient, []byte) (BatchPushResult, error)
+	Subscription func(context.Context, SubscriptionRequest) ([]int64, error)
+	Failure      func(string)
+}
+
+type Options struct {
+	ID, Listen     string
+	CheckOrigin    func(*http.Request) bool
+	MaxConnections int
+	Connections    int
+	Resources      *cluster.Resources
+	Hooks          Hooks
+}
+
+// Gate 拥有本次接入监听和集群连接，借用集群资源直至关闭且所有 SID 绑定已释放。
+type Gate struct {
+	gate   *native.Gate
+	server *network.Server
+}
+
+func New(o Options) (*Gate, error) {
+	if o.Resources == nil || o.ID == "" || o.Listen == "" || o.MaxConnections < 0 || o.Connections < 0 {
+		return nil, transport.ErrInvalidArgument
+	}
+	codec := core.Codec(o.Resources)
+	server := &network.Server{
+		Protocol: network.WS, Address: o.Listen, CheckOrigin: o.CheckOrigin, MaxConnections: o.MaxConnections,
+		Options: network.Options{Codec: codec, WriteTimeout: 5 * time.Second, CloseTimeout: 5 * time.Second},
+	}
+	h := o.Hooks
+	hooks := native.Hooks{Push: h.Push, BatchPush: h.BatchPush, Subscription: h.Subscription, Failure: h.Failure}
+	if h.Connect != nil {
+		hooks.Connect = func(c *network.Conn) { h.Connect(conn{c}) }
+	}
+	if h.Filter != nil {
+		hooks.Filter = func(c *network.Conn, route, seq int32, data []byte, err error) bool {
+			return h.Filter(c.ID(), route, seq, data, err)
+		}
+	}
+	if h.Disconnect != nil {
+		hooks.Disconnect = func(c *network.Conn) { h.Disconnect(c.ID()) }
+	}
+	g := native.New(native.Options{
+		ID: o.ID, Address: core.Listeners(o.Resources).Gate, Server: server, Connections: o.Connections, Hooks: hooks,
+		Registry: core.Registry(o.Resources), Locator: core.Locator(o.Resources), Release: o.Resources.IsReleaseMode(),
+	})
+	return &Gate{gate: g, server: server}, nil
+}
+
+func (g *Gate) Start(ctx context.Context) error { return g.gate.Start(ctx) }
+func (g *Gate) Addr() string                    { return g.server.Addr() }
+func (g *Gate) Close() error                    { return g.gate.Close() }
+func (g *Gate) ConnectionCount() int64          { return g.gate.ConnectionCount() }
+
+// HasNode 表示本 Gate 当前可见该节点，不保证节点接纳后续业务。
+func (g *Gate) HasNode(id string) bool { return g.gate.HasNode(id) }
+
+// RetainUserBinding 在首次绑定前保留逻辑资格。短断期间保留归属，SID 结束时由调用者释放。
+func (g *Gate) RetainUserBinding(uid int64) (func(context.Context) error, error) {
+	return g.gate.RetainUserBinding(uid)
+}

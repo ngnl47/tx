@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dobyte/due/v2/cluster/node"
 	"github.com/ngnl47/tx/metrics"
+	"github.com/ngnl47/tx/modules/actor"
 )
 
 func TestSourcePermissionAndContext(t *testing.T) {
@@ -40,9 +40,8 @@ func TestSourcePermissionAndContext(t *testing.T) {
 }
 
 type sourceRequest struct {
-	dueContext
+	requestContext
 	ctx       context.Context
-	proxy     *node.Proxy
 	gate, nid string
 }
 
@@ -50,7 +49,7 @@ func (c *sourceRequest) Context() context.Context { return c.ctx }
 func (c *sourceRequest) SetValue(key, value any)  { c.ctx = context.WithValue(c.ctx, key, value) }
 func (c *sourceRequest) GID() string              { return c.gate }
 func (c *sourceRequest) NID() string              { return c.nid }
-func (c *sourceRequest) Proxy() *node.Proxy       { return c.proxy }
+func (c *sourceRequest) LocalID() string          { return "local-node" }
 
 type failedReply struct {
 	*sourceRequest
@@ -58,7 +57,7 @@ type failedReply struct {
 	err   error
 }
 
-func (c *failedReply) Response(any) error {
+func (c *failedReply) Response([]byte) error {
 	c.sends++
 	return c.err
 }
@@ -72,14 +71,14 @@ func TestGateSubmitFailurePreservesCallbackWithoutRetry(t *testing.T) {
 	}
 	method := metrics.ActorMethod{Service: "game", Kind: "role", Method: "Role.Ping", Command: "System_Ping"}
 	failures := 0
-	HandleGate(c, &method, func(ctx node.Context) ([]byte, error) {
+	HandleGate(c, &method, func(ctx actor.Context) ([]byte, error) {
 		r := Begin(ctx, &method)
 		if ctx != c || r == nil || SourceOf(ctx.Context()) != Client {
 			t.Fatal("未保留大厅入口和可信来源")
 		}
 		r.Handled(r.HandlerStart(), nil)
 		return []byte{1}, nil
-	}, func(orig node.Context, err error) error {
+	}, func(orig actor.Context, err error) error {
 		failures++
 		if orig != c || err != c.err {
 			t.Fatal("未转交原响应错误")
@@ -92,7 +91,6 @@ func TestGateSubmitFailurePreservesCallbackWithoutRetry(t *testing.T) {
 }
 
 func TestSourceTrustedNativeEntry(t *testing.T) {
-	n := node.NewNode(node.WithID("local-node"))
 	for _, tt := range []struct {
 		gate, nid string
 		from      Source
@@ -108,7 +106,7 @@ func TestSourceTrustedNativeEntry(t *testing.T) {
 		{"", "remote-node", Local, false},
 		{"", "", Local, false},
 	} {
-		c := &sourceRequest{ctx: t.Context(), proxy: n.Proxy(), gate: tt.gate, nid: tt.nid}
+		c := &sourceRequest{ctx: t.Context(), gate: tt.gate, nid: tt.nid}
 		err := Enter(c, tt.from)
 		if (err == nil) != tt.allowed {
 			t.Fatalf("entry=%+v err=%v", tt, err)

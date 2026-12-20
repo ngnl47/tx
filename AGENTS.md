@@ -26,14 +26,14 @@
 ## 排水故障与运维分工
 
 - 排水以进程为单位，各服务保留收尾职责；需要单独启停时采用单进程单服务部署。不增加单服务停止、按 Actor 类型独立排水或服务级事务计数。
-- Run 通过 due Container 关闭整个进程的有序资源组，只执行一次 Stop。数据所有者在同一总期限内有限重试未确认写入；最终失败记录具体错误并返回，由进程入口非零退出。Container 等待到期不代表原 Hook 已结束，不能提前释放存储或再开一轮排水。
+- Run 由宿主关闭整个进程的有序资源组，与并发 Stop 共享同一轮结果。数据所有者在同一总期限内有限重试未确认写入；最终失败记录具体错误并返回，由进程入口非零退出。工作期限到达不代表原 Hook 已结束，不能提前释放存储或再开一轮排水。
 - 排水异常的实例隔离、替换和故障排查由运维策略负责；不以兼容该异常为由在 tx 中增加自动接管、重新开放准入或业务重投。现有致命身份丢失退出路径保持独立，不承诺网络分区下的全局唯一执行者。
 
 ## 当前传输与实体运行时边界
 
 - 活动示例为 txgame/txclient；txgameslg/txclientslg 已退役，仅保留历史记录。tx 不反向引用示例工程。
-- 每个逻辑服务自行装配服务级 CModNode；组合与拆分部署都经过 Due。Login 只挂 HTTP，Gate 不创建隐藏 Node。
-- Due 负责 Gate 收发、Registry/Locator、Node Route 和原生 Actor 邮箱。tx 的 `modules/actor/{call,lifecycle,location}` 只补 Call 完成、原生创建/显式销毁与正常退出确认；不恢复旧 Slot、actorhost、PlacementQuery 或 NATS 归属控制面。
+- 每个逻辑服务自行装配服务级 CModNode；组合与拆分部署都经过 tx 的通信内核。Login 只挂 HTTP，Gate 不创建隐藏 Node。
+- tx 内部集群与传输包负责 Gate 收发、Registry/Locator、Node Route 和原生 Actor 邮箱。tx 的 `modules/actor/{call,lifecycle,location}` 只补 Call 完成、原生创建/显式销毁与正常退出确认；不恢复旧 Slot、actorhost、PlacementQuery 或 NATS 归属控制面。
 - 原子首次绑定返回获胜 NID；不按成员变化重新散列已有 UID。旧 NID 摘除且存在正常退出确认后才条件清理绑定，不因失联自动接管。发送前有限重定位，发送后不重投。
 - 普通 Tell 在停服时允许丢弃尚未开始的消息；已开始 Handler、已接纳 Procedure 和待写数据完成排水。接入/关闭确认、SID/Ack、短断回放与 JetStream 完成语义独立保留。
 - 客户端复用 BindActor/Context.Next，不保留通用空闲超时及逐消息 pending。Role 按需创建并驻留至 Node 关闭，内部调用结束不自动回收，Gate 不向 Game 发送 SID 结束回收通知；Room 按对局结束显式销毁；本地旧激活句柄不指向下一代。
@@ -42,7 +42,7 @@
 
 ## 运行身份与发号
 
-- InstanceID 每次启动生成 AppID-UUID；组合服务共享进程身份，各 Node 使用服务级 NID。成员登记使用租约，UID 绑定由 Due Locator 管理，两者不互相替代。
+- InstanceID 每次启动生成 AppID-UUID；组合服务共享进程身份，各 Node 使用服务级 NID。成员登记使用租约，UID 绑定由 Locator 管理，两者不互相替代。
 - Login 取 TicketOrder，Gate 选角后取 SessionID，分别声明 CModSessionID。每次独立 Put，以 revision 发号，保持 `0 < id <= 2^53-1`；失败允许空号，不增加号段、预取或自动重试。
 - 发号键保持 `TrimSuffix(Prefix, "/instances") + "-session-ids/issuer"`，不挂成员租约，不进入成员 Watch。关闭时先停止借用者再关闭共享 etcd 客户端。
 - 恢复 etcd 快照须保证 revision 高于有效票据/会话的历史发号上界，否则先结束旧会话和票据；不能以删除键重置安全边界。

@@ -7,8 +7,8 @@ import (
 )
 
 type cmodAdapter struct {
-	mod  CMod
-	node *nodeCMod
+	mod     CMod
+	cluster *clusterCMod
 }
 
 func (adapter *cmodAdapter) Spec() framework.CModSpec {
@@ -29,7 +29,7 @@ func (adapter *cmodAdapter) Validate(runtime framework.CModContext) (err error) 
 	}
 	spec := adapter.mod.Spec()
 	view := newContextView(runtime, "CMod \""+string(spec.ID)+"\"", spec.Requires)
-	view.node = adapter.node
+	view.cluster = adapter.cluster
 	view.validating = true
 	return validator.Validate(view)
 }
@@ -38,7 +38,7 @@ func (adapter *cmodAdapter) Start(runtime framework.CModContext) (err error) {
 	defer framework.RecoverCapability(&err)
 	spec := adapter.mod.Spec()
 	view := newContextView(runtime, "CMod \""+string(spec.ID)+"\"", spec.Requires)
-	view.node = adapter.node
+	view.cluster = adapter.cluster
 	return adapter.mod.Start(view)
 }
 
@@ -89,8 +89,8 @@ func (adapter *cmodAdapter) ShutdownError() error {
 
 // ConfirmExit 只转交服务级 Node 的正常退出登记；其他 CMod 没有该职责。
 func (adapter *cmodAdapter) ConfirmExit(ctx context.Context) error {
-	if adapter.node != nil {
-		return adapter.node.ConfirmExit(ctx)
+	if node, ok := adapter.mod.(*nodeCMod); ok {
+		return node.ConfirmExit(ctx)
 	}
 	return nil
 }

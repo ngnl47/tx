@@ -1,6 +1,6 @@
 # due etcd 成员发现契约验证
 
-独立 Go 模块，通过 go.mod 指向并列的 due-for-tx 独立仓库，使用基于 due v2.6.8（75fb214d）的公开 Registry 接口。仅启动一个临时 etcd。注册端、观察端通过独立 TCP 连接访问它。测试按客户端断开现有连接并禁止重拨，其他客户端仍可提交或读回数据。
+原独立模块基于 Due v2.6.8（75fb214d）。[回归用例](../../internal/cluster/registry/registry_test.go)已进入 tx 主模块，旧模块已移除。复跑时仅启动一个临时 etcd。注册端、观察端通过独立 TCP 连接访问它。测试按客户端断开现有连接并禁止重拨，其他客户端仍可提交或读回数据。
 
 ## 如何复跑
 
@@ -11,7 +11,7 @@ docker run --rm -d --name tx-due-registry-test -p 127.0.0.1::2379 \
   quay.io/coreos/etcd:v3.5.15 etcd --data-dir=/tmp/contract-etcd \
   --listen-client-urls=http://0.0.0.0:2379 --advertise-client-urls=http://127.0.0.1:2379
 export TX_DUE_REGISTRY_DEDICATED_ETCD="$(docker port tx-due-registry-test 2379/tcp)"
-go test -mod=readonly -count=1 -timeout=90s -v .
+go test -mod=readonly -count=1 -timeout=90s -v ../../internal/cluster/registry
 docker stop tx-due-registry-test
 ```
 

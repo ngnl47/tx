@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"github.com/ngnl47/tx/component"
+	"github.com/ngnl47/tx/lifecycle"
+	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/modules/discovery"
 )
 
@@ -20,15 +22,20 @@ func (server *Server) Drain(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	server.mu.Lock()
-	ready := server.started && !server.finalizing
+	// Control 可能已监听。启动中的空操作若返回成功，协调器会永久复用已排空状态。
+	if server.starting {
+		server.mu.Unlock()
+		return lifecycle.ErrNotReady
+	}
+	if !server.started || server.finalizing {
+		server.mu.Unlock()
+		return nil
+	}
 	runtime := server.runtime
 	discoveryRuntime := server.discovery
 	host := server.host
 	cmods := server.cmodHost
 	server.mu.Unlock()
-	if !ready {
-		return nil
-	}
 	host.beginDrain()
 	var managementErr error
 	if runtime != nil {
@@ -66,7 +73,7 @@ func (server *Server) Drain(ctx context.Context) error {
 //
 //	等待启动结束；并发 Stop 共享同一轮结果
 //	  → finishWork：排水、任务退出、必要写回与传输确认
-//	  → 停止服务资源 → 正常收尾成功时确认 Due NID 退出
+//	  → 停止服务资源 → 正常收尾成功时确认 NID 退出
 //	  → 停止控制入口 → 取消根任务并等待实际退出
 //	  → 关闭发送器、逆序执行 Setup 清理 → 成员标记 Stopping
 //	  → 逆依赖停止 CMod → 清除运行时
@@ -81,23 +88,27 @@ func (server *Server) Stop(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, effectiveDrainTimeout(server.config.Runtime.Lifecycle.DrainTimeout))
+	server.mu.Lock()
+	timeout := server.config.Runtime.Lifecycle.DrainTimeout
+	server.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, effectiveDrainTimeout(timeout))
 	defer cancel()
-	return server.stop(ctx, true)
+	return server.stop(ctx, ctx)
 }
 
-func (server *Server) stop(ctx context.Context, drain bool) error {
-	if server == nil {
-		return nil
+// stopAfterRun 只发起一次关闭。工作受总期限约束，进程退出必须等实际执行方返回。
+func (server *Server) stopAfterRun() error {
+	ctx, cancel := context.WithTimeout(context.Background(), effectiveDrainTimeout(server.config.Runtime.Lifecycle.DrainTimeout))
+	defer cancel()
+	err := server.stop(context.Background(), ctx)
+	if err != nil {
+		txlog.Error("服务关闭失败，进程必须非零退出", "app", server.config.AppID, "error", err)
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return server.stopWith(ctx, func() error { return server.shutdown(ctx, drain) })
+	return err
 }
 
-// stopWith 统一 Stop 与 Container 的关闭所有权；并发入口只等待同一轮结果。
-func (server *Server) stopWith(ctx context.Context, finish func() error) error {
+// stop 与并发入口共享同一轮结果。只有取得关闭权的一方才能用 workCtx 开始收尾。
+func (server *Server) stop(waitCtx, workCtx context.Context) error {
 	for {
 		server.mu.Lock()
 		if server.starting {
@@ -106,8 +117,8 @@ func (server *Server) stopWith(ctx context.Context, finish func() error) error {
 			select {
 			case <-done:
 				continue
-			case <-ctx.Done():
-				return ctx.Err()
+			case <-waitCtx.Done():
+				return waitCtx.Err()
 			}
 		}
 		if server.stopping {
@@ -126,8 +137,8 @@ func (server *Server) stopWith(ctx context.Context, finish func() error) error {
 				err := server.stopErr
 				server.mu.Unlock()
 				return err
-			case <-ctx.Done():
-				return ctx.Err()
+			case <-waitCtx.Done():
+				return waitCtx.Err()
 			}
 		}
 		server.stopping = true
@@ -136,7 +147,7 @@ func (server *Server) stopWith(ctx context.Context, finish func() error) error {
 		break
 	}
 
-	err := finish()
+	err := server.shutdown(workCtx, true)
 	server.mu.Lock()
 	server.stopErr = err
 	server.stopAttempt.err = err
@@ -155,9 +166,20 @@ func (server *Server) shutdown(ctx context.Context, drain bool) (result error) {
 	server.mu.Lock()
 	finalizing := server.finalizing
 	shutdownReporter := server.cmodHost
+	selected := server.servicePhases
 	server.mu.Unlock()
 	// 写回失败也要带回已经发生的注销错误；读取结果不触发资源关闭。
-	defer func() { result = errors.Join(result, shutdownReporter.shutdownError()) }()
+	defer func() {
+		result = errors.Join(result, shutdownReporter.shutdownError())
+		// 已停止的服务已从运行列表移除，按本次选中的服务读取最终结果。
+		for _, service := range server.services {
+			if reporter, ok := service.(CModShutdownReporter); ok && selected[service.Spec().Name] != nil {
+				if err := reporter.ShutdownError(); err != nil {
+					result = errors.Join(result, err)
+				}
+			}
+		}
+	}()
 	if !finalizing {
 		err := server.finishWork(ctx, drain)
 		if errors.Is(err, errStopDeferred) {

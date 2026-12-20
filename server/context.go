@@ -3,24 +3,24 @@ package server
 import (
 	"context"
 	"fmt"
-	"github.com/dobyte/due/v2/cluster/node"
-	"github.com/ngnl47/tx/modules/tasks"
-	mongodriver "go.mongodb.org/mongo-driver/mongo"
 	"slices"
 	"strings"
 
 	framework "github.com/ngnl47/tx/internal/framework"
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/meta"
-
+	"github.com/ngnl47/tx/modules/actor"
+	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/modules/discovery"
 	txrpc "github.com/ngnl47/tx/modules/rpc"
+	"github.com/ngnl47/tx/modules/tasks"
 	"github.com/ngnl47/tx/modules/txn"
 	txruntime "github.com/ngnl47/tx/runtime"
 	"github.com/ngnl47/tx/sessionid"
 	txstorage "github.com/ngnl47/tx/storage"
 	txmongo "github.com/ngnl47/tx/storage/mongo"
 	txgoredis "github.com/ngnl47/tx/storage/redis/goredis"
+	mongodriver "go.mongodb.org/mongo-driver/mongo"
 )
 
 // Storage 是 Server 管理的持久化能力，不暴露连接和关闭所有权。
@@ -63,8 +63,10 @@ type FusionStorage interface {
 // 能力直接返回；未声明、不可用或在 Validate 阶段读取时由框架报告装配错误。
 // Service、Setup 和 CMod 构造边界将能力错误转为启动错误，普通业务 panic 不被吞掉。
 type Context interface {
-	// CModNode 返回所属服务的 due Node 路由与 Actor API；Init 阶段用于绑定，Start 后可执行任务。
-	CModNode() *node.Proxy
+	// CModCluster 只借出共享资源。Node 的间接依赖不授予访问权。
+	CModCluster() *cluster.Resources
+	// CModNode 返回所属服务的 Node 路由与 Actor API；Init 阶段用于绑定，Start 后可执行任务。
+	CModNode() *actor.Node
 	// Runtime 返回可在启动装配中绑定的能力；Setup 使用本进程已启用能力，服务保留 Requires 边界。
 	Runtime() txruntime.Provider
 	// AppID 返回当前应用的稳定集群标识。
@@ -117,6 +119,7 @@ type frameworkContext interface {
 }
 
 type contextView struct {
+	cluster    *clusterCMod
 	node       *nodeCMod
 	kernel     frameworkContext
 	owner      string

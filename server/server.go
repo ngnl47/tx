@@ -23,9 +23,9 @@ func (server *Server) Start(ctx context.Context, options RunOptions) error {
 	return server.kernel.Start(ctx, options.toFramework())
 }
 
-// Run 启动服务，等待 ctx 取消或框架致命错误，再交由 due Container 关闭有序资源组。
+// Run 启动服务，等待 ctx 取消或框架致命错误，按依赖顺序关闭进程资源。
 // 入口不重试整轮关闭；持有待写数据的组件在统一总期限内有限重试。
-// Container 提前到期仍等原 Close 返回；最终错误由进程入口记录并非零退出。
+// 等待超时不代表原工作已退出。Run 等待本轮关闭真正返回，最终失败由进程入口非零退出。
 func (server *Server) Run(ctx context.Context, options RunOptions) error {
 	if server == nil || server.kernel == nil {
 		return errors.New("server: server is nil")
@@ -35,7 +35,7 @@ func (server *Server) Run(ctx context.Context, options RunOptions) error {
 
 // Drain 关闭服务外部准入，排空已领取的可靠任务，再关闭 Actor 准入并等待已接纳工作完成。
 // 等待本进程 Actor、服务任务和原 Hook；不执行最终事务排水、写回或资源释放。
-// 完整关闭使用 Stop。
+// 启动过程中返回 lifecycle.ErrNotReady，启动成功后可重新发起。完整关闭使用 Stop。
 func (server *Server) Drain(ctx context.Context) error {
 	if server == nil || server.kernel == nil {
 		return errors.New("server: server is nil")

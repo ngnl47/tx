@@ -4,7 +4,7 @@
 
 # tx
 
-`tx` 是以 Due 为基座的 Go 游戏后端增强库。Due 提供 Gate node、业务 Node、原生 Actor、服务发现、定位与通信；tx 补充 SID 邮箱与短断回放、GD/GDView、Procedure、EntityCache、WriteBack、Fusion、可靠任务及进程收尾。应用通过统一的 `server` 入口声明服务，按需装配 CMod，并实现业务协议和玩法。
+`tx` 是 Go 游戏后端框架。通信内核与 Actor 已[迁入 tx](docs/acceptance/due-absorption-da4-c-20261220.md)。框架提供 Gate、Node、服务发现、定位、SID 邮箱与短断回放、GD/GDView、Procedure、EntityCache、WriteBack、Fusion、可靠任务及进程收尾。应用通过统一的 `server` 入口声明服务，按需装配 CMod，并实现业务协议和玩法。
 
 ## 第一次阅读
 
@@ -18,7 +18,7 @@
 | 确认已完成能力与下一阶段计划 | [当前计划](docs/IMPLEMENTATION_PLAN.md)、[N2/N3 总表](docs/due-native-routing-plan.md) |
 | 升级 Due 时核对增强与修复 | [fork 保留清单](docs/due-fork-retention.md)、[官方示例对比](docs/due-official-examples-review.md) |
 
-[txgame](https://github.com/ngnl47/txgame/blob/master/README.md) 展示受管角色数据、Procedure 和短时对战房间。[txclient](https://github.com/ngnl47/txclient/blob/main/README.md) 展示 TS 协议与大厅 WS；[txbot](https://github.com/ngnl47/txbot/blob/main/README.md) 通过 Due Client 驱动大厅与 Pvp node 的 KCP 乐观帧同步示例。运行时通过本地 `replace` 使用同级 [due-for-tx](https://github.com/ngnl47/due-for-tx) 工作副本，默认检出 tx 自主维护的 `main`。详见 [Due 维护约定](docs/due-fork-retention.md)。
+[txgame](https://github.com/ngnl47/txgame/blob/master/README.md) 展示受管角色数据、Procedure 和短时对战房间。[txclient](https://github.com/ngnl47/txclient/blob/main/README.md) 展示 TS 协议与大厅 WS；[txbot](https://github.com/ngnl47/txbot/blob/main/README.md) 通过 tx/client 驱动大厅与 Pvp node 的 KCP 乐观帧同步示例。接入、Actor 和通信内核均在 tx 内。构建无需旧仓工作副本，见 [无旧仓构建和跨进程验收](docs/acceptance/due-absorption-da6-20261220.md)。
 
 ## 最小系统模型
 
@@ -54,8 +54,8 @@ sequenceDiagram
     G-->>A: 准备完成
     A-->>C: Ready(roleID、sessionID、recoveryCredential)
     C-)A: 常规上行
-    A-)G: Due Route、BindActor / Context.Next
-    G-)A: Due Response / Push / 频道
+    A-)G: Route、BindActor / Context.Next
+    G-)A: Response / Push / 频道
     A->>Q: 下行委托写入 SID 邮箱
     Q-)A: 从当前 SID 邮箱读取下行
     A-)C: DownMsg
@@ -67,7 +67,7 @@ sequenceDiagram
 
 业务服务还可以使用以下能力，它们不属于每次客户端请求都必须经过的步骤：
 
-- **内部 Actor 调用**：使用 Due 的 Tell/Call 与原生 Actor 邮箱；Game node 与 Pvp node 即使合启也保留独立 NID，跨 Node 路径与拆分部署一致。NATS JetStream 只用于可靠任务。
+- **内部 Actor 调用**：使用 Tell/Call 与 Actor 单邮箱；Game node 与 Pvp node 即使合启也保留独立 NID，跨 Node 路径与拆分部署一致。NATS JetStream 只用于可靠任务。
 - **可靠任务**：经 JetStream 持久发布，由消费者调用 Actor。
 - **数据存取**：通过生成的 GD/Store 使用 Redis、Mongo 或 Fusion 路径。
 
@@ -75,7 +75,7 @@ sequenceDiagram
 
 - Login 业务流程、业务身份、排行榜、定时结算、合服和玩法实例的创建/结束规则在应用侧。
 - `Ready` 表示本地会话接入和内部 Role.Enter 准备完成，不表示后续所有业务快照均已到达；重连仅恢复邮箱下行，不自动重投业务请求。登录、借号、顶号与退出流程见[会话设计](docs/design.md#客户端协议与-gate-node)，txgame 普通包入口见[实施计划](docs/IMPLEMENTATION_PLAN.md)。
-- Due 负责原生寻址、连接和 Actor 分派；tx 补充会话、事务和资源收尾，业务校验权限，不从消息名称推断权限。
+- tx 管理寻址、连接、Actor 分派、会话、事务和资源收尾，业务校验权限，不从消息名称推断权限。
 - 同一进程可以组合多个 Service。共享 CMod 按需复用，CModNode 按服务独立装配；排水以进程为单位。
 - Actor 不等于 GD 缓存条目，卸载 Actor 不等于删除数据库或回收全部实体缓存。
 - Role actor 按需创建并驻留至 Node 关闭；Room actor 随业务结束显式销毁。实体首次绑定、旧归属清理与正常退出确认见 [归属契约](docs/actor-placement.md)。
@@ -84,9 +84,9 @@ sequenceDiagram
 
 ```text
 tx/
-├── server/         # [L3] 统一服务声明、CMod 视图与服务级 due Node
+├── server/         # [L3] 统一服务声明、CMod 视图与服务级 Node
 ├── runtime/        # 操作范围中的 Actor、存储、Procedure 访问
-├── modules/        # Due Actor 增强、接入身份、SID 邮箱、发现、事务与缓存
+├── modules/        # Actor 公开能力、接入身份、SID 邮箱、发现、事务与缓存
 ├── etcd/           # etcd 通用原语
 ├── sessionid/      # 独立 SessionID 分配器
 ├── storage/        # Redis / Mongo / Fusion 及文档能力
@@ -130,7 +130,7 @@ return app.Run(ctx, server.RunOptions{
 
 `InstanceEndpoint` 发布内部 RPC 地址；`InstanceEndpoints` 可另外发布具名的客户端公开地址；txgame 使用 `gate.ws`。每次启动生成新的 `AppID-UUID` 形式 InstanceID，同进程子服务共用，业务按不透明身份使用，不用 RoleID、ServerID 或 WorldID 替代。
 
-Gate 在选角成功后通过 `CModSessionID().AllocateSessionID(ctx)` 为每个新 Session 独立写入 etcd，以成功响应的 revision 作为编号，保持 `0 < id <= 2^53-1`。断线恢复沿用原编号；发号不编码 InstanceID，也不申请 work slot。Due Registry 成员记录与 Locator 实体绑定分别管理存活和归属。派生发号键、取消/空号、首次切换与恢复要求见 [运行身份与发号](docs/design.md#运行身份与-sessionid)。
+Gate 在选角成功后通过 `CModSessionID().AllocateSessionID(ctx)` 为每个新 Session 独立写入 etcd，以成功响应的 revision 作为编号，保持 `0 < id <= 2^53-1`。断线恢复沿用原编号；发号不编码 InstanceID，也不申请 work slot。Registry 成员记录与 Locator 实体绑定分别管理存活和归属。派生发号键、取消/空号、首次切换与恢复要求见 [运行身份与发号](docs/design.md#运行身份与-sessionid)。
 
 部署 etcd 时配置自动历史压缩并监控容量；这属于依赖服务的运维要求，Login/Game 不承担历史清理。配置示例、Watch 恢复和碎片整理边界见 [etcd 使用与维护](docs/api-reference.md#etcd-使用与维护)。
 
@@ -153,7 +153,7 @@ Procedure 使用 `txruntime.Call(ctx, p)` 执行根事务；子过程使用 `tx.
 ## 必须区分的成功边界
 
 - Gate 上行提交成功，不代表远端业务已经执行；取消上行确认和重放不取消下行 Ack。
-- Due 请求 Seq 用于关联响应；SID 下行序号独立，累计 Ack 只裁剪邮箱。当前正式 Gate 不提供基于上行 Seq 的业务去重。
+- 请求 Seq 用于关联响应；SID 下行序号独立，累计 Ack 只裁剪邮箱。当前正式 Gate 不提供基于上行 Seq 的业务去重。
 - 普通业务 RPC 只保留 Call 与 Tell：Call 等待业务结果，Tell 不等待远端业务执行；二者均不保证持久化，也不自动重投。
 - txgame 的 Role、Legion 和存储探针由根 Procedure 等待 Redis 确认数据、修订和 Dirty 索引。建角单独确认 Mongo。显式缓存宿主的内存提交只登记 WriteBack。两种模式下的 Fusion 延迟回写都需另验 Mongo。
 - 超时不证明操作未发生或 goroutine 已退出；不据此自动重投业务。
@@ -172,7 +172,7 @@ go test -race ./modules/txn ./modules/entitycache ./modules/writeback
 
 [实施计划](docs/IMPLEMENTATION_PLAN.md)区分当前本地证据、待做联合验收和生产部署待办。历史云端 20/50 结果只证明当时构建与负载条件，不证明当前版本或长期稳态容量。
 
-当前 [Actor 归属](docs/actor-placement.md)使用 Due Locator。旧 NID 已摘除且存在正常退出确认后才允许条件清理；不因成员缺席自动接管，不重投已发送业务请求。
+当前 [Actor 归属](docs/actor-placement.md)使用 Locator。旧 NID 已摘除且存在正常退出确认后才允许条件清理；不因成员缺席自动接管，不重投已发送业务请求。
 
 已提交源码、普通包摘要与验收适用范围见 [交付基线](docs/acceptance/due-v268-delivery-baseline-20261128.md)；BON、txbot、大厅阶段容量与 KCP 正式重连各自的交付范围见[统一实施计划](docs/client-protocol-txbot-plan.md)。
 

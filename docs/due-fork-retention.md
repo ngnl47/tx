@@ -1,8 +1,10 @@
-# Due fork 当前保留清单
+# Due fork 迁移前保留清单
 
-**维护主线。** 自 2026-12-18 起，tx 自主维护 `due-for-tx/main`。原集成分支已快进合入 `main`（`99734ecf`）。后续功能分支从 `main` 切出并合回，按需评估上游改动。Actor 内核决策与验证见 [ADR 0003](adr/0003-actor-runtime.md) 和 [A4-F 联合验收](acceptance/actor-runtime-a4-f-20261218.md)。
+**迁入基点。** [DA4-A](acceptance/due-absorption-da4-a-20261220.md) 冻结的 `due-for-tx/main` 为 `41ca232c095a49214e107c1aacf8054dba285fb0`。[DA4-B3](acceptance/due-absorption-da4-b3-20261220.md) 先在旧工作副本修复满载关闭和确认推送，再由 tx 接管。这些工作区修正未包含在基点提交中。原仓用于历史追溯，迁入代码保留[许可及版权](../third_party/due/LICENSE)。[DA6](acceptance/due-absorption-da6-20261220.md) 记录现行构建与回归范围。
 
-**本地接入。** 各工程的 `go.mod` 通过 `replace` 读取同级 `due-for-tx` 工作副本。常规开发检出 `main`，跨仓联调使用相互匹配的功能分支。Go 不会根据版本声明自动切换工作副本。
+**迁移前的维护主线。** 自 2026-12-18 起，tx 自主维护 `due-for-tx/main`。原集成分支已快进合入 `main`（`99734ecf`）。迁入后的代码随 tx 维护。Actor 内核决策与验证见 [ADR 0003](adr/0003-actor-runtime.md) 和 [A4-F 联合验收](acceptance/actor-runtime-a4-f-20261218.md)。
+
+**[DA4-C 切换后](acceptance/due-absorption-da4-c-20261220.md)**，Gate、Node、Actor、Link、Registry、Locator、Mesh 与客户端已进入 tx。下列 fork 路径用于追溯迁移前职责与测试，现行接线见 [tx 宿主](../server/cmod_node.go)与[共享资源](../modules/cluster/resources.go)。[DA4-D](acceptance/due-absorption-da4-d-20261220.md) 已接管关闭、日志和配置，活动模块及生成夹具构建均无需旧仓。
 
 **上游对照。** 官方标签 `v2.6.8` 固定在 `75fb214d63bee63cde8e6363124c6fae2f32d37f`。核对主线相对上游的累计差异可在 Due 仓库运行 `git diff v2.6.8..main`，另用 `git status` 检查工作区新增和未提交的文件。
 
@@ -34,22 +36,30 @@
 
 这项能力继续保留，不再以减少 fork 文件数为由取消。单播委托承接旧 CID 的迟到响应，批量/订阅委托统一接入 SID 接收范围，绑定保留扩展使短断期间 UID 仍可定位原 Gate node；它们服务于同一恢复契约。Due 继续负责原生收发，邮箱、Ack 与回放由 tx 补齐。
 
-保证仅覆盖已入邮箱且原 SID 仍有效的消息；Gate node 重启、淘汰、SID 结束或客户端状态丢失仍须业务恢复，旧 CID Ack 不得影响新接入。不承诺持久化或业务恰好执行一次，详见[设计中的核心收益与恢复边界](design.md#sid-邮箱的核心收益与恢复边界)。本次补充是契约说明，不代表新增实现或验证结果。
+保证仅覆盖已入邮箱且原 SID 仍有效的消息。Gate node 重启、淘汰、SID 结束或客户端状态丢失仍须业务恢复，旧 CID Ack 不得影响新接入。不承诺持久化或业务恰好执行一次，详见[设计中的核心收益与恢复边界](design.md#sid-邮箱的核心收益与恢复边界)。
+
+[DA4-B4b 迁入验证](acceptance/due-absorption-da4-b4b-20261220.md)覆盖 [Gate 委托](../internal/cluster/gate/delivery_test.go)、[绑定交错](../internal/cluster/gate/binding_test.go)、[SID 回放与旧 CID 隔离](../modules/msgq/gate_test.go)、[接入拒绝和关闭](../internal/cluster/gate/gate_test.go)及 [Client 握手](../internal/transport/client/client_test.go)。下表保留当前正式调用方，待 DA4-C 成套切换。
 
 | fork 改动 | 正式调用/生效路径 | 回归用例或文件 | 当前保留原因 |
 |---|---|---|---|
+| UID 确认推送正文归属 | GateLinker 单播与间接组播 | Due `TestConfirmedPushRelocation`、[DA4-B3](acceptance/due-absorption-da4-b3-20261220.md#handoff) | 每次实际投递交接一份，超时不提前释放。仅明确拒绝且 Gate 改变时再提交一次，[DA4-B4a](acceptance/due-absorption-da4-b4a-20261220.md) 已在 tx 复验 |
 | Gate `WithPushHandler` | txgame `services/gate/network.go` → `downlink.go` | Due `cluster/gate/push_handler_test.go`；txgame `TestNetworkPVPDeliveryAndSIDReplay` | 在物理 CID 查找前将迟到响应交给原 SID；玩家 Gate 无 SID 业务单播拒绝，不回退 socket；Due 未安装委托时保留原生能力 |
 | `WithBatchPushHandler`、`WithSubscriptionHandler` 与 session/provider 调整 | 同上，广播/组播/频道进入 Gate SID 邮箱 | Due `batch_handler_test.go`；txgame `native_batch_test.go` 等正式 Network 用例 | 订阅随 SID 生命周期，不随物理断链丢失；部分溢出不影响健康会话 |
 | `RetainUserBinding`、按 UID 控制锁及迟到解绑保护 | txgame `services/gate/downlink.go` 的 retain/release | Due `binding_retention_test.go`；txgame `native_login_test.go` | 短断保留 UID→Gate，SID 结束释放；不复制第二套 Locator |
 
 ### 4. 拒绝接入、断开与关闭排水
 
+[DA4-B4d 联合验证](acceptance/due-absorption-da4-b4d-20261220.md)串起[真实 WS 往返](../internal/cluster/roundtrip_test.go)并验证[宿主排水与持久化收尾](../tests/kernel_shutdown_test.go)。[正式宿主已复验](../server/shutdown_result_test.go) Hang 登记失败仍能完成本地排水和必要写入，同时保留错误上报。
+
+[DA4-B4c 迁入验证](acceptance/due-absorption-da4-b4c-20261220.md)覆盖 [Actor 单邮箱与实例隔离](../internal/cluster/node/actor_test.go)、[静态分派与帧归还](../internal/cluster/node/router_test.go)、[Mesh 调用与观测](../internal/cluster/node/mesh_test.go)、[启动和绑定计数](../internal/cluster/node/node_test.go)及 [Procedure 排水](../internal/cluster/node/drain_test.go)。正式宿主仍使用下表的 Due 退出路径。
+
 | fork 改动 | 正式调用/生效路径 | 回归用例或文件 | 当前保留原因 |
 |---|---|---|---|
+| DRPC 满载关闭 | 客户端销毁、服务端强制关闭及回执写入 | Due `TestCloseWakesFullQueue`、[DA4-B3](acceptance/due-absorption-da4-b3-20261220.md) | 先中断队满等待和阻塞写入，再等待退出和回收队列 |
 | `Gate.Disconnect` | txgame `services/gate/control.go` | 应用 `native_login_origin_test.go` WebSocket 拒绝接入回归 | Game node 关闭或拒绝时，由 Gate 自行结束 CID；不依赖远端 Node |
 | Gate 本地断开收尾、异步事件投递与监听回滚 | Gate handleDisconnect/Destroy、TCP/WS Stop | Due `shutdown_test.go`、`TestStopClosesPendingHTTPUpgrade`、`TestServerStartFailureRollsBackState` | 本地连接/任务必须退出；普通远端 Disconnect 事件不升级为必达确认 |
 | `Proxy.ReleaseNodeBindings` 与 Linker 计数衔接 | tx `server/cmod_node.go` WaitQuiesced | Due `binding_release_test.go`、`node_release_test.go`；tx Node 关闭与应用正式 Run 写回回归 | 关闭释放本地绑定等待但保留远端归属；完整 Close、最终写回和正常退出确认之后才允许按需清理 |
-| etcd Deregister 删除/撤租结果与期限、停止续租 | CModCluster.Registry → Node/Gate Destroy | tx `prototypes/due-registry/registry_test.go` 的两个 Deregister 用例；tx `server/shutdown_result_test.go`；应用 `internal/writeback/process_shutdown_test.go` 的正式关闭与外部 Watch | 删除或撤租任一确认即成功，均未确认返回错误；不假报已摘除 |
+| etcd Deregister 删除/撤租结果与期限、停止续租 | CModCluster.Registry → Node/Gate Destroy | tx `internal/cluster/registry/registry_test.go` 的两个 Deregister 用例；tx `server/shutdown_result_test.go`；应用 `internal/writeback/process_shutdown_test.go` 的正式关闭与外部 Watch | 删除或撤租任一确认即成功，均未确认返回错误；不假报已摘除 |
 
 `network.Conn.CloseIf` 等既有原生 API不是本轮新增公共扩展；相关文件可能同时含已批准修复。不得按文件整块回退。Locator 使用原生 UID/服务名/NID 接口；目录文档和测试差异不能算作新运行时。
 
@@ -58,7 +68,7 @@
 - 正式 Network 覆盖 SID 接收范围、短断回放、旧 CID 隔离、频道部分溢出和实例预算隔离。
 - Due `batch_handler_test.go`、`push_handler_test.go` 覆盖仍保留的可选委托 API：接管失败不回退、未接管目标保留原生行为、缓冲只释放一次。应用接管全部业务目标，库的可选委托边界与应用契约分开验证。
 - Due `network/ws/queue_wait_test.go` 覆盖仍使用的原生 Push 超时与缓冲所有权；正式 Network 的 pump 据此结束当前连接并保留 SID 回放。
-- `tx/prototypes/due-registry` 覆盖观察方断网期间成员变化、压缩恢复和注销双失败；复跑须使用其 README 要求的专用 etcd。
+- [Registry 回归](../internal/cluster/registry/registry_test.go)覆盖观察方断网期间成员变化、压缩恢复和注销双失败。复跑须按[说明](../prototypes/due-registry/README.md)使用专用 etcd。
 - 测试观察 Handler 不属于生产协议。不为验收新增生产协议。
 
 ## 当前证据与 N2/N3 边界

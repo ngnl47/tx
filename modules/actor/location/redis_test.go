@@ -3,6 +3,7 @@ package location
 import (
 	"context"
 	"crypto/rand"
+	"os"
 	"testing"
 	"time"
 
@@ -13,7 +14,11 @@ import (
 func TestRedisExits(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379", DB: 13})
+	addr := os.Getenv("TX_LOCATOR_TEST_REDIS")
+	if addr == "" {
+		addr = "127.0.0.1:6379"
+	}
+	client := redis.NewClient(&redis.Options{Addr: addr, DB: 13})
 	defer client.Close()
 	prefix := "tx:n2-exits:" + rand.Text() + ":"
 	exits := NewRedisExits(client, prefix)

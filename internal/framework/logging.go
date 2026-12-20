@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/ngnl47/tx/internal/logoutput"
 	txlog "github.com/ngnl47/tx/log"
 )
 
@@ -32,9 +31,7 @@ func configureLogger(config LogConfig) error {
 	default:
 		return fmt.Errorf("framework: unknown log format %q", config.Format)
 	}
-	shared := &logoutput.Shared{Handler: handler}
-	txlog.SetDefault(slog.New(shared))
-	configureDueLogger(shared)
+	txlog.SetDefault(slog.New(handler))
 	return nil
 }
 

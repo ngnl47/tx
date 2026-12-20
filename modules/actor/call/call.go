@@ -1,12 +1,12 @@
-// Package call 将 Due 单次执行结果交给 Mesh 或直连入口。取消只结束等待，不重投。
+// Package call 将节点单次执行结果交给 Mesh 或直连入口。取消只结束等待，不重投。
 package call
 
 import (
 	"context"
 	"time"
 
-	"github.com/dobyte/due/v2/cluster/node"
 	"github.com/ngnl47/tx/metrics"
+	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/tracing"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -42,7 +42,7 @@ type callEntry struct {
 //
 //	拒绝 → 调用方结算未开工
 //	接纳 → 消费者完成一次 → 交给仍在等待的调用方或留在单次缓冲中
-func Do(ctx context.Context, a *node.Actor, req Request) ([]byte, error) {
+func Do(ctx context.Context, a *actor.Actor, req Request) ([]byte, error) {
 	source := SourceOf(ctx)
 	channel := metrics.Mesh
 	if source == Client {
@@ -59,7 +59,7 @@ func Do(ctx context.Context, a *node.Actor, req Request) ([]byte, error) {
 		ctx = context.WithValue(ctx, sourceKey{}, &callEntry{source: source, queued: start, route: obs, span: span})
 	}
 
-	done := make(chan node.ActorResult, 1)
+	done := make(chan actor.Result, 1)
 	mesh := channel == metrics.Mesh
 	// 仅采样的 Mesh 需要跨协程交接时间，通道发送先于等待方读取。
 	var handoff *time.Time
@@ -67,8 +67,8 @@ func Do(ctx context.Context, a *node.Actor, req Request) ([]byte, error) {
 		handoff = new(time.Time)
 	}
 	skipped := req.NotStarted
-	err := a.Submit(ctx, req.UID, req.Route, req.Input, func(out node.ActorResult) {
-		if out.State == node.ActorSkipped {
+	err := a.Submit(ctx, req.UID, req.Route, req.Input, func(out actor.Result) {
+		if out.State == actor.Skipped {
 			obs.Failed(metrics.Delivery)
 			if skipped != nil {
 				defer func() { done <- out }()
@@ -76,7 +76,7 @@ func Do(ctx context.Context, a *node.Actor, req Request) ([]byte, error) {
 				return
 			}
 		}
-		if handoff != nil && out.State == node.ActorReturned {
+		if handoff != nil && out.State == actor.Returned {
 			*handoff = time.Now()
 		}
 		done <- out
@@ -90,7 +90,7 @@ func Do(ctx context.Context, a *node.Actor, req Request) ([]byte, error) {
 	}
 	select {
 	case out := <-done:
-		if mesh && out.State == node.ActorReturned && (obs != nil || handoff != nil) && ctx.Err() == nil {
+		if mesh && out.State == actor.Returned && (obs != nil || handoff != nil) && ctx.Err() == nil {
 			obs.Submitted(0, nil)
 			if handoff != nil {
 				span.SetAttributes(attribute.Int64("tx.actor.handoff_ns", time.Since(*handoff).Nanoseconds()))

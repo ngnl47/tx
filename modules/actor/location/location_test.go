@@ -6,14 +6,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dobyte/due/v2/cluster"
-	dueerrors "github.com/dobyte/due/v2/errors"
-	"github.com/dobyte/due/v2/registry"
+	"github.com/ngnl47/tx/internal/cluster/link"
+	"github.com/ngnl47/tx/internal/cluster/registry"
+	"github.com/ngnl47/tx/internal/transport/drpc"
 )
 
-// 只模拟 Due 接口契约，缓存关闭与真实 Redis 的衔接由集成用例覆盖。
+// 只模拟本地视图，缓存关闭与真实 Redis 的衔接由集成用例覆盖。
 type fixture struct {
-	registry.Discovery
 	mu        sync.Mutex
 	owner     string
 	cached    string
@@ -30,19 +29,18 @@ func (f *fixture) LocateNode(context.Context, int64, string) (string, error) {
 		return f.cached, nil
 	}
 	if f.owner == "" {
-		return "", dueerrors.ErrNotFoundUserLocation
+		return "", link.ErrNotFoundUserLocation
 	}
 	f.cached = f.owner
 	return f.cached, nil
 }
 func (f *fixture) HasNode(nid string) bool { f.mu.Lock(); defer f.mu.Unlock(); return f.alive[nid] }
-func (f *fixture) UnbindNode(_ context.Context, _ int64, args ...string) error {
+func (f *fixture) UnbindNode(_ context.Context, _ int64, _, nid string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.unbindErr != nil {
 		return f.unbindErr
 	}
-	nid := args[1]
 	if f.owner == nid {
 		f.owner = ""
 	}
@@ -63,13 +61,7 @@ func (f *fixture) Services(context.Context, string) ([]*registry.ServiceInstance
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
-	return []*registry.ServiceInstance{{ID: "b", Alias: "game", State: cluster.Work.String()}, {ID: "other", Alias: "world", State: cluster.Work.String()}}, nil
-}
-func (f *fixture) Confirm(_ context.Context, nid string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.exits[nid] = true
-	return nil
+	return []*registry.ServiceInstance{{ID: "b", Alias: "game", State: drpc.Work.String()}, {ID: "other", Alias: "world", State: drpc.Work.String()}}, nil
 }
 func (f *fixture) Confirmed(_ context.Context, nid string) (bool, error) {
 	f.mu.Lock()
@@ -77,20 +69,14 @@ func (f *fixture) Confirmed(_ context.Context, nid string) (bool, error) {
 	return f.exits[nid], nil
 }
 
-// Bindings 的固定参数与 Proxy 的可变参数不同，投影仅用于测试。
-type bindings struct{ f *fixture }
+// 区分权威查找与本地缓存读取。
+type bindings struct{ *fixture }
 
 func (b bindings) LocateNode(context.Context, int64, string) (string, error) {
 	// 原生 Locator 返回权威值，未绑定时返回空字符串。缓存只属于 View。
-	b.f.mu.Lock()
-	defer b.f.mu.Unlock()
-	return b.f.owner, nil
-}
-func (b bindings) BindNodeIfAbsent(ctx context.Context, id int64, name, nid string) (string, error) {
-	return b.f.BindNodeIfAbsent(ctx, id, name, nid)
-}
-func (b bindings) UnbindNode(ctx context.Context, id int64, name, nid string) error {
-	return b.f.UnbindNode(ctx, id, name, nid)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.owner, nil
 }
 func setup() (*fixture, Resources) {
 	f := &fixture{alive: map[string]bool{"b": true}, exits: map[string]bool{}}
@@ -123,7 +109,7 @@ func TestResolveRetirementRequiresConfirmation(t *testing.T) {
 	f, r := setup()
 	f.owner = "a"
 	for range 3 {
-		if _, err := r.Resolve(t.Context(), 1001, "game", true); !errors.Is(err, dueerrors.ErrNotFoundEndpoint) {
+		if _, err := r.Resolve(t.Context(), 1001, "game", true); !errors.Is(err, link.ErrNotFoundEndpoint) {
 			t.Fatal(err)
 		}
 	}
@@ -131,7 +117,7 @@ func TestResolveRetirementRequiresConfirmation(t *testing.T) {
 		t.Fatal("仅凭失联改派")
 	}
 	f.exits["a"] = true
-	if _, err := r.Resolve(t.Context(), 1001, "game", false); !errors.Is(err, dueerrors.ErrNotFoundUserLocation) {
+	if _, err := r.Resolve(t.Context(), 1001, "game", false); !errors.Is(err, link.ErrNotFoundUserLocation) {
 		t.Fatal(err)
 	}
 	if f.owner != "a" {
@@ -158,7 +144,6 @@ func TestResolveCleanupFailureDoesNotRebind(t *testing.T) {
 }
 
 type candidateDiscovery struct {
-	registry.Discovery
 	members      []*registry.ServiceInstance
 	beforeReturn func()
 }
@@ -172,15 +157,15 @@ func (d candidateDiscovery) Services(context.Context, string) ([]*registry.Servi
 
 // 新绑定只从对应逻辑服务的 Work 节点选择；已有绑定不随候选变化漂移。
 func TestResolveServiceCandidates(t *testing.T) {
-	for _, state := range []cluster.State{cluster.Work, cluster.Busy, cluster.Hang} {
+	for _, state := range []drpc.State{drpc.Work, drpc.Busy, drpc.Hang} {
 		t.Run(state.String(), func(t *testing.T) {
 			f, r := setup()
 			r.Discovery = candidateDiscovery{members: []*registry.ServiceInstance{
 				{ID: "b", Alias: "game", State: state.String()},
-				{ID: "other", Alias: "pvp", State: cluster.Work.String()},
+				{ID: "other", Alias: "pvp", State: drpc.Work.String()},
 			}}
 			nid, err := r.Resolve(t.Context(), 1001, "game", true)
-			if state == cluster.Work {
+			if state == drpc.Work {
 				if err != nil || nid != "b" {
 					t.Fatal(nid, err)
 				}
@@ -188,14 +173,14 @@ func TestResolveServiceCandidates(t *testing.T) {
 				if nid, err := r.Resolve(t.Context(), 1001, "game", true); err != nil || nid != "b" {
 					t.Fatal("候选变化改写归属", nid, err)
 				}
-			} else if !errors.Is(err, dueerrors.ErrNotFoundEndpoint) || f.owner != "" {
+			} else if !errors.Is(err, link.ErrNotFoundEndpoint) || f.owner != "" {
 				t.Fatal("非 Work 节点成为新宿主", nid, err)
 			}
 		})
 	}
 	_, r := setup()
 	r.Discovery = candidateDiscovery{}
-	if _, err := r.Resolve(t.Context(), 1001, "game", true); !errors.Is(err, dueerrors.ErrNotFoundEndpoint) {
+	if _, err := r.Resolve(t.Context(), 1001, "game", true); !errors.Is(err, link.ErrNotFoundEndpoint) {
 		t.Fatal("摘除后仍可新绑定", err)
 	}
 }

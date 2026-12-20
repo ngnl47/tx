@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/component"
+	"github.com/ngnl47/tx/lifecycle"
 )
 
 func TestFatalDiscoveryLossDrainsAndStopsServer(t *testing.T) {
@@ -179,6 +180,30 @@ func TestFatalDiscoveryLossDuringDeferredStopStillTerminates(t *testing.T) {
 	waitClosed(t, app.stopDone)
 	if !errors.Is(app.stopErr, want) {
 		t.Fatalf("Stop = %v", app.stopErr)
+	}
+}
+
+// 配置选择晚于进入 Start。关闭请求可以在解析期间到达，不能与整份配置的发布竞争。
+func TestStopDuringConfigResolution(t *testing.T) {
+	resolving := make(chan struct{})
+	cfg := Config{AppID: "stop-during-config"}
+	app, err := New(cfg, WithCModConfigProvider(func(AssemblySelection) (Config, error) {
+		close(resolving)
+		cfg.Runtime.Lifecycle.DrainTimeout = time.Second
+		return cfg, nil
+	}), WithService(testService{spec: Spec{Name: "game"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan error, 1)
+	go func() { start <- app.Start(t.Context(), RunOptions{Services: []string{"game"}}) }()
+	<-resolving
+	stopErr := app.Stop(t.Context())
+	if err := errors.Join(<-start, stopErr); err != nil {
+		t.Fatal(err)
+	}
+	if state, ok := app.ServiceStatus("game"); !ok || state.State != lifecycle.ServiceStopped {
+		t.Fatalf("服务没有完成关闭 %v", state)
 	}
 }
 

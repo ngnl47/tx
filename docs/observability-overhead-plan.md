@@ -259,7 +259,7 @@ StartHandler 在当前 ctx 上恢复根 Span
 
 即使三项共 **224 B** 在每次请求都能省下且无新增开销，按原九轮推算，C 相对 A 仍高 **14.06%～14.51%**。未抽中时还有 SDK 返回的非记录 Span 96 B、返回上下文 48 B 和 Handler 适配 32 B。这个估算只描述这三项的潜力，不代表所有设计的理论下限。
 
-**不在 SDK 前另做概率筛选。** [宿主](../../txgame/server/internal/telemetry/trace.go)用 `ParentBased(TraceIDRatioBased)`。若先独立抽 1%，命中再交给同样抽 1% 的 SDK，最终约为 0.01%。未命中就跳过建根，则 [Mesh](../../txgame/server/internal/cluster/resources.go) 客户端可能按新根再抽样。只传布尔值也无法生成有效的 W3C `traceparent`。
+**不在 SDK 前另做概率筛选。** [宿主](../../txgame/server/internal/telemetry/trace.go)用 `ParentBased(TraceIDRatioBased)`。若先独立抽 1%，命中再交给同样抽 1% 的 SDK，最终约为 0.01%。未命中就跳过建根，则 [Mesh](../modules/cluster/resources.go) 客户端可能按新根再抽样。只传布尔值也无法生成有效的 W3C `traceparent`。
 
 自行生成 ID、复用同一采样决定还要协调命中时 SDK 使用的 ID。未命中用 API 的 `ContextWithSpanContext` 代替 SDK Span，会改变 `TracerProvider()` 的来源。沿用剖面的装箱和挂载成本估算，仅此包装与 Handler 适配就需约 `80 + 48 + 32 = 160 B`，按 99% 折算约 158 B/请求，已超过三个区组的剩余额度。保留 [tx 只依赖 Trace API、宿主负责 SDK 和有界异步导出](api-reference.md#trace)的分工。
 
@@ -464,7 +464,7 @@ One 的剖面窗实收 21 条完整链。与 Zero 相比，W3C、元数据和请
 
 ### 能省掉哪些工作
 
-以下判断对应[当前装配](../../txgame/server/internal/cluster/resources.go)、grpc-go v1.83.1、otelgrpc v0.69.0 和 OTel Go v1.44.0。
+以下判断对应[当前装配](../modules/cluster/resources.go)、grpc-go v1.83.1、otelgrpc v0.69.0 和 OTel Go v1.44.0。
 
 - **指标空实现仍有准备成本。** Prometheus 由独立一元拦截器负责。otelgrpc 已使用空 MeterProvider，但两端 `TagRPC` 都先准备 RPC 属性再进入 SDK。客户端 `stats.OutHeader` 在有 gRPC 上下文时仍解析远端地址、追加指标属性，到 `stats.End` 才判断指标是否启用。即使省去整个 handleRPC 组，也只相当于这次未采样增量的约 5.8%。优先随依赖升级复测，暂不增加事件过滤包装。
 - **直接过滤会改变身份语义。** `WithFilter` 接收 RPC 信息，无法依照当前父链的采样决定筛选。过滤客户端建段会让传播沿用上级身份，破坏 [E2 的同请求多次调用各有客户端 SpanID](#m6e2) 契约。gRPC 注册统计处理器后仍会生成事件并复制元数据，过滤也无法消除这部分工作。
@@ -513,7 +513,7 @@ E1 的 `benchmarks.Export` 每项取三轮 B/请求的中位数。Read0 现状�
 
 ### 抽样契约与 SDK 责任
 
-[框架约定](api-reference.md#trace)由宿主登记一个 Provider，[txgame 当前装配](../../txgame/docs/design.md#trace)明确写为 `ParentBased(TraceIDRatioBased)`。检查 [Actor](../modules/actor/call/observe.go)、[Mesh](../../txgame/server/internal/cluster/resources.go) 和 [OTLP 接收核对](../../txe2e/bench/trace_receiver.py) 后，所查路径用父链决定是否记录、用 ID 关联，未发现按根 ID 重抽的需求。Gate 原生转发也没有可信的外部 Trace 父链。基于这些约束，建议允许 Gate 新根独立随机决定，继续用同一配置比例。需要按 ID 一致选样的外部消费方须单独确认，当前证据不覆盖外部平台。
+[框架约定](api-reference.md#trace)由宿主登记一个 Provider，[txgame 当前装配](../../txgame/docs/design.md#trace)明确写为 `ParentBased(TraceIDRatioBased)`。检查 [Actor](../modules/actor/call/observe.go)、[Mesh](../modules/cluster/resources.go) 和 [OTLP 接收核对](../../txe2e/bench/trace_receiver.py) 后，所查路径用父链决定是否记录、用 ID 关联，未发现按根 ID 重抽的需求。Gate 原生转发也没有可信的外部 Trace 父链。基于这些约束，建议允许 Gate 新根独立随机决定，继续用同一配置比例。需要按 ID 一致选样的外部消费方须单独确认，当前证据不覆盖外部平台。
 
 **固定 ID 反例。** 临时给 SDK 注入固定 IDGenerator，独立根保持 1% 的 `TraceIDRatioBased`。两次分别将 D 的入口概率固定为 1 和 0，强制走两个分支。使用已采样的外来父链，核对入口另起本地根。在同一子测试中用相同 TraceID 再调用普通 `tracing.Root`，仅用于确定性对照。
 

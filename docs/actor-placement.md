@@ -90,7 +90,7 @@ func Existing(a location.Authority) location.Resolver {
 
 ## 退出与旧绑定清理
 
-进程关闭先关准入、排空已领取可靠任务，再等完整 Node.Close、Procedure、最终写回及服务收尾。全部成功后由 `NodeSpec.ConfirmExit` 登记正常退出，再 Destroy/注销。`ReleaseNodeBindings` 只释放本地关闭等待，不批量删除远端 UID 绑定。
+进程关闭先关准入、排空已领取可靠任务，再等完整 Node.Close、Procedure、最终写回及服务收尾。全部成功后由 [Node 宿主](../server/cmod_node.go)通过 Cluster 登记正常退出，再 Destroy/注销。`ReleaseNodeBindings` 只释放本地关闭等待，不批量删除远端 UID 绑定。
 
 后续请求发现旧 NID 已摘除时，须读取正常退出确认；已确认才按旧 NID 条件解绑，再竞争首次绑定。缺席、暂时不可达、确认查询失败均不能解释为允许接管；异常节点接管后置。条件解绑不得删掉其他请求已建立的新归属。
 

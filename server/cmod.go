@@ -10,7 +10,9 @@ import (
 type CModID string
 
 const (
-	// CModNode 提供所属服务独有的 due Node，各服务通过 NodeSpec 声明工厂。
+	// CModCluster 提供 Gate 与各服务 Node 共用的集群资源。
+	CModCluster CModID = "due-cluster"
+	// CModNode 提供所属服务独有的 Node，只需在服务的 Requires 中声明一次。
 	CModNode CModID = "due-node"
 	// CModTaskQueue 提供持久任务投递与可选消费。
 	CModTaskQueue CModID = "task-queue"
@@ -104,9 +106,9 @@ type CModStopper interface {
 	Stop(context.Context) error
 }
 
-// CModShutdownReporter 补充第三方无返回值关闭方法已经产生的错误。
+// CModShutdownReporter 供组件和服务补充已完成关闭操作的错误。
 // ShutdownError 只读已完成操作的结果，不等待、不做 I/O、不发起关闭或重试。
-// 宿主在本次关闭或启动回滚返回前读取，即使排水失败尚未执行该 CMod 的 Stop。
+// 宿主在本次关闭或启动回滚返回前读取，即使排水失败尚未执行 Stop。
 // 实现应保留结果到本次启动结束；尚无错误时返回 nil。
 type CModShutdownReporter interface {
 	ShutdownError() error

@@ -118,7 +118,7 @@ tx/
 ├── internal/framework、server     容器装配、进程身份、服务启动、排水及持久化顺序
 ├── modules/{actor,msgq}           方法准入、归属、SID、Ack、回放与订阅
 ├── modules/{rpc,control}          现有业务宿主与独立运维入口
-└── prototypes/due-registry        独立模块的有效注册与注销回归
+└── internal/cluster/registry       原独立模块的注册与注销回归
 txgen/{gen/templates,tests}        Actor 与协议模板、原生夹具及临时生成包编译
 txgame/server/                     应用装配、登录恢复、生成产物、拆分与组合部署回归
 txbot/                             客户端、WS、KCP、握手及互通取证
@@ -126,7 +126,11 @@ txbot/                             客户端、WS、KCP、握手及互通取证
 
 清单覆盖必要行为和测试，包含 Container、生命周期 Hook、编解码、握手、日志和观测接线等传递依赖。逐项核对嵌套模块、工具、依赖替换和包可见性。按需迁入有效实现，不整体引入无调用的插件。保留当前通信行为与用例，隔离原型不进入正式构建。跨仓依赖切换后不得依赖旧工作副本。
 
-**已知风险单列。** C3-A 在旧 DRPC 复现满载关闭阻塞，C4-B1 复现按 UID 确认推送超时后过早归还正文、定位未变掩盖拒绝。保留复现条件及失败证据，不能将缺陷固化为等价验收的预期成功。原型修复尚未进入现行实现。迁移时若引入新回归，须在吸收阶段解决。正式替换前用这些反例复验缓冲所有权、拒绝和关闭语义。
+[DA4-B4b](../acceptance/due-absorption-da4-b4b-20261220.md) 已将物理接入、UID 绑定及会话委托迁入 [Gate](../../internal/cluster/gate)，将独立拨号与安全握手迁入 [Client](../../internal/transport/client)。SID、累计 Ack 和回放继续由 [msgq](../../modules/msgq) 管理。正式入口待成套切换。
+
+[DA4-B4c](../acceptance/due-absorption-da4-b4c-20261220.md) 已迁入 [Node 与 Actor](../../internal/cluster/node)。本阶段保留 DRPC 共享 Router、单邮箱和 Mesh 定向调用。Link 继续通知绑定增减，Node 统一等待实例、任务和本地绑定。后续通信重构再[联合研判实体归属缓存与关闭等待](../IMPLEMENTATION_PLAN.md#ownership-cache-and-drain)。
+
+**旧版反例。** C3-A 在旧 DRPC 复现满载关闭阻塞，C4-B1 复现按 UID 确认推送超时后过早归还正文、定位未变掩盖拒绝。[DA4-B3](../acceptance/due-absorption-da4-b3-20261220.md) 已在 Due 工作副本修复两处问题，并在 tx 传输层复验满载关闭及在途正文所有权。[DA4-B4a](../acceptance/due-absorption-da4-b4a-20261220.md) 已在迁入的 Link 上复验 UID 重定位与写者暂停。通信正式替换前保留这些反例。迁移引入的回归在吸收阶段解决。
 
 <a id="remove"></a>
 ## 6. 正式重构后的删除清单

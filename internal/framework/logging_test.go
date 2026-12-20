@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	txlog "github.com/ngnl47/tx/log"
@@ -80,5 +82,71 @@ func TestConfigureLoggerRejectsInvalidConfig(t *testing.T) {
 	}
 	if err := configureLogger(LogConfig{Format: "xml"}); err == nil || !strings.Contains(err.Error(), "log format") {
 		t.Fatalf("format error = %v, want log format error", err)
+	}
+}
+
+// 上一轮的重拨任务可能在下次启动时记录告警。切换期间允许落在任一出口，但只能写一次。
+func TestLogRestart(t *testing.T) {
+	var first, second bytes.Buffer
+	t.Cleanup(func() { txlog.SetDefault(nil) })
+	if err := configureLogger(LogConfig{Level: "warn", Output: &first}); err != nil {
+		t.Fatal(err)
+	}
+	release := txlog.BindResource(slog.String("instance_id", "old"))
+	logger := txlog.NewLogger("mesh")
+	if txlog.Default().Enabled(t.Context(), slog.LevelDebug) {
+		t.Fatal("Warn 下不应启用调试日志")
+	}
+
+	var wg sync.WaitGroup
+	wg.Go(func() { logger.Warn("重拨 42") })
+	err := configureLogger(LogConfig{Level: "debug", Format: "json", Output: &second})
+	wg.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(first.String()+second.String(), "重拨 42") != 1 {
+		t.Fatal("重拨告警丢失或重复")
+	}
+	if !txlog.Default().Enabled(t.Context(), slog.LevelDebug) {
+		t.Fatal("进程重启未使用新级别")
+	}
+	unbind := txlog.BindResource(slog.String("instance_id", "new"))
+	release()
+	second.Reset()
+	logger.Debug("传输")
+	txlog.Debug("业务")
+	if strings.Count(second.String(), `"instance_id":"new"`) != 2 || strings.Contains(second.String(), "old") {
+		t.Fatalf("旧清理影响了新出口或实例身份 %s", second.String())
+	}
+	unbind()
+	second.Reset()
+	logger.Debug("已解除")
+	if !strings.Contains(second.String(), "已解除") || strings.Contains(second.String(), "instance_id") {
+		t.Fatalf("解除实例身份后应保留本轮日志出口 %s", second.String())
+	}
+}
+
+// 默认和命名记录器并发写入无锁 Writer，必须共用 Handler 的写锁。
+func TestLogConcurrentWrites(t *testing.T) {
+	for _, format := range []string{"json", "console"} {
+		var output bytes.Buffer
+		if err := configureLogger(LogConfig{Format: format, Output: &output}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { txlog.SetDefault(nil) })
+		release := txlog.BindResource(slog.String("instance_id", "shared"))
+		logger := txlog.NewLogger("mesh")
+		var wg sync.WaitGroup
+		for i := range 16 {
+			wg.Go(func() { txlog.Info("业务", "i", i) })
+			wg.Go(func() { logger.Info("传输", "i", i) })
+		}
+		wg.Wait()
+		release()
+		text := output.String()
+		if strings.Count(text, "\n") != 32 || strings.Count(text, `"logger":"mesh"`) != 16 || strings.Count(text, `"instance_id":"shared"`) != 32 {
+			t.Fatalf("%s 并发写入丢失事件或实例身份 %s", format, text)
+		}
 	}
 }

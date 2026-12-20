@@ -1,8 +1,8 @@
 # Due 原生路由主线实施计划
 
-2026-12-18 · 当前 Actor 接入遵循 [ADR 0003](adr/0003-actor-runtime.md)。活动工程为 tx、Due fork、txgen、txgame 和 txclient。本页只维护当前契约、N2/N3 验收边界和后续方向；不维护退役方案施工过程。N2 分批证据不等于同一构建的完整验收，N3 须单独授权。N3 有限本地验收及证据归档已收口。v2.6.8 升级后的两项同包补验已完成，结果另列；未改生产实现、未压测、未提交。
+**历史记录。** 本页保留 N2、N3 及 v2.6.8 时期的职责和证据。2026-12-20 已通过 [DA6 无旧仓验收](acceptance/due-absorption-da6-20261220.md)。当前接入以 [API 参考](api-reference.md#服务级-node-装配)和 [ADR 0005](adr/0005-due-absorption.md)为准。
 
-## 当前契约
+## 当时的契约
 
 ### 职责与装配
 
@@ -146,7 +146,7 @@ Due fork 仅保留[当前清单](due-fork-retention.md)中有真实调用或明�
 | 已完成 | packet.Read、正文上限、客户端封包与配置 | [包契约](acceptance/due-native-packet-20261127.md)、[配置接线](acceptance/due-runtime-packet-config-20261127.md) |
 | 已完成 | fork 实际调用、有效断言与文档导航 | [按流程分组的 fork 清单](due-fork-retention.md) |
 
-框架测试放在 tx，生成测试放在 txgen，正式接入和业务断言放在 txgame/txclient；tx 不反向引用示例工程。`tx/prototypes/due-registry` 保留为现行 Registry 故障契约验证，按其 README 使用专用 etcd，不属于重复场景原型。
+框架测试放在 tx，生成测试放在 txgen，正式接入和业务断言放在 txgame/txclient；tx 不反向引用示例工程。[Registry 故障契约验证](../internal/cluster/registry/registry_test.go)已迁入主模块，按[复跑说明](../prototypes/due-registry/README.md)使用专用 etcd。
 
 ## N3：正式入口有限验收（已收口，2026-11-28）
 
@@ -170,7 +170,7 @@ Due fork 仅保留[当前清单](due-fork-retention.md)中有真实调用或明�
 
 ## v2.6.8 升级收尾
 
-本次升级基于官方 `v2.6.8`（`75fb214d`）和当时的集成提交 `a55dceb0`。当前工程通过本地 `replace` 使用 tx 自主维护的 `due-for-tx/main`，见[维护约定](due-fork-retention.md)。
+本次升级基于官方 `v2.6.8`（`75fb214d`）和当时的集成提交 `a55dceb0`。[DA4-D](acceptance/due-absorption-da4-d-20261220.md) 已解除旧仓依赖，见[历史维护清单](due-fork-retention.md)。
 
 1. 同步版本、路径与分支说明，保留现有工作区改动。
 2. 生成一个普通 test 包，复用该归档执行 Game/PVP 拆分和合启；合启开启受管数据与最终 Mongo 读回。覆盖 WS 登录、回放、Gate 重启重登、PVP 操作与正常退出，不重复完整九项矩阵。

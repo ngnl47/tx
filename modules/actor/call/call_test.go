@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dobyte/due/v2/cluster/node"
 	"github.com/ngnl47/tx/metrics"
+	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/tracing"
 	"go.opentelemetry.io/otel/codes"
 	sdk "go.opentelemetry.io/otel/sdk/trace"
@@ -35,7 +35,7 @@ func TestGateRouteTraceSettlement(t *testing.T) {
 				req.next = errors.New("投递失败")
 			}
 			failures := 0
-			fail := func(c node.Context, err error) error {
+			fail := func(c actor.Context, err error) error {
 				failures++
 				if c != req || err != req.next {
 					t.Error("错误反馈身份不匹配")
@@ -57,7 +57,7 @@ func TestGateRouteTraceSettlement(t *testing.T) {
 							t.Error("改变了 panic 语义")
 						}
 					}()
-					HandleGate(req, method, func(c node.Context) ([]byte, error) {
+					HandleGate(req, method, func(c actor.Context) ([]byte, error) {
 						Begin(c, method)
 						if mode == "异常" {
 							panic("分派中断")

@@ -7,10 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dobyte/due/v2/cluster"
-
-	"github.com/dobyte/due/v2/cluster/node"
-	dueproto "github.com/dobyte/due/v2/encoding/proto"
+	node "github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/actor/call"
 	"github.com/ngnl47/tx/modules/actor/lifecycle"
 	"github.com/ngnl47/tx/server"
@@ -25,26 +22,16 @@ func TestServiceNodesFormalRPC(t *testing.T) {
 		t.Run(fmt.Sprint(combined), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			members := newRPCNodeRegistry()
-			bindings := &locatedCloseRecords{nodes: make(map[int64]string)}
-			network := &nodeTestTransport{members: members, clients: map[string]*grpc.ClientConn{}}
-			defer network.Close()
-			proxies := map[string]*node.Proxy{}
+			network := openNetwork(t)
+			proxies := map[string]*node.Node{}
 			seen := make(chan byte, 4)
-			var roomCalls, wireTells atomic.Int32
+			var roomCalls, wireTells, wireCalls atomic.Int32
 			registration := func(name string, uid int64) server.ServiceRegistration {
 				return server.ServiceRegistration{
 					Spec: server.ServiceSpec{Name: name, Requires: []server.CModID{server.CModNode}},
-					Node: &server.NodeSpec{Factory: func(_ server.Context, id server.NodeIdentity) (*node.Node, error) {
-						n := node.NewNode(node.WithID(id.ID), node.WithName(id.Name), node.WithAddr("127.0.0.1:0"), node.WithRegistry(members), node.WithLocator(bindings), node.WithCodec(dueproto.DefaultCodec), node.WithLinkerConnNum(1), node.WithTransporter(network))
-						proxies[name] = n.Proxy()
-						if name == "pvp" {
-							n.Proxy().Router().SetPreRouteHandler(func(node.Context) { wireTells.Add(1) })
-						}
-						return n, nil
-					}},
 					Factory: func(c server.Context) (server.Service, error) {
 						p := c.CModNode()
+						proxies[name] = p
 						entities, err := lifecycle.New(p, name, 4, func(ctx context.Context, id int64) error {
 							if id != uid {
 								return fmt.Errorf("目标 %d 不属于当前服务", id)
@@ -67,7 +54,7 @@ func TestServiceNodesFormalRPC(t *testing.T) {
 								if string(in.Value) == "local" {
 									return in.Value, nil
 								}
-								client, err := network.NewClient("direct://" + proxies["pvp"].GetID())
+								client, err := p.MeshClient("direct://" + proxies["pvp"].ID())
 								if err != nil {
 									return nil, err
 								}
@@ -94,20 +81,29 @@ func TestServiceNodesFormalRPC(t *testing.T) {
 						}); err != nil {
 							return nil, err
 						}
-						if err = kind.Expose(102, node.ActorRoute{RouteOptions: node.StatefulRoute, Handler: func(c node.Context) {
-							if err := c.Next(); err != nil {
-								t.Error(err)
+						// 路由号只属于 Pvp，不能由两个不同的服务同时公布。
+						if name == "pvp" {
+							if err = kind.Expose(102, node.Route{RouteOptions: node.RouteOptions{Stateful: true}, Handler: func(c node.Context) {
+								wireTells.Add(1)
+								if err := c.Next(); err != nil {
+									t.Error(err)
+								}
+							}}); err != nil {
+								return nil, err
 							}
-						}}); err != nil {
+						}
+						if err := p.RegisterService(&nativeEchoDesc, &nativeEchoService{entities: entities, uid: uid, calls: &wireCalls}); err != nil {
 							return nil, err
 						}
-						p.AddServiceProvider("test.Actor", &nativeEchoDesc, &nativeEchoService{entities: entities, uid: uid})
 						return initService{}, nil
 					},
 				}
 			}
 			start := func(selected ...string) *server.Server {
-				app, err := server.New(server.Config{AppID: "native-nodes"}).Services(registration("game", 1), registration("pvp", 2)).Build()
+				app, err := server.New(server.Config{
+					AppID: "native-nodes", Cluster: network.config,
+					NodeUnmarshal: func(b []byte, v any) error { return proto.Unmarshal(b, v.(proto.Message)) },
+				}).Services(registration("game", 1), registration("pvp", 2)).Build()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -127,23 +123,27 @@ func TestServiceNodesFormalRPC(t *testing.T) {
 			} else {
 				apps = append(apps, start("game"), start("pvp"))
 			}
-			if err := proxies["pvp"].BindNode(ctx, 2); err != nil {
+			if err := proxies["pvp"].BindLocal(ctx, 2); err != nil {
 				t.Fatal(err)
 			}
-			if proxies["game"].GetID() == proxies["pvp"].GetID() {
+			if proxies["game"].ID() == proxies["pvp"].ID() {
 				t.Fatal("双 Node 共享身份")
 			}
-			caller, err := network.NewClient("direct://" + proxies["game"].GetID())
+			caller, err := network.MeshClient("direct://" + proxies["game"].ID())
 			if err != nil {
 				t.Fatal(err)
 			}
 			out := new(wrapperspb.BytesValue)
-			if err = caller.Call(ctx, "test.Actor", "Echo", wrapperspb.Bytes([]byte("first")), out); err != nil || string(out.Value) != "first" || roomCalls.Load() != 1 || network.calls.Load() != 2 {
-				t.Fatalf("冷激活/跨 Node Call: %v %v room=%d wire=%d", out, err, roomCalls.Load(), network.calls.Load())
+			if err = caller.Call(ctx, "test.Actor", "Echo", wrapperspb.Bytes([]byte("first")), out); err != nil || string(out.Value) != "first" || roomCalls.Load() != 1 || wireCalls.Load() != 2 {
+				t.Fatalf("冷激活/跨 Node Call: %v %v room=%d wire=%d", out, err, roomCalls.Load(), wireCalls.Load())
 			}
-			sender := nativeGateClient(t, ctx, "gate-client", 2, members, bindings)
+			sender := nativeGateClient(t, ctx, "gate-client", 2, network)
 			for i := byte(0); i < 3; i++ {
-				if err := proxies["game"].Deliver(ctx, &cluster.DeliverArgs{NID: proxies["pvp"].GetID(), UID: 2, Message: &cluster.Message{Route: 102, Data: wrapperspb.Bytes([]byte{i})}}); err != nil {
+				payload, e := proto.Marshal(wrapperspb.Bytes([]byte{i}))
+				if e != nil {
+					t.Fatal(e)
+				}
+				if err := proxies["game"].Deliver(ctx, proxies["pvp"].ID(), 2, node.Message{Route: 102, Data: payload}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -174,7 +174,7 @@ func TestServiceNodesFormalRPC(t *testing.T) {
 			if wireTells.Load() != 4 || roomCalls.Load() != 5 {
 				t.Fatalf("重复/绕过原生接纳: wire=%d room=%d", wireTells.Load(), roomCalls.Load())
 			}
-			roomClient, err := network.NewClient("direct://" + proxies["pvp"].GetID())
+			roomClient, err := network.MeshClient("direct://" + proxies["pvp"].ID())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,11 +199,13 @@ func TestServiceNodesFormalRPC(t *testing.T) {
 }
 
 type nativeEchoService struct {
+	calls    *atomic.Int32
 	entities *lifecycle.Entities
 	uid      int64
 }
 
 func (s *nativeEchoService) Echo(ctx context.Context, in *wrapperspb.BytesValue) (*wrapperspb.BytesValue, error) {
+	s.calls.Add(1)
 	a, _, err := s.entities.Activate(ctx, s.uid)
 	if err != nil {
 		return nil, err

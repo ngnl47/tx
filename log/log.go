@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ngnl47/tx/internal/logoutput"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -65,18 +64,11 @@ func BindResource(attrs ...slog.Attr) func() {
 		root = previous.root
 	}
 	bound := bindAttrs(root.WithAttrs(attrs))
-	var release func()
-	if shared, ok := root.(*logoutput.Shared); ok {
-		release = shared.Bind(bound.root)
-	}
 	defaultMu.Lock()
 	defaultHandler = bound
 	defaultMu.Unlock()
 	return func() {
 		defaultMu.Lock()
-		if release != nil {
-			release()
-		}
 		if defaultHandler == bound {
 			defaultHandler = previous
 		}

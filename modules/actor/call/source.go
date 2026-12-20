@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dobyte/due/v2/cluster/node"
 	"github.com/ngnl47/tx/metrics"
+	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/tracing"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -61,7 +61,7 @@ func RequireSource(ctx context.Context, allowed Source) error {
 // Enter 在原生路由的可信接收入口核验传输身份，再建立来源。
 // Gate/集群 Tell 在 Next 前调用；本地 Tell 在仅本地开放的生成入口调用。
 // SetValue 使用原生 Context，使 Next 保留来源及原生响应目标。
-func Enter(c node.Context, source Source) error {
+func Enter(c actor.Context, source Source) error {
 	valid := false
 	var received time.Time
 	switch source {
@@ -71,7 +71,7 @@ func Enter(c node.Context, source Source) error {
 	case Cluster:
 		valid = c.GID() == "" && c.NID() != ""
 	case Local:
-		valid = c.GID() == "" && c.NID() != "" && c.NID() == c.Proxy().GetID()
+		valid = c.GID() == "" && c.NID() != "" && c.NID() == c.LocalID()
 	}
 	if !valid {
 		return fmt.Errorf("actor: invalid transport identity for source %d", source)

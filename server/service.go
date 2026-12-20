@@ -24,12 +24,10 @@ type ServiceFactory func(Context) (Service, error)
 
 // ServiceRegistration 组合服务的静态规格和延迟构造工厂。
 type ServiceRegistration struct {
-	// Spec 描述服务身份、直接能力依赖和 Actor 种类。
+	// Spec 描述服务身份和直接能力依赖。
 	Spec ServiceSpec
 	// Factory 在所有依赖 CMod 准备完成后构造服务实例。
 	Factory ServiceFactory
-	// Node 声明本服务的独立 Node；不使用 Node 的服务保持 nil。
-	Node *NodeSpec
 }
 
 // Service 是由 Server 托管的 L4 运行单元。
@@ -55,6 +53,7 @@ type ServiceStopper interface {
 }
 
 type serviceAdapter struct {
+	cluster      *clusterCMod
 	node         *nodeCMod
 	registration ServiceRegistration
 	instance     Service
@@ -82,6 +81,7 @@ func (adapter *serviceAdapter) Init(runtime framework.Context) (err error) {
 	defer framework.RecoverCapability(&err)
 	view := newContextView(runtime, "service "+fmt.Sprintf("%q", adapter.registration.Spec.Name), adapter.registration.Spec.Requires)
 	view.node = adapter.node
+	view.cluster = adapter.cluster
 	instance, err := adapter.registration.Factory(view)
 	if err != nil {
 		return err
@@ -115,6 +115,13 @@ func (adapter *serviceAdapter) Drain(ctx context.Context) error {
 func (adapter *serviceAdapter) Stop(ctx context.Context) error {
 	if stopper, ok := adapter.instance.(ServiceStopper); ok && !isNil(stopper) {
 		return stopper.Stop(ctx)
+	}
+	return nil
+}
+
+func (adapter *serviceAdapter) ShutdownError() error {
+	if reporter, ok := adapter.instance.(CModShutdownReporter); ok {
+		return reporter.ShutdownError()
 	}
 	return nil
 }

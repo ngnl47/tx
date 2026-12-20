@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dobyte/due/v2/cluster/node"
 	"github.com/ngnl47/tx/metrics"
+	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/tracing"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -14,10 +14,10 @@ import (
 
 // GateRoute 配对装配 Gate 入口和清队出口。生成层另行选择路由选项和绑定方式。
 // 未开工的已接纳请求只结束入口观测，不补发响应。
-func GateRoute(method *metrics.ActorMethod, fail func(node.Context, error) error) node.ActorRoute {
-	return node.ActorRoute{
-		Handler: func(c node.Context) { forwardGate(c, method, fail) },
-		Discard: func(c node.Context) {
+func GateRoute(method *metrics.ActorMethod, fail func(actor.Context, error) error) actor.Route {
+	return actor.Route{
+		Handler: func(c actor.Context) { forwardGate(c, method, fail) },
+		Discard: func(c actor.Context) {
 			method.On(metrics.Gate).Failed(metrics.Delivery)
 			if stamp, ok := c.Context().Value(sourceKey{}).(*gateEntry); ok && stamp.span != nil {
 				stamp.span.SetName("Gate " + method.Command)
@@ -28,7 +28,7 @@ func GateRoute(method *metrics.ActorMethod, fail func(node.Context, error) error
 }
 
 // forwardGate 只在可信 Node 路由抽样。Next 成功即交出上下文，不能在这里结束 Span。
-func forwardGate(c node.Context, method *metrics.ActorMethod, fail func(node.Context, error) error) {
+func forwardGate(c actor.Context, method *metrics.ActorMethod, fail func(actor.Context, error) error) {
 	if err := Enter(c, Client); err != nil {
 		method.On(metrics.Gate).Failed(metrics.Source)
 		_ = fail(c, err)
@@ -36,23 +36,23 @@ func forwardGate(c node.Context, method *metrics.ActorMethod, fail func(node.Con
 	}
 	if err := c.Next(); err != nil {
 		method.On(metrics.Gate).Failed(metrics.Delivery)
-		HandleGate(c, method, func(node.Context) ([]byte, error) { return nil, err }, fail)
+		HandleGate(c, method, func(actor.Context) ([]byte, error) { return nil, err }, fail)
 	}
 }
 
-type dueContext = node.Context
+type requestContext = actor.Context
 
-// handlerContext 只覆盖本次业务调用的标准上下文。原生身份、消息和回复出口仍由 Due 持有。
+// handlerContext 只覆盖本次业务调用的标准上下文。原生身份、消息和回复出口仍由节点持有。
 type handlerContext struct {
-	dueContext
+	requestContext
 	ctx context.Context
 }
 
 func (c *handlerContext) Context() context.Context { return c.ctx }
 
 func (c *handlerContext) SetValue(key, value any) {
-	c.dueContext.SetValue(key, value)
-	c.ctx = trace.ContextWithSpan(c.dueContext.Context(), trace.SpanFromContext(c.ctx))
+	c.requestContext.SetValue(key, value)
+	c.ctx = trace.ContextWithSpan(c.requestContext.Context(), trace.SpanFromContext(c.ctx))
 }
 
 // lazyGate 只用于 Gate 未命中。首次读取和写值串行，已返回的上下文仍是当时的快照。
@@ -66,7 +66,7 @@ func (c *lazyGate) Context() context.Context {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ctx == nil {
-		c.ctx = trace.ContextWithSpan(c.dueContext.Context(), c.unsampled())
+		c.ctx = trace.ContextWithSpan(c.requestContext.Context(), c.unsampled())
 	}
 	return c.ctx
 }
@@ -75,14 +75,14 @@ func (c *lazyGate) SetValue(key, value any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ctx == nil {
-		c.dueContext.SetValue(key, value)
+		c.requestContext.SetValue(key, value)
 		return
 	}
 	c.handlerContext.SetValue(key, value)
 }
 
 // StartHandler 在来源和解码通过后调用。Gate 也必须传递未采样决定，防止下游 Mesh 再次抽样。
-func StartHandler(c node.Context, method *metrics.ActorMethod) (node.Context, trace.Span) {
+func StartHandler(c actor.Context, method *metrics.ActorMethod) (actor.Context, trace.Span) {
 	if tracing.Provider() == nil {
 		return c, nil
 	}
@@ -90,7 +90,7 @@ func StartHandler(c node.Context, method *metrics.ActorMethod) (node.Context, tr
 	entry, _ := ctx.Value(sourceKey{}).(*gateEntry)
 	if entry != nil {
 		if entry.span == nil {
-			return &lazyGate{handlerContext: handlerContext{dueContext: c}, unsampled: tracing.Gate().Unsampled}, nil
+			return &lazyGate{handlerContext: handlerContext{requestContext: c}, unsampled: tracing.Gate().Unsampled}, nil
 		}
 		ctx = trace.ContextWithSpan(ctx, entry.span)
 	}
@@ -98,11 +98,11 @@ func StartHandler(c node.Context, method *metrics.ActorMethod) (node.Context, tr
 	if entry == nil && span == nil {
 		return c, nil
 	}
-	return &handlerContext{dueContext: c, ctx: ctx}, span
+	return &handlerContext{requestContext: c, ctx: ctx}, span
 }
 
 // Begin 在共享分派入口记录等待，来源权限由 RequireSource 独立核验。
-func Begin(c node.Context, method *metrics.ActorMethod) *metrics.ActorRoute {
+func Begin(c actor.Context, method *metrics.ActorMethod) *metrics.ActorRoute {
 	var (
 		route   *metrics.ActorRoute
 		elapsed time.Duration
@@ -151,8 +151,8 @@ func Submit(r *metrics.ActorRoute, span trace.Span, send func() error) error {
 }
 
 // HandleGate 持有入口根段直到分派和响应提交结束。仅录制根段时也要独立收尾。
-// fail 返回错误响应本身的提交结果。分派未返回时不补发响应，原 panic 继续交给 Due。
-func HandleGate(c node.Context, method *metrics.ActorMethod, run func(node.Context) ([]byte, error), fail func(node.Context, error) error) {
+// fail 返回错误响应本身的提交结果。分派未返回时不补发响应，原 panic 继续交给节点。
+func HandleGate(c actor.Context, method *metrics.ActorMethod, run func(actor.Context) ([]byte, error), fail func(actor.Context, error) error) {
 	stamp, _ := c.Context().Value(sourceKey{}).(*gateEntry)
 	var span trace.Span
 	var err error

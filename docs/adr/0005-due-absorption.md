@@ -1,13 +1,13 @@
 # ADR 0005 · Due 吸收与服务装配
 
-2026-12-20 · **已采纳，待实施。** DA2 确定服务与资源的装配边界，DA3 确定包依赖和选择性迁移策略。批次与验收只在[实施计划](../IMPLEMENTATION_PLAN.md#due-absorption)维护。切换前沿用[现行接入契约](../due-native-routing-plan.md)。吸收独立验收后才实施 [ADR 0004 的通信方案](0004-cluster-communication.md#decision)。
+2026-12-20 · **已实施，[独立验收通过](../acceptance/due-absorption-da6-20261220.md)。** DA2 确定服务与资源的装配边界，DA3 确定包依赖和选择性迁移策略。批次与验收只在[实施计划](../IMPLEMENTATION_PLAN.md#due-absorption)维护。当前接入见[公开 API](../api-reference.md)，原生路径的演进记录见[迁移说明](../due-native-routing-plan.md)。[ADR 0004 的通信方案](0004-cluster-communication.md#decision)另行实施。
 
 <a id="decision"></a>
 ## 1. 决策与取舍
 
-tx 已自主维护 Due fork。当前一个服务的 Node 同时由[项目装配](../../../txgame/server/services/registration.go)、[服务声明](../../server/service.go)和 [NodeSpec](../../server/cmod_node.go)描述。项目还要构造集群资源、传递原生类型、接线正常退出确认。若继续跨仓重构通信，生成器和应用会先适配一轮 fork 接口，随后再适配 tx。
+决策时，Node 由项目装配、服务声明和 NodeSpec 重复描述，项目还需传递原生类型和接线退出确认。直接跨仓重构通信会让生成器和应用先适配 fork，再适配 tx。
 
-采用**方案 B，先吸收，再重构通信**。把实际使用的运行时迁入 tx 主 Go 模块，按职责组织。跨仓类型与生成产物成套切换，先证明行为等价，再收敛资源所有权。复杂执行路径保留原有回归，无调用且无副作用的机制直接消除。原仓保留历史、上游版本和补丁依据，迁入代码保留[许可与版权](../../../due-for-tx/LICENSE)及来源版本。
+采用**方案 B，先吸收，再重构通信**。把实际使用的运行时迁入 tx 主 Go 模块，按职责组织。跨仓类型与生成产物成套切换，先证明行为等价，再收敛资源所有权。复杂执行路径保留原有回归，无调用且无副作用的机制直接消除。原仓保留历史、上游版本和补丁依据，迁入代码保留[许可与版权](../../third_party/due/LICENSE)及来源版本。
 
 | 备选 | 收益与代价 |
 | --- | --- |
@@ -38,9 +38,9 @@ tx 已自主维护 Due fork。当前一个服务的 Node 同时由[项目装配]
 | --- | --- | --- |
 | Login | Mongo、发现、发号 | HTTP 入口，单独启动无需 Cluster 或 Node |
 | Gate | Cluster、发号、SID 邮箱所需的 Redis 和会话 RPC | WS、邮箱与会话由 Gate 管理，无隐藏 Node |
-| Game | Node、Procedure、Fusion、项目用到的存储，按需启用任务队列 | Role 方法与任务处理器由 Game 装配 |
-| Pvp | Node、Redis | KCP、房间、Tick、最终通知及销毁时机归玩法 |
-| Sched | Node、Redis | 调度业务与任务声明归项目 |
+| Game | Discovery、Cluster、Node、Procedure、Fusion、项目用到的存储，按需启用任务队列 | Role 方法与任务处理器由 Game 装配 |
+| Pvp | Discovery、Cluster、Node、Redis | KCP、房间、Tick、最终通知及销毁时机归玩法 |
+| Sched | Discovery、Cluster、Node、Redis | 调度业务与任务声明归项目 |
 
 Gate、Game、Pvp、Sched 组合时，共享一个 Cluster，分别创建 Game、Pvp、Sched 三个 Node。服务使用本 Node 已提供的定向调用或定位能力时，通过 Node 取得。若仍直接使用独立的 Cluster 能力，必须显式声明。不能从 Node 的间接依赖取得整份资源。
 
@@ -50,16 +50,16 @@ Gate、Game、Pvp、Sched 组合时，共享一个 Cluster，分别创建 Game�
 | 所有者 | 创建、借用与释放 |
 | --- | --- |
 | tx 进程宿主 | 选择服务，创建依赖图、根生命周期和共享能力，协调启动回滚、排水及最终释放。进程 InstanceID 与服务 GID/NID 各有作用 |
-| 进程级 CModCluster | 接管[项目集群资源](../../../txgame/server/internal/cluster/resources.go)中的成员登记、Locator、正常退出记录、Mesh 及其专用连接。保留现有发现、发号、实体定位各自的键空间与生命周期 |
+| 进程级 CModCluster | [宿主组件](../../server/cmod_cluster.go)持有[进程资源](../../modules/cluster/resources.go)，包括成员登记、Locator、正常退出记录、Mesh 及其专用连接。保留现有发现、发号、实体定位各自的键空间与生命周期 |
 | 服务级资源 | Node 由宿主管理。服务管理自己的业务模块、监听和后台任务。借用方先退出，创建方最后关闭共享连接。Locator 使用外部 Redis 时只释放自身订阅与任务 |
 | 项目组合根 | 负责服务选择、配置转换、业务快照、时区、任务回调与[区服目录](../../../txgame/server/services/directory.go)。仅在实际需要的组合中构造，保留共享与解除绑定的时机 |
 | 独立工具 | [调度探针](../../../txgame/server/tools/acceptance/sched-probe/main.go)和[归属查询](../../../txgame/server/tools/acceptance/account-observe/ownership.go)可单独打开所需客户端并自行关闭。无需启动本地服务或登记 Node，不授予管理集群的权限 |
 
-删除项目 `Assembly` 前，先逐项确定字段的归属。项目参数可直接传入工厂，共享业务资源由项目在一次启动中管理。区服目录由实际消费者决定是否启用，避免仅凭选中 Mongo 就启动。Gate 组合本地邮箱，Game 声明消费回调，框架负责正确的启停时点。
+[项目清单](../../../txgame/server/internal/app/registrations.go)直接收集服务声明。项目参数传给实际消费者，共享业务资源按一次启动管理。区服目录由实际消费者决定是否启用，避免仅凭选中 Mongo 就启动。Gate 组合本地邮箱，Game 声明消费回调，框架负责正确的启停时点。
 
 区分[应用的运行时绑定](../../../txgame/server/internal/operation/process.go)与集群资源访问。业务入口仍需要的运行时视图沿用[显式绑定与清理](../runtime-access.md)，由项目管理。tx 不设置进程全局默认 Provider。去掉捕获整个 Cluster 的项目 Provider，保留强类型能力入口。消息、事务与取消上下文仍按调用传递。
 
-保留[按闭包解析配置](../../../txgame/server/internal/config/framework.go)。先选择服务，再转换所需能力的配置，未选能力不创建外部资源。替换隐式初始化前核对 [`DUE_ETC` 多网卡与动态端口](../../../txgame/README.md#L266)、运行模式、包头、包长和日志。变更部署入口时同步调用方。WS、KCP、回放解包使用一致的配置，后一次启动不能复用前一次的可变状态。
+保留[按闭包解析配置](../../../txgame/server/internal/config/framework.go)。先选择服务，再转换所需能力的配置，未选能力不创建外部资源。替换隐式初始化前核对 [`DUE_ETC` 多网卡与动态端口](../../../txgame/README.md#内部通信地址)、运行模式、包头、包长和日志。变更部署入口时同步调用方。WS、KCP、回放解包使用一致的配置，后一次启动不能复用前一次的可变状态。
 
 <a id="packages"></a>
 ## 4. 包依赖与跨仓类型
@@ -84,9 +84,9 @@ txe2e/                            正式制品编排、取证与判定
 
 遵守[层级基线](../architecture_audit_standard.md#依赖层级基线)。应用依赖公开契约，宿主组合实现。底层包和私有装配内核不反向依赖 `server`，tx 不依赖示例或生成工程。可独立使用的客户端无需启动服务端运行时。保留必要的内部可见性，避免公开原生构造器、连接池和关闭句柄。
 
-[原生 Context](../../../due-for-tx/cluster/node/context.go) 包含包内方法，[协议模板](../../../txgen/gen/templates/protocol.go.tmpl)和 [Actor 模板](../../../txgen/gen/templates/actors.go.tmpl)还直接使用 Kind、投递及 Mesh 类型。包路径变化会改变类型身份。生成代码只能引用 tx 公开契约，不能导入 `tx/internal`。成套更新模板、夹具、生成物和消费方，禁止手改生成物或让新旧内核长期并存。
+[原生 Context](../../../due-for-tx/cluster/node/context.go) 包含包内方法，[协议模板](../../../txgen/gen/templates/protocol.go.tmpl)和 [Actor 模板](../../../txgen/gen/templates/actors.go.tmpl)迁移前直接使用 Kind、投递及 Mesh 类型。包路径变化会改变类型身份。生成代码只能引用 tx 公开契约，不能导入 `tx/internal`。成套更新模板、夹具、生成物和消费方，禁止手改生成物或让新旧内核长期并存。
 
-**构造代码随私有类型迁入。** 目前[项目 Node 工厂](../../../txgame/server/internal/cluster/cmod.go)直接构造原生 Node。若先隐藏实现、稍后再迁移工厂，跨仓编译就会中断。切换时将必须访问私有类型的构造与释放代码一起移入 tx，应用传递配置和策略。先保持原选择、创建次数和启停时机，再由宿主统一推导声明和资源作用域。无需过渡用的公开原生构造器。
+**构造代码随私有类型迁入。** [DA4-C](../acceptance/due-absorption-da4-c-20261220.md) 已将原生 Node 的构造、开放和释放收归 [tx 宿主](../../server/cmod_node.go)。DA5-A 接管进程资源。DA5-B 删除项目持有者和工厂，宿主自动接线退出确认。项目只提供[通信配置与策略](../../../txgame/server/internal/config/framework.go)。若先隐藏实现、稍后再迁移工厂，跨仓编译就会中断。切换时将必须访问私有类型的构造与释放代码一起移入 tx，应用传递配置和策略。先保持原选择、创建次数和启停时机，再由宿主统一推导声明和资源作用域。无需过渡用的公开原生构造器。
 
 底层专属断言随实现迁入 tx。txgen 保留通过生成包验证的路由来源、接入权限、分派和错误交付，应用验证真实接线。不为[原生测试夹具](../../../txgen/tests/testdata/native/origin_entries.go.txt)扩大正式接口。
 
@@ -120,7 +120,7 @@ Node 的 `Invoke`、Tasker、`goid` 以及未用负载均衡策略仅列为删�
 ~~~
 
 - 未开工普通 Tell 可丢弃，Call 仍须结算。已开工 Handler、事务内部嵌套及待写数据必须收尾。保留 Gate 断开清理、邮箱停止与绑定释放的顺序，以及 Pvp 最终通知依赖的连接。
-- [Container 等待结束](../../internal/framework/due_shutdown.go)不能证明原 Hook 结束。等价接管单次 Stop、总期限、延迟收尾和错误汇总后才移除 Container。失败保留所需依赖，只对未确认项执行既定有限重试。注销错误仍须上报，不重复注销。
+- [进程关闭](../../internal/framework/shutdown.go)由宿主直接协调。[DA4-D](../acceptance/due-absorption-da4-d-20261220.md) 已移除 Container。一次关闭共用总期限，Run 加入已有任务时须等实际返回。排水或写回失败保留所需依赖，有限重试仅针对未确认项。注销错误须上报，不重复注销。
 - [正常退出确认](../../internal/framework/shutdown.go)要求正常启动、正常排水、无致命错误且此前收尾成功。确认按 NID 登记，后续注销结果单独核对。成员缺席不授予接管权，保留[原子首次绑定与条件清理](../actor-placement.md)。
 - [同步 Fusion](0001-fusion-storage.md#layout)以数据 Redis 确认变更、修订及 Dirty Index 为提交边界。任务发布、消费 Ack、正常退出确认均不能证明 MongoDB 已写回。迁移保持原键空间、租约、条件清脏和恢复路径。
 

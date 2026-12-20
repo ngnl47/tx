@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/tasks"
 	"io"
@@ -16,6 +17,12 @@ import (
 
 // Config 是项目配置源转换后的 Server 强类型配置。
 type Config struct {
+	// Cluster 提供一次启动共享的成员登记、实体定位和通信配置。
+	Cluster cluster.Config
+	// NodeUnmarshal 解码当前项目的业务正文。
+	NodeUnmarshal func([]byte, any) error
+	// NodeFailures 在每个选中的 Node 启动时按服务名绑定本地失败观测。
+	NodeFailures func(service string) func(reason string)
 	// ConnectionsPerTarget 配置每个远端目标的发送连接数，零值使用 5。
 	ConnectionsPerTarget int
 	// TaskQueue 绑定可靠任务资源；未选择该能力时不使用。
@@ -38,7 +45,7 @@ type LogConfig struct {
 	Level string
 	// Format 选择 console 或 json，空值使用 console。
 	Format string
-	// Output 接收启动装配后的 tx 与 Due 日志，nil 使用标准输出。关闭由宿主负责。
+	// Output 接收启动装配后的进程日志，nil 使用标准输出。关闭由宿主负责。
 	Output io.Writer
 }
 

@@ -128,7 +128,7 @@ func New(config Config, options ...Option) (*Server, error) {
 	return server, nil
 }
 
-// Run 启动服务并等待退出，然后由 due Container 关闭整个有序资源组。
+// Run 启动服务并等待退出，按依赖顺序关闭进程资源。
 // 入口不重试整轮关闭；待写数据的所有者在同一总期限内有限重试。
 // 最终错误返回入口，由入口记录并非零退出。
 func (server *Server) Run(ctx context.Context, options RunOptions) error {
@@ -148,7 +148,7 @@ func (server *Server) Run(ctx context.Context, options RunOptions) error {
 		case <-runtime.lifecycle.Done():
 		}
 	}
-	return errors.Join(startErr, server.closeWithContainer())
+	return errors.Join(startErr, server.stopAfterRun())
 }
 
 // Start 装配框架资源并启动选中的服务；启动钩子遵守调用方的取消信号。
@@ -248,7 +248,10 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 		if resolved.AppID != server.config.AppID {
 			return fmt.Errorf("framework: CMod config provider changed app ID from %q to %q", server.config.AppID, resolved.AppID)
 		}
+		// Stop 可在配置解析期间到达。只在发布完整配置时与关闭期限的读取互斥。
+		server.mu.Lock()
 		server.config = resolved
+		server.mu.Unlock()
 	}
 	if err := configureLogger(server.config.Log); err != nil {
 		return fmt.Errorf("framework: configure logger: %w", err)

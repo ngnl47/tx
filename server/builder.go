@@ -142,6 +142,8 @@ func (builder *Builder) Build() (*Server, error) {
 	if err := errors.Join(builder.errs...); err != nil {
 		return nil, err
 	}
+	shared := &clusterCMod{}
+	shared.configure(builder.config)
 	options := make([]framework.Option, 0, 4+len(builder.cmods))
 	if builder.configProvider != nil {
 		options = append(options, framework.WithCModConfigProvider(func(selection framework.AssemblySelection) (framework.Config, error) {
@@ -149,6 +151,7 @@ func (builder *Builder) Build() (*Server, error) {
 			if err != nil {
 				return framework.Config{}, err
 			}
+			shared.configure(config)
 			return config.toFramework(), nil
 		}))
 	}
@@ -160,35 +163,30 @@ func (builder *Builder) Build() (*Server, error) {
 		options = append(options, framework.WithSetup(func(runtime framework.Context) (cleanup func(), err error) {
 			defer framework.RecoverCapability(&err)
 			view := newSetupContext(runtime)
+			view.cluster = shared
 			return current(view)
 		}))
 	}
 	frameworkServices := make([]framework.Service, 0, len(builder.services))
-	frameworkCMods := make([]framework.CMod, 0, len(builder.cmods)+len(builder.services))
+	frameworkCMods := make([]framework.CMod, 0, len(builder.cmods)+len(builder.services)+1)
+	frameworkCMods = append(frameworkCMods, &cmodAdapter{mod: shared})
 	for _, registration := range builder.services {
 		if err := validateRegistration(registration); err != nil {
 			return nil, err
 		}
 		var serviceNode *nodeCMod
 		if slices.Contains(registration.Spec.Requires, CModNode) {
-			serviceNode = &nodeCMod{service: registration.Spec.Name}
-			if registration.Node != nil {
-				serviceNode.factory = registration.Node.Factory
-				serviceNode.confirmExit = registration.Node.ConfirmExit
-				serviceNode.requires = append([]CModID(nil), registration.Node.Requires...)
-			}
-			frameworkCMods = append(frameworkCMods, &cmodAdapter{mod: serviceNode, node: serviceNode})
-		} else if registration.Node != nil {
-			return nil, fmt.Errorf("server: service %q declares Node without requiring CModNode", registration.Spec.Name)
+			serviceNode = &nodeCMod{service: registration.Spec.Name, cluster: shared}
+			frameworkCMods = append(frameworkCMods, &cmodAdapter{mod: serviceNode, cluster: shared})
 		}
-		frameworkServices = append(frameworkServices, &serviceAdapter{registration: registration, node: serviceNode})
+		frameworkServices = append(frameworkServices, &serviceAdapter{registration: registration, node: serviceNode, cluster: shared})
 	}
 	options = append(options, framework.WithService(frameworkServices...))
 	for _, mod := range builder.cmods {
 		if isNil(mod) {
 			return nil, errors.New("server: CMod is nil")
 		}
-		frameworkCMods = append(frameworkCMods, &cmodAdapter{mod: mod})
+		frameworkCMods = append(frameworkCMods, &cmodAdapter{mod: mod, cluster: shared})
 	}
 	options = append(options, framework.WithCMod(frameworkCMods...))
 	kernel, err := framework.New(builder.config.toFramework(), options...)
