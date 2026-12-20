@@ -2,9 +2,25 @@
 
 tx 在主模块内管理 Gate/Node、Actor 邮箱、路由与通信，以及进程装配、SID 邮箱、GD 存取、事务和关闭协调。游戏如何登录、怎样建角、何时结算、如何合服，由应用工程实现。本文从首次接入者的视角解释当前结构，示例使用方式见 [README](../README.md)，具体参数和低层 API 见 [参考手册](api-reference.md)。
 
-阅读时先看“工程边界、整体链路、启动”，再按业务选择“无缓存存储”或“共享实体与事务”；部署接入统一看 [部署要求与基础设施边界](#部署要求与基础设施边界)。不要把一次发送、内存提交、Redis 热写和 Mongo 落盘理解为同一个成功边界。
+正文描述 [Due 吸收后独立验收通过的实现](acceptance/due-absorption-da6-20261220.md)。接入时以正文和 [API 参考](api-reference.md)为准。文末的[目标模型](#model-evolution)说明后续设计，名称与现行实现的对应关系见[框架术语表](domain-model.md#names)。
 
 Actor 寻址与正常关闭归属见 [Actor 放置](actor-placement.md)，通信 Actor 与业务对象边界见 [生命周期](service-actor-lifecycle.md)。[条件路由修正](actor-placement.md)和正常退出后的按需条件清理已接入；失联或收尾失败不触发自动改派。
+
+<a id="framework-tour"></a>
+## 框架分享导读
+
+可以用“玩家登录、进入房间、服务停服”串起下面几张图。每张图只回答一个问题。
+
+| 讲解顺序 | 看哪张图 | 读图要点 |
+| --- | --- | --- |
+| 1. 谁负责运行游戏？ | [工程边界与装配](#runtime-ownership) | 项目选服务，tx 管资源，服务按声明借用能力 |
+| 2. 玩家从哪里进入？ | [整体通信链路](#整体通信链路) · [签票与接入](#login-sequence) | 大厅经 Gate，战斗可独立直连 |
+| 3. 怎么找到同一个房间？ | [成员登记](#member-identities) · [房间双路径](#room-routing) | 服务实例、路由归属、本地 Actor 各有身份 |
+| 4. 调用成功意味着什么？ | [投递与调用](#actor-delivery) · [数据写入](#storage-overview) | 发送、执行、Redis 提交与 MongoDB 写回分开判断 |
+| 5. 为什么摘掉登记还不能接管？ | [排水与正常退出](#exit-proof) | 先完成在途工作和必要写回，再确认退出 |
+| 6. 如何让调试提前暴露依赖缺失？ | [两种部署](#deployment-parity) · [五种服务的装配](#instance-assembly) | 对照现状，观察服务拆到不同进程后哪些依赖应保持不变 |
+| 7. 哪些身份可以跨连接保留？ | [角色寻址](#instance-routing) · [玩家换连接](#gateway-boundary) | 角色的执行归属和玩家的下行绑定分别维护 |
+| 8. 资源独占后如何一起退出？ | [启动与收尾](#instance-lifetime) | 每个实例拥有资源，宿主按实际使用关系协调关闭 |
 
 ## 工程与运行单位
 
@@ -22,7 +38,7 @@ workspace/
 
 应用不访问 tx 私有实现；tx 不反向依赖示例工程。业务身份、合服、赛季和世界规则留在应用。客户端不维护服务端归属权威或业务存储。
 
-应用的 `gen/` 与 `server/` 是独立 Go module；根 `cmd/` 是外部运维入口，命令的 Go 实现位于 `server/cmd/`。框架不读取 YAML、环境变量或命令行，应用将它们转换成强类型配置。
+应用的 `gen/` 与 `server/` 是独立 Go module。根 `cmd/` 是外部运维入口，命令的 Go 实现位于 `server/cmd/`。应用解析自己的 YAML、环境变量和命令行，向框架传入强类型配置。现行 Cluster 在 [Config.Open](../modules/cluster/resources.go) 时还会读取[内部通信部署配置](../modules/cluster/deployment.go)。`DUE_ETC` 指定配置文件或目录，默认读取 `etc/etc.toml`，`DUE_MODE` 可覆盖文件中的运行模式。
 
 | 名称 | 生命周期与身份 |
 | --- | --- |
@@ -34,6 +50,27 @@ workspace/
 | GD / Store | 业务数据 / 对同一数据的变更追踪视图，不是两份数据 |
 
 服务 Context 是声明能力的视图，不代表每个子服务各建一个 Runtime。业务 Module 单例由项目管理；它可以保存配置缓存与自己拥有的资源，不因此获得分布式唯一性。
+
+<a id="runtime-ownership"></a>
+### 现状 · Due 吸收后谁持有资源
+
+[Due 吸收](adr/0005-due-absorption.md#assembly)将实际使用的通信、接入和执行内核迁入 tx。应用和生成代码只依赖公开契约，构建与运行均无需旧 Due 仓库。下图用 txgame 的组合部署说明资源作用域，树枝表示归属。
+
+```text
+一个进程 · tx Server
+├── 进程级能力（由选中的服务按需启用）
+│   ├── Discovery ── 进程登记、服务目录
+│   ├── Cluster   ── Registry、Locator、Mesh 客户端
+│   ├── RPC Host  ── 跨 Gate 会话控制
+│   └── 存储连接、Procedure 等
+└── 按服务装配
+    ├── Gate  ── WebSocket、SID 邮箱，无 Node
+    ├── Game  ── Node ── Role 等 Actor
+    ├── Pvp   ── Node ── Room Actor，另有独立 KCP 接入
+    └── Sched ── Node ── 调度 Actor
+```
+
+这个例子有四个服务、三个 Node、一份 Cluster。单独启动 Login 时，项目只声明 MongoDB、Discovery 和发号能力，提供 HTTP 接入，无需 Cluster 或 Node。对照[服务声明与关闭权](adr/0005-due-absorption.md#assembly)和[运行实例的实际登记](#member-identities)。
 
 ## 包结构与依赖方向
 
@@ -84,7 +121,10 @@ tx/
 ├── sessionid/            # 独立写入发号；借用写入器，不拥有连接或成员租约
 ├── modules/              # 通用组件；service 子包另承接标准服务
 │   ├── discovery/        # [L2] 进程成员、公开端点与租约
-│   ├── rpc/              # [L2] 共享 gRPC 控制端点注册与生命周期
+│   ├── cluster/          # [L2] 成员查询、定位与定向调用的借用视图
+│   ├── gate/             # [L2] 大厅接入、连接事件与会话委托
+│   ├── network/          # [L2] 可独立使用的安全 KCP 接入
+│   ├── rpc/              # [L2] 共享 gRPC 宿主，当前承载跨 Gate 会话控制
 │   ├── actor/            # [L2] Actor 调用、实体生命周期与定位
 │   ├── agent/            # [L2] 账号验票、身份契约与 Origin 策略
 │   ├── msgq/             # [L2] 会话绑定、内嵌下行邮箱、Ack 裁剪与回放
@@ -99,6 +139,8 @@ tx/
 ├── runtime/              # [L3] Provider 与执行期能力，不持有第二套连接
 ├── internal/             # 私有实现；不是单独一个层级
 │   ├── framework/        # [L3] CMod 依赖、进程装配、资源所有权与关闭编排
+│   ├── cluster/          # [L2] Gate、Node、Actor、Link、成员登记与定位
+│   ├── transport/        # [L1] 网络、缓冲、握手、封包、DRPC 与 Mesh 传输
 │   ├── instanceconn/     # [L2] 实例连接缓存与退役回收
 │   └── taskqueue/        # [L2] JetStream 消费与完成语义适配
 ├── component/            # 横向机制：依赖图与组件生命周期
@@ -142,7 +184,7 @@ tx/
 flowchart LR
     C[客户端] -->|HTTP 认证与选服| L[Login 服务]
     L -->|票据与 Gate 地址| C
-    C <-->|大厅 WS| A[Gate node · SID 邮箱]
+    C <-->|大厅 WS| A[Gate 服务 · SID 邮箱]
     A <-->|Role 路由与大厅下行| G[Game node · Role actor]
     A -->|已绑定的 PVP_Act| P[Pvp node · Room actor]
     P -->|大厅直达请求的业务错误| A
@@ -182,31 +224,21 @@ tx/
 
 `server` 统一有状态与无状态服务的声明，各服务通过 `ServiceSpec.Requires` 选择直接使用的 CMod。进程清单只登记 `ServiceRegistration`，运行参数选择本次启动的服务。未选中服务的工厂和专属能力工厂不会执行。生成数据的存储注解继续选择读写模式。
 
-各服务自行装配服务级 CModNode，组合与拆分部署均使用独立 Node；关闭以进程为单位，共享资源在收尾完成后释放。当前结果见 [N3 总表](../../txgame/docs/acceptance/n3-entry-map.md)。
+需要承载 Actor 的服务在 `ServiceSpec.Requires` 中声明一次 `CModNode`。宿主为它装配独立 Node，接入 [Cluster](../server/cmod_cluster.go)、正文解码和失败观测。业务通过 `Context.CModNode()` 取得所属服务的执行视图。直接使用成员目录或权威定位的服务另行声明 `CModCluster` 并调用 `Context.CModCluster()`。
 
-各服务在 `ServiceSpec.Requires` 中声明一次 `CModNode`。宿主自动接入 [Cluster](../server/cmod_cluster.go)，分配服务身份、装配正文解码和失败观测。业务通过 `Context.CModNode()` 取得所属服务的执行视图。需要共享成员目录或权威定位的服务另行声明 `CModCluster` 并调用 `Context.CModCluster()`。
-
-```text
-登记服务清单 → 选择服务 → 解析 CMod 依赖
-  → 按需启动共享 Cluster，构造各服务的 Node（尚未监听）
-  → 各服务 Factory / Init（只绑定自己的路由）
-  → 各 Node Open / Start（各自监听，均只执行一次）
-  → 每个服务 Start → 开放服务业务准入
-
-Login 单启       → 只启动 HTTP，无 Node
-Game + PVP       → due-node:game 与 due-node:pvp → 两个独立端点
-绑定失败         → 启动回滚 → 销毁已准备的 Node → 返回原错误
-```
-
-每个逻辑服务拥有独立 NID。实体归属由 Locator 保存，不再从 Slot owner 推导；注册、路由与位置缓存由集群内核管理。同 Node 可进入本地原生邮箱，跨 Node 的 Tell/Call 同走 tx 的通信内核，包括同进程组合部署。
+以 Game 为例，宿主沿依赖装配能力，服务只能直接取得自己声明的能力。
 
 ```text
-Role actor Handler / Game node → UID + PVP 服务名定位 NID
-  → 生成 Client / 节点调用 → 目标 Node → 原生 Room actor
-  ← Call 结果             ← 业务处理
+Game 的 ServiceSpec（节选）
+├── CModNode          → 宿主自动启用 Cluster
+├── CModCluster       → Game 可直接借用同一份 Cluster
+└── CModFusionStorage → 宿主自动启用 RedisStorage 和 MongoStorage
+
+仅声明 Node    → 可使用自己的 Node，不能直接取得整份 Cluster
+仅声明 Fusion  → 可使用 Fusion，不能因此直接取得 Redis 命令客户端
 ```
 
-没有 Node 的 Gate 使用真实 Gate 的原生 Route/Linker；Call-only 调用方仅借 Transporter，不创建隐藏 Node。发送前旧端点缺失可有限重新定位，发送后不重投。
+每个 Node 拥有独立 NID。Game 和 Pvp 同进程部署时，各自仍有 DRPC 端点和承接业务 Call 的 Mesh 端点。Gate 从 Cluster 借用定向调用能力，无需创建 Node。跨 Node 调用见[投递与调用](#actor-delivery)。
 
 `CModOpener.Open` 为通信模组提供绑定后的开放阶段。Node 在此发布完整路由集合，服务的 Start 可使用已启动的 Node。服务需要在开放通信后执行必备加载时，Handler 仍应通过本服务 Admission 拒绝未就绪请求。单个 Actor 可由本代句柄请求停止。Node 关闭时统一停止其余实例并等待实际退出。
 
@@ -217,14 +249,14 @@ Role actor Handler / Game node → UID + PVP 服务名定位 NID
 ```text
 进程 Run 或显式 Stop
   ├─已有关闭任务 → 加入本轮，Run 等执行方实际返回
-  └─取得关闭权 → 关闭新准入 → 等待可靠任务、Actor 和原 Hook
+  └─取得关闭权 → 关闭新准入 → 等待消费回调、Actor 和原 Hook
               → 排空共享 Procedure → 服务 Flush → 最终写回
               → 成功后释放资源 → 返回关闭结果
 ```
 
 停服以进程为单位，同进程所有服务一起停止准入和收尾；需要单独启停则分进程部署。服务级 Node 仍保留各自身份和端点，但不提供 `StopService` 或按 Actor 类型独立排水。
 
-先停止并排空已领取的可靠任务，保留其 Actor 投递能力；再等待 Actor 工作、服务后台任务与原 Hook。全部服务复用进程 Procedure Runtime 的受限 Executor，不设服务级 `txn.Scope`。共享事务排空后才允许任一服务最终 Flush，再排空 WriteBack，最后按依赖顺序释放资源。各服务仍自行维护业务数据收尾逻辑，Mongo CMod 只管理存储连接。
+现行宿主先停止领取[可靠任务](#可靠任务)，保留 Actor 投递能力直到消费回调结束。随后封闭 Actor 准入，等待已开工的 Actor 工作、服务后台任务与原 Hook。声明 Procedure 的服务通过受限 Executor 复用进程事务运行时。共享事务排空后才允许任一服务最终 Flush，再排空 WriteBack，最后按依赖顺序释放资源。各服务负责自己的数据收尾，Mongo CMod 只管理存储连接。
 
 旧交接入口已删除。进程关闭按完整 Node.Close、Procedure、最终写回、正常退出确认和注销的顺序执行；失败阶段保留依赖，启动回滚仍使用依赖图。
 
@@ -232,11 +264,13 @@ Role actor Handler / Game node → UID + PVP 服务名定位 NID
 
 [Node 宿主](../server/cmod_node.go)记录 Hang 登记和销毁结果。[Gate](../../txgame/server/services/gate/registration.go)自己保留已完成的注销结果。`CModShutdownReporter.ShutdownError()` 只读汇总已发生的错误，即使业务 Flush 失败也能取得登记错误。该读取不注销、不重试，不替尚未执行的操作生成结果。
 
-一次 `Stop` 的所有阶段共用 `runtime.lifecycle.drainTimeout` 与调用方期限中较早的绝对截止时间。WriteBack 最多三轮、间隔沿用 `FlushInterval`，且还受 `ShutdownFlushTimeout` 限制；已确认记录移出 pending，失败记录保留。应用独占数据的重试属于其 Flush，Mongo CMod 只管理连接。最终错误包含组件、记录、尝试次数和底层原因；Fusion 成功仍只表示 Redis 写入及延迟任务发布，不表示 Mongo 投影完成。
+一次 `Stop` 的所有阶段共用 `runtime.lifecycle.drainTimeout` 与调用方期限中较早的绝对截止时间。WriteBack 最多三轮、间隔沿用 `FlushInterval`，且还受 `ShutdownFlushTimeout` 限制；已确认记录移出 pending，失败记录保留。应用独占数据的重试属于其 Flush，Mongo CMod 只管理连接。最终错误包含组件、记录、尝试次数和底层原因。索引式 Fusion 的[提交边界](adr/0001-fusion-storage.md#layout)是数据 Redis 确认变更、修订和 Dirty Index。[关停时](../storage/fusion/dispatcher.go)另等在途发布退出，限时尝试剩余提示。正常退出也不能证明 MongoDB 已写回。
 
 Run 加入已有关闭时，等待不因工作期限到达而提前结束。原工作继续使用自己的总期限。下层 I/O 必须响应期限，调用实际返回前不释放依赖。最终失败的未确认数据和依赖保留到失败退出，进程退出后内存数据可能丢失，不提供 WAL 或无限重试。
 
 普通 Tell 在停服时不保证尚未开始执行的消息继续执行，也不自动重投；已开始 Handler、已接纳 Procedure 和待写数据保持排水边界。会话控制、可靠任务的确认契约不因此改变。应用自己的后台任务与业务实例收尾由服务 Flush 负责。
+
+### 能力依赖与启动顺序
 
 `GeneratedData(data.DefaultTypeRegistry())` 只登记类型元数据，供 Mongo 索引和 Fusion 变更解码等能力使用；通用接口是 `meta.TypeRegistry`。它不绑定 Reader，不启用存储 CMod，也不在关闭时清理生成包全局变量。默认 `Find/Snapshot` 从显式 ctx 的 Provider 取得存储能力；独立工具需要自选资源时使用显式 `Load*(ctx, reader, ...)`。
 
@@ -245,13 +279,13 @@ Run 加入已有关闭时，等待不因工作期限到达而提前结束。原�
 | RPC、RedisStorage、MongoStorage | 无 | 连接与资源只创建一次 |
 | Discovery | 无 | RPC 已启用时在其后启动 |
 | SessionID | Discovery | 借用共享 etcd 连接发号，由框架核对准入与身份有效性 |
-| Actor | RPC、Discovery | 本地宿主及远端通信、归属接线 |
-| TaskQueue | Actor | 任务消费复用 Actor 完成语义 |
+| Cluster | 无 | Discovery 已启用时在其后启动，进程内复用 |
+| Node | Cluster | 每个声明它的服务各一份，完成路由绑定后开放 |
+| TaskQueue | 无 | 连接 JetStream，按配置发布或消费，任务 Handler 可调用 Actor |
 | FusionStorage | RedisStorage、MongoStorage | 内部组合热写与延迟任务 |
-| Node | 工厂显式声明 | 全部服务绑定完成后统一开放；每进程创建一次 |
 | Procedure | 无内置存储强依赖 | 事务执行器及提交参与者；存储仍由服务显式选择 |
 
-`Requires` 递归启用依赖；`After` 只约束已选能力的顺序。间接启用不授予当前服务直接访问权，例如只声明 Fusion 不代表可以自行取得 Redis 命令客户端。完整服务注册表保留远端 Actor 类型，`RunOptions.Services` 只决定本进程启用哪些服务。
+[`Requires`](../server/cmod.go) 递归启用依赖，`After` 只约束已选能力的顺序。`RunOptions.Services` 决定本进程启用哪些服务。
 
 内建 Fusion 分发器、回写调度器及 Redis/Mongo 健康探测均登记到所属 `CModContext.Tasks()`。启动失败的逆序回滚先取消并等待当前组件工作实际退出，再关闭其依赖；等待超时保留组件与连接供后续有限重试清理，不能因为进程根任务稍后才取消，就提前关闭后台工作正在使用的存储。
 
@@ -262,17 +296,19 @@ Procedure 对 Redis、Mongo、Fusion 都声明弱顺序依赖，保证已选存�
   → Builder：生成类型目录 + ServiceRegistration + Setup
   → 校验配置/依赖图 → 启动选中 CMod 与共享连接、校验消费者静态契约
   → Setup 绑定应用入口 → 服务 Factory / Init：模块与 Handler 装配
-  → RPC/控制监听、进程发现 Running
-  → 可选 Service.Start：必备 Actor 加载与就绪等待
-  → 检查启动错误 → 开放业务准入，子服务 Running
+  → CModNode 开放监听并登记 Work → RPC 与独立运维控制监听
+  → Discovery 公布 Running → Service.Start（如 Gate 启动网络）
+  → 检查启动错误 → 启用发号和本地业务准入
   → 启动可靠任务消费 → 再确认无启动错误，Start 成功
 ```
+
+[启动顺序](../internal/framework/server.go)中，目录可见早于本地业务准入。即使对端已经读到 Work 或 Running，目标仍可能拒绝请求。启动回滚也要等已接纳的工作结束后才能释放依赖。
 
 `Start` 负责启动并返回，`Run` 等待调用方取消或框架致命错误，再由宿主发起或加入进程有序关闭。数据所有者负责有限写回重试，入口不重新执行整轮排水。直接使用 `Start` 的调用方需要自行安排 `Stop`，包括启动失败但回滚尚未完成的情况。
 
 启动阶段的致命错误会取消启动操作并阻止成功收尾；RPC/控制面 Serve 非预期退出交给 Server 处理。失败只清理已取得资源，不恢复部分服务。准备消费者不领取任务，消费保持在业务就绪之后。
 
-txgame 的 Gate node 持有内部监听器和玩家连接。Gate 排水取消连接上下文，等待 Gate 关闭及会话协程实际退出，再释放会话路由、发送器和内嵌邮箱。等待超时保留资源供重试。
+txgame 的 Gate 服务持有内部监听器和玩家连接。Gate 排水取消连接上下文，等待 Gate 关闭及会话协程实际退出，再释放会话路由、发送器和内嵌邮箱。等待超时保留资源供重试。
 
 进程发现 Running、子服务 Running 和实体已激活分别判断。服务 Init 完成 Kind 与共享方法装配，Start 不能等待尚未开放的普通业务入口。
 
@@ -288,6 +324,24 @@ Handler 边界：消息 Context → 有期限的操作 ctx
 纯计算无需无用途 ctx；后台工作不能保存已结束的请求 ctx。完整用法见 [运行时访问](runtime-access.md)。
 
 ## 服务发现与 Actor 放置
+
+<a id="member-identities"></a>
+### 现状 · 为什么四个服务能看到八条登记
+
+沿用[组合部署示例](#runtime-ownership)。[进程发现](../modules/discovery/etcd.go)和[集群成员登记](../internal/cluster/registry/registry.go)分别维护租约。下图按登记对象计数，省略与成员无关的存储键。
+
+```text
+一个进程，启用 Gate、Game、Pvp、Sched
+├── Discovery · 1 条
+│   └── InstanceID → 服务集合、进程状态、RPC 地址及公布的接入地址
+└── Registry · 7 条
+    ├── Gate  的 GID → gate 登记（DRPC）
+    ├── Game  的 NID → node 登记（DRPC）＋ mesh 登记（gRPC）
+    ├── Pvp   的 NID → node 登记（DRPC）＋ mesh 登记（gRPC）
+    └── Sched 的 NID → node 登记（DRPC）＋ mesh 登记（gRPC）
+```
+
+txgame 的 [Gate](../../txgame/server/services/gate/registration.go) 以进程 InstanceID 作为 GID。[服务级 Node](../server/cmod_node.go) 在本例中由进程身份和服务名生成 NID。[同一个 Node](../internal/cluster/node/server.go) 仅在提供入站 RPC 服务时增加 mesh 登记，两条记录共用 NID。登记条数不能用来推算实例数或玩家数。另见[组合部署验收记录](acceptance/due-absorption-da5-a-20261220.md)。
 
 ```text
 tx/
@@ -311,13 +365,14 @@ SessionID 保持 `0 < id <= 2^53-1`，可由 JavaScript 安全整数表示；它
 
 框架持有进程级 etcd 客户端，Discovery 通过 `NewRuntimeWithClient` 借用，发号器通过最小 `RevisionWriter` 借用。先停止借用者再关闭连接；独立使用 `discovery.NewRuntime` 时仍由该 Runtime 创建并关闭自己的客户端。
 
-将规范化的 Discovery `Prefix` 去掉 `/instances` 后记为 `R`，同一环境全部 Login 覆盖固定短值到 `R + "-session-ids/issuer"`，不为每个 Session 建键、不挂成员租约。例如 `/txgame/local/instances` 派生 `/txgame/local-session-ids/issuer`；该键位于 `/txgame/local/` 的成员 Watch 域之外，发号不会触发目录刷新。
+将规范化的 Discovery `Prefix` 去掉 `/instances` 后记为 `R`。同一环境的 Login 和 Gate 向 `R + "-session-ids/issuer"` 写入固定短值，不为每个 Session 建键、不挂成员租约。例如 `/txgame/local/instances` 派生 `/txgame/local-session-ids/issuer`。该键位于成员 Watch 域之外，发号不会触发目录刷新。
 
 ```text
-进程启动 → AppID-UUID → 成员租约注册 → 服务启动钩子成功 → 开放 Login 发号
-新 Session → 核对准入与身份 → 独立 Put → 检查 revision、取消和身份 → 返回编号
-正常关闭 → 关闭准入并取消在途发号 → 完成排水与必要写回 → 登记正常退出确认
-         → 注销成员并 Revoke → 关闭共享 etcd 连接
+进程登记 → 服务启动成功 → 开放发号
+  ├── Login 签票      → 独立 Put 取 revision → TicketOrder（票据顺序）
+  ├── Gate 选角成功   → 独立 Put 取 revision → SessionID（逻辑会话）
+  └── Gate 短断恢复   → 沿用原 SessionID
+关闭发号准入 → 取消在途发号 → 借用者退出后释放 etcd 连接
 ```
 
 首次从旧拼号算法切换须统一停止旧 Login 发号、结束旧会话并使旧票据失效后重新登录，不承诺两种算法混部互斥。此后同一算法下重启不重置 revision。保留有效 Session 的 etcd 快照恢复或集群重建必须保证 revision 高于此前发号上界；无法证明时先使旧会话/票据失效。删除发号键不会重置集群 revision，也不能充当恢复安全证明。ACL 和备份要求见 [API 参考](api-reference.md#服务发现)。MVCC 历史由 etcd 运维策略管理，tx 负责目录 Watch 的失效与快照恢复，业务不参与清理；配置与维护边界见 [etcd 使用与维护](api-reference.md#etcd-使用与维护)。
@@ -338,6 +393,22 @@ Registry 保存服务级 NID、端点与状态，Locator 保存 UID + 服务名�
 type Resolver func(ctx context.Context, uid int64, service string) (string, error)
 ```
 
+<a id="room-routing"></a>
+### 现状 · 两条路如何找到同一个 Room Actor
+
+以 txgame 中已经创建的房间为例。Game 知道房间编号，Gate 则从已认证连接取得玩家编号。两条路径最终进入同一代 Room Actor 的串行邮箱。
+
+```text
+Game 查询房间成员 → (pvp, RoomID) 查房间宿主 → Mesh Call
+玩家发送 PVP_Act  → (pvp, RoleID) 查转发目标 → Gate 经 DRPC 投递
+
+同一 Pvp 实例
+  按 RoomID 查已有 Actor ─────┐
+  按 RoleID 查本地玩家绑定 ───┴→ 同一代 Room Actor → 邮箱串行执行
+```
+
+[建房](../../txgame/server/services/game/modules/fightroom.go)建立房间归属。[进入房间](../../txgame/server/services/pvp/modules/room.go)再建立玩家到 Pvp 的转发绑定，以及[玩家到本代 Actor 的本地绑定](../internal/cluster/node/kind.go)。离房可解除玩家绑定，房间仍能服务其他成员。两路之间没有全局到达顺序保证。战斗 KCP 直连见[整体通信链路](#整体通信链路)。
+
 ## Actor 创建与明确回收
 
 ```text
@@ -357,13 +428,14 @@ tx/internal/cluster/node/
 
 Role 按需创建并驻留至 Node 关闭；离线操作完成或 SID 结束不自动回收。Gate 本地邮箱与绑定清理不依赖 Game。Room 正常结束在 KCP 终局发送与连接回收完成后显式请求销毁；PVP 进程关闭则先等待 Actor，再由业务 Flush 结束对局。不保留 idle/timer/pending、资源引用计数或旧 Closing 状态机。回收允许丢弃未开始普通消息；已开始 Handler、Procedure 和写回边界保持。
 
-Actor.Destroy 不销毁业务实例、不清 GD 缓存或实体归属；后续由明确准备入口校验业务状态并取得激活。完整契约见[服务与 Actor 生命周期](service-actor-lifecycle.md)。
+请求停止本代 Actor 不会自动销毁业务对象、清理 GD 缓存或解除实体归属。后续激活由明确的准备入口校验业务状态。完整契约见[服务与 Actor 生命周期](service-actor-lifecycle.md)。
 
+<a id="actor-delivery"></a>
 ## RPC 与内部调用
 
 ```text
 tx/
-├── modules/rpc/host.go              # [L2] 共享 gRPC 控制端点
+├── modules/rpc/host.go             # [L2] 跨 Gate 会话控制的共享 gRPC 宿主
 │   ├── Registrar                   # 服务只借协议注册与端点读取
 │   └── Host                        # 装配层拥有监听、启动与关闭
 ├── modules/msgq/control_client.go  # [L2] 仅撤销/检查已有 Gate 会话
@@ -372,20 +444,17 @@ tx/
 
 业务调用使用生成 Client/Ref 和 tx 的 Node 与 Mesh。旧通用 Delivery/Result、TellStream/CallStream、发送队列与池化客户端已退役；CModRPC 不再暴露 Client 或自动创建 Sender。共享 Host 仍承载跨 Gate 会话控制，不负责 Actor 通信。
 
-| 入口 | 同 Node 目标 | 跨 Node（含同进程） | 等待到哪一步 |
-| --- | --- | --- | --- |
-| Tell | 本地邮箱 | Node 定向投递 | 不等业务执行，不证明远端接纳 |
-| Call | 本地邮箱并等待结果 | Mesh 的 gRPC Call | 同步等待 Handler 结果 |
-
-大厅上行经 Gate 原生 Route 到目标 Node，战斗上行经应用装配的 KCP 入口直达 Pvp node。两者通过生成分派进入 Entities 管理的原生 Actor。内部 Tell 使用 Proxy.Deliver，Call 使用生成 Client 和共享 Transporter；无 Node 的 Gate 不创建隐藏 Node。普通请求失败不重投，取消只结束调用方等待。旧 CModActorRouting/CModActorReceiver 接口已删除。
+同进程的两个 Node 仍按各自 NID 通信。[生成方法](../../txgen/gen/templates/protocol.go.tmpl)区分显式本地投递和按宿主寻址。[Node.Deliver](../internal/cluster/node/router.go) 拒绝将跨 Node 的 Tell 发给自身。
 
 ```text
-生成引用的方法调用 → 校验目标 UID，按 ID 解析宿主或使用显式 NID
-  ├─ 目标解析失败 → ResolveError，未发送
-  └─ 已确定宿主 → 编码请求，按接口模式执行
-       ├─ Tell → Proxy.Deliver → 目标 Actor 邮箱，不等业务结果
-       └─ Call → Transporter → 目标服务 → Actor Handler → 返回结果
-                    └─ 发送后等待超时 → 执行结果未知，不自动重投
+持有本代 Actor → 本地 Post → 直接尝试入邮箱，不重新寻址或激活
+
+生成的实体引用 → 定位宿主或使用指定 NID
+  ├── 定位失败 → ResolveError，尚未发送
+  └── 已确定宿主
+      ├── Tell → Node.Deliver → DRPC → 只取得本地提交结果
+      └── Call → MeshClient → gRPC → 等待目标 Handler 的结果
+                                      └── 发送后超时 → 结果未知，不自动重投
 ```
 
 **定位失败的识别。** 在返回 `error` 的业务方法中，用 `errors.As` 区分生成引用的定位错误，再用 `errors.Is` 检查取消等底层原因。其他错误可能发生在编码、传输或业务处理阶段，仅凭超时无法判断能否撤销占位。参见[建房清理示例](../../txgame/docs/design.md#示例的实体归属与启动边界)。
@@ -423,7 +492,8 @@ tx/
 
 等待超时不能证明远端未执行；不自动重投。Handler 内同步等待会占用当前 Actor 处理，后台任务应由业务模块独立管理，完成后投递独立事件。框架不保证不同 Actor 产生的 Accepted 与完成通知的全局先后。
 
-## 客户端协议与 Gate node
+<a id="客户端协议与-gate-node"></a>
+## 客户端协议与 Gate 服务
 
 ```text
 workspace/
@@ -434,8 +504,9 @@ workspace/
     └── server/gen/cmd/     # 活动示例生成 DTO 与描述表
 ```
 
-命令标识是消息名的固定 32 位哈希，由 txgen 生成完整描述表并检查本次输入碰撞；不使用人工消息号池或服务号段。Gate node 根据原生 Route、已认证 UID 和实体绑定转发；目标 Node 通过 `Context.Next` 查本地实例或显式玩家绑定。Gate 不从业务正文提取 RoomID 来定位，也不解析业务 BON；命令名不在 BON 正文重复传输。
+命令标识是消息名的固定 32 位哈希，无需人工分配消息号或服务号段。txgen 生成完整描述表并检查本次输入碰撞。Gate 服务根据原生 Route、已认证 UID 和实体绑定转发，目标 Node 通过 `Context.Next` 查本地实例或显式玩家绑定。Gate 无需解析业务 BON 或从正文提取 RoomID。命令名不在 BON 正文重复传输。
 
+<a id="login-sequence"></a>
 ### 签票、接入与业务初始化时序
 
 txgame 的 Gate 复用原生连接和 Route，应用只增强账号控制与 SID 生命周期。图中 Gate 和本地 SID 邮箱同进程。Ready 等待本地接纳和内部角色准备成功。其后的大厅业务响应经邮箱下行。
@@ -444,7 +515,7 @@ txgame 的 Gate 复用原生连接和 Route，应用只增强账号控制与 SID
 sequenceDiagram
     participant C as 客户端
     participant L as Login 服务
-    participant A as Gate node
+    participant A as Gate 服务
     participant Q as Gate 内嵌邮箱
     participant G as Game node（Account / Role actor）
     C->>L: 认证、选服
@@ -544,7 +615,7 @@ sequenceDiagram
 SID 邮箱与 WebSocket 发送缓冲是两层不同的缓冲。业务消息进入 SID 邮箱后获得下行序号；写入 WebSocket 成功只表示传输侧接纳，不表示客户端已经处理，也不触发邮箱裁剪。
 
 ```text
-Gate node 内嵌 SID 邮箱：保留未被客户端累计 Ack 确认的消息
+Gate 服务内嵌 SID 邮箱，保留未被客户端累计 Ack 确认的消息
     └─发送 → 当前 WebSocket 缓冲 → 网络 → 客户端完成按序处理
                                                    └─累计 Ack → 校验当前 SID/CID → 裁剪邮箱
 
@@ -556,10 +627,10 @@ Gate node 内嵌 SID 邮箱：保留未被客户端累计 Ack 确认的消息
 恢复保证受以下边界约束：
 
 - 消息须已成功进入 SID 邮箱；进入邮箱前的发布失败或投递结果未知不由回放补救，也不据此重投业务请求。
-- 原 Gate node 仍持有有效 SID 和未确认积压；单 SID 的 1024 条／1 MiB 上限、实例预算及淘汰规则保持不变。
+- 原 Gate 实例仍持有有效 SID 和未确认积压。单 SID 的 1024 条／1 MiB 上限、实例预算及淘汰规则保持不变。
 - 恢复须通过原会话授权，使用当前有效接入；旧 CID 的迟到 Ack 不得裁剪新接入的积压。跨 Gate 顶号产生新 SID，不继承旧邮箱。
 - 客户端须保留与 Ack 对应的本地状态和处理序号。服务器已裁剪的消息不能靠回退 Ack 取回；客户端进程重启或本地状态丢失后，应重新登录并恢复业务状态。
-- Gate node 重启、SID 过期或结束、缓冲溢出及预算淘汰后，旧 SID 不再可恢复，客户端走新登录与业务快照、历史查询或订阅重建。
+- Gate 服务重启、SID 过期或结束、缓冲溢出及预算淘汰后，旧 SID 不再可恢复，客户端走新登录与业务快照、历史查询或订阅重建。
 
 因此，业务恢复能力仍须存在，但普通短断不必总走完整状态重建。SID 回放不替代持久化、Procedure 或可靠任务，也不承诺业务请求恰好执行一次、Gate 崩溃后消息不丢失；已发送上行的执行结果未知时，仍由业务状态查询或既定幂等流程确认。
 
@@ -568,7 +639,7 @@ Gate node 内嵌 SID 邮箱：保留未被客户端累计 Ack 确认的消息
 ```mermaid
 sequenceDiagram
     participant C as 客户端
-    participant A as Gate node
+    participant A as Gate 服务
     participant Q as Gate 内嵌邮箱
     participant G as Game node / Role actor
     C-xA: 短断
@@ -592,7 +663,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant C as 客户端
-    participant A as Gate node
+    participant A as Gate 服务
     participant Q as 归属 Gate 的邮箱
     alt 当前连接在线
         C->>A: Logout（空正文）
@@ -613,7 +684,7 @@ sequenceDiagram
 ```
 
 
-恢复后的 Ready 只表示原会话重新绑定连接，之后继续接收邮箱内未确认下行；txclient 不会因重连再次自动发起建角或进入角色请求。业务需要重新拉取状态时由应用显式发起，不能把结果未知的旧上行当作恢复任务重投。强制借号或本人顶号建立的是新 SID，Ready 后沿各自应用的新登录初始化流程执行。
+恢复时，Gate 将原 SID 绑定到新 CID，完成内部 `Role.Enter` 准备后才发送 Ready，随后继续交付邮箱内未确认的下行。txclient 不会因重连再次自动发起建角或进入角色请求。业务需要重新拉取状态时由应用显式发起，不能把结果未知的旧上行当作恢复任务重投。强制借号或本人顶号建立的是新 SID，Ready 后沿各自应用的新登录初始化流程执行。
 
 离线退出只查询既有归属。`LoggedOut` 只能在精确 SID 终止成功后发送；通信错误或未收到该帧时结果未知。
 
@@ -669,9 +740,9 @@ tx/
 └── internal/
     ├── taskqueue/                         # [L2] JetStream 消费适配
     │   ├── worker.go
-        │   │   ├── Prepare                    # 静态校验，不领取任务
+    │   │   ├── Prepare                    # 静态校验，不领取任务
     │   │   ├── PreparedConsumer.Start     # 业务准入开放后开始领取任务
-    │   │   ├── Processor.Process          # 应用回调、续期、成功 ACK 或永久拒绝转死信
+    │   │   ├── Processor.Process          # 执行业务、续期、转存死信及确认源任务
     │   │   └── Worker.Drain               # 停止领取并等待回调，不代表全部业务成功
     │   └── recovery.go
     │       └── Recovery.Process           # 耗尽通知：转死信、删源残留、确认通知
@@ -680,14 +751,17 @@ tx/
 
 ```text
 业务发布 → JetStream 持久确认
-  → durable 消费 → 调用应用 Handler（应用按需执行原生 Actor Call）
-  → 业务成功返回 → ACK
-  → 失败 / 未知 → 不伪装成功；按队列策略重投或转死信
+  → durable 消费 → 调用应用 Handler（可按需发起 Actor Call）
+      ├─ 成功返回                 → 尝试 ACK 源任务
+      ├─ 永久拒绝 ErrRejected     → 死信发布获确认后才尝试 ACK 源任务
+      └─ 其他错误、超时或转存失败 → 不发 ACK，按队列策略处理
 ```
 
 发布超时或连接错误可能发生在持久写入之后，不能据此推断任务未发布。`Publisher` 不自动按业务身份去重；业务主动重发和消费重投都需要幂等约束。
 
-同实例任务仍先进入 JetStream，不绕过持久入口。ACK 表示消费业务返回成功，不证明 Fusion 已写 Mongo；业务幂等、补偿与跨记录一致性仍由应用定义。队列不自动创建或修改生产共享流。
+同实例任务也经过 JetStream。[源任务 ACK](../internal/taskqueue/worker.go) 可能来自业务成功，也可能来自永久拒绝后的死信转存。ACK 本身不能证明业务成功或 Fusion 已写回 MongoDB。业务幂等、补偿与跨记录一致性由应用定义。队列不自动创建或修改生产共享流。
+
+**现行排水边界。** `Worker.Drain` 停止领取并等待消费回调结束。`Processor.Process` 在独立协程执行 Handler，期限到达时回调可能先返回。排水成功无法单独证明该 Handler 已退出。等待本地工作实际结束再释放依赖的验证见 [SA3](IMPLEMENTATION_PLAN.md#service-assembly)。
 
 有限 MaxDeliver 需要预配置独立通知流与恢复 durable。恢复按“读源任务→持久转死信→删源残留→确认通知”推进，通知流不可写仍可能漏捕获。资源部署、磁盘同步、副本与故障域见 [JetStream 部署](deployment/jetstream-tasks.md)。
 
@@ -755,7 +829,7 @@ tx/
     │   │       ├── StartRedis / StartMongo / StartFusion # 建立连接与组合策略
     │   │       ├── ChangeWriter         # 按元数据选后端并检查健康状态
     │   │       └── CloseRedis / CloseMongo # 由宿主在依赖工作退出后关闭连接
-    │   └── workers.go                  # 启动 Fusion 后台工作、排空本地待发布登记
+    │   └── workers.go                  # 启动 Fusion 后台工作，按索引模式收尾发布器
     ├── fusion/                         # [L2] 热写与异步 Mongo 回写
     │   ├── strategy.go                 # Strategy：热写、读取与回源
     │   ├── create.go / delete.go        # 条件创建与同步删除路径
@@ -772,14 +846,20 @@ tx/
 | --- | --- |
 | Redis | JSON 文档与原子 patch，具名 backend 由云 Redis/自身集群分片 |
 | Mongo | BSON 文档、索引和条件写；成功为该次驱动写入完成 |
-| Fusion 保存 | Redis 热写 + 本地延迟发布登记；不等任务持久发布或 Mongo 回写 |
+| Fusion 保存 | 索引式以数据 Redis 确认变更、修订和 Dirty Index 为准。无索引模式依赖本地延迟发布登记 |
 | Procedure/WriteBack | 内存提交 + 待写登记；随后才经过所选存储路径 |
 
 应用 `txruntime.Create/Save/Remove` 与底层 `storage.Create/Save` 不是两套可互换的业务入口：前者按执行上下文和共享对象约束选择路径，后者只操作显式传入的 Store/Writer，不建立 Procedure、缓存或记录锁。
 
+<a id="storage-overview"></a>
+### 写入路径与完成边界
+
 ```text
 应用 GD 写入口
-  ├─ 同步 Fusion 根 → Procedure 内 Find + Store / 条件 Create → 提交到数据 Redis
+  ├─ 同步 Fusion 根 → Procedure 内 Find + Store / 条件 Create
+  │                   → 数据 Redis 确认变更、修订和 Dirty Index
+  │                      ├─ 调用方取得提交结果
+  │                      └─ 后台经 Save 调度，回写 MongoDB 并按修订条件清脏
   ├─ 显式共享缓存根 → Procedure 内预留 → 内存提交 → WriteBack
   └─ 独立对象 → 事务外直接 Create / Save / Remove → Writer
 ```
@@ -1048,19 +1128,22 @@ WriteBack
 
 显式启用的 WriteBack 将内存提交落到所选 Writer。周期刷写按待写快照分批，每批最多 32 根，写完再等下一批，不追赶积压的定时信号。手动 Flush 和 Shutdown 保留完整排水与失败登记。Writer 为 Fusion 时还有 Redis→Mongo 延迟阶段，Writer 为 Mongo 时直接写 Mongo。它不是 World 邮箱保存的另一层，也不是进程崩溃 WAL。内存提交不能证明存储完成，跨记录不提供数据库原子提交。
 
-写回关闭由宿主按依赖关系编排，不由 `Manager.Shutdown` 包办：
+[宿主](../internal/framework/shutdown.go)按依赖顺序协调写回。下图只列正常关闭中与数据收尾有关的步骤。
 
 ```text
-业务入口关闭、已接纳业务与独占数据收尾
-  → Procedure.Drain：关闭新根准入，等待已接纳事务及后续工作
-  → WriteBack.Shutdown：反复 Flush，直到 pending 为空
-  → 使用 Fusion 时：DrainDelayTaskDispatcher 发布完本地待发登记
-  → 宿主停止并等待所属后台任务实际退出
+关闭业务入口，等待已开工的业务与服务后台任务
+  → Procedure.Drain 关闭新根准入，等待已接纳事务及 Submit
+  → 服务 Flush 完成独占数据的必要写入
+  → 按装配执行 WriteBack 收尾，再等待 Fusion 发布器收尾
+  → 停止并等待存储后台任务实际退出
   → 关闭存储连接
 ```
 
-单次 `Flush` 成功不保证并发新增的 pending 已刷空；`Shutdown` 成功也只达到所选 Writer 的完成边界。失败保留待写对象及依赖，沿用宿主有限重试；取消或超时不强制终止底层 I/O，不能提前释放资源。完整关闭阶段见下节，接口见 [WriteBack Runtime/Manager](../modules/writeback/manager.go)与 [Fusion 后台入口](../storage/runtime/workers.go)。
+[WriteBack](../modules/writeback/manager.go) 先排空待写记录，单次 Flush 可能遗漏并发新增的 pending。Shutdown 成功只达到所选 Writer 的完成边界。失败保留待写对象及依赖，沿用宿主有限重试。取消或超时不能证明底层 I/O 已退出。
 
+[Fusion 发布器](../storage/fusion/dispatcher.go)在启用 Dirty Index 时先等在途发布退出，再限时尝试剩余提示。未发布的提示由 Recovery 根据 Dirty Index 补任务。无索引时，本地待发任务必须全部发布到延迟队列才能完成排水。两种模式都不等待全部数据写回 MongoDB。完整顺序见[正常退出](#exit-proof)。
+
+<a id="exit-proof"></a>
 ## 排水、正常退出与故障
 
 ```text
@@ -1072,11 +1155,22 @@ tx/
 ```
 
 ```text
-关闭服务外部准入 → 排空已领取 JetStream 回调（保留 Actor 调用能力）
-  → 通知 Node 关闭、服务任务退出 → 等完整 Node.Close
-  → 排空已接纳 Procedure → 服务 Flush → CMod 最终写回
-  → 服务 Stop → 正常退出确认 → 注销成员、关闭共享连接与存储
+旧宿主正常关闭
+  → 关闭外部准入，等已领取的任务回调
+  → 封闭 Actor 准入，等已开工工作、服务任务和完整 Node.Close
+  → 排空 Procedure 和 Submit → 服务 Flush → CMod 最终写回
+  → 服务 Stop → 正常收尾成功后按 NID 确认退出
+  → 等根任务结束，注销 Node 成员，释放连接和存储
+
+后续调用查到旧绑定
+  ├── 无有效成员名单  → 不能据此清理
+  ├── 仍有原 NID      → 按原宿主的访问条件处理
+  └── 确认原 NID 缺席 → 查询该 NID 的正常退出记录
+                         ├── 缺失或查询失败 → 禁止接管
+                         └── 已确认 → 按旧 NID 条件清理
 ```
+
+[宿主](../internal/framework/shutdown.go)写入退出记录，[权威定位流程](../modules/actor/location/location.go)在后续调用时读取。条件清理只移除仍指向旧 NID 的绑定。能否建立新归属由调用入口决定，例如查询已有房间不会自动重建房间。
 
 停服允许丢弃尚未开始的普通 Tell；已开始 Handler、Procedure 和待写数据必须完成。独立节点排水不承诺整个跨节点调用链成功；可靠任务仍依赖业务幂等与 JetStream，不增加普通请求重投。
 
@@ -1174,7 +1268,7 @@ Mesh 一元调用 → 客户端 / 服务端分别记录接口、状态与耗时 
 
 发布路径只用预绑定的 `kind=session|role`，不放 RoleID/SID。计时开关在发布入口读取一次，关闭后跳过观测用的起止读钟和直方图写入，租约检查、过期判断、发布和回收计数照常执行。直接取证需按[指标契约](api-reference.md#消息链路指标)核对来源，周期抓取不能证明本轮累计 Ack 已使 Gate 实际裁剪。
 
-宿主在共享 Transporter 上按需装配 [Mesh 一元 RPC 指标](api-reference.md#mesh-rpc)。客户端记录进入 gRPC 后到调用返回的时间，服务端记录进入拦截器后到服务方法返回的时间，包含 Prepare 和等待 Actor 结果。指标按接口聚合，不在 Handler 内埋点，也无法单独推算邮箱等待或业务执行时间。
+Cluster 按需为 Mesh 客户端和服务端装配 [gRPC 一元调用指标](api-reference.md#mesh-rpc)。客户端记录进入 gRPC 后到调用返回的时间，服务端记录进入拦截器后到服务方法返回的时间，包含准备工作和等待 Actor 结果。指标按接口聚合，无法单独推算邮箱等待或业务执行时间。
 
 [Actor 分段指标](api-reference.md#actor-metrics)由生成方法共享，首次按通道绑定采集句柄。大厅在可信来源的同一次 `SetValue` 中携带时间。Mesh 和直连由 [call.Do](../modules/actor/call/call.go) 随请求传递入队时间及采样上下文，结果交给本次调用的单槽通道。生成代码在[分派入口](../modules/actor/call/observe.go)截取等待终点，校验和解码通过后才包围真实业务调用。关闭排水仍由原执行边界负责，指标不持有实体或延长等待。
 
@@ -1248,7 +1342,7 @@ Gate 原址重启后取得新 InstanceID，原进程的回放队列随进程退�
 
 - **etcd**：存储成员租约，并以写入 revision 发 SessionID；实体归属由配置的 Locator 保存。ACL 须覆盖目录及独立的精确发号键；备份恢复须保持发号安全边界。运维配置自动 compaction、容量告警和按需 defrag；业务不清理 MVCC 历史。配置与恢复规则统一见 [etcd 使用与维护](api-reference.md#etcd-使用与维护)。
 - **NATS / JetStream**：普通 Actor 通信、激活和定位均由 tx 内核处理；旧 Core NATS 归属通知已删除。仅启用可靠任务时需要 JetStream 的流、durable、恢复资源和持久化配置，持久发布、消费 ACK 与最终落盘是不同保证。
-- **Mongo / Fusion**：Mongo 按应用路由和索引要求部署；Fusion 成功热写 Redis 并登记延迟任务，不等于已回写 Mongo。关停所有消费者前，若发布验收要求最终 Mongo 一致，必须独立等待并回读；Redis 队列与 Mongo 均属于持久化边界。
+- **Mongo / Fusion** 按应用路由和索引要求部署 Mongo。索引式 Fusion 的[热写提交](#storage-overview)与 Mongo 回写分别确认。若验收要求最终 Mongo 一致，须在关停所有消费者前独立等待并回读。
 - **容器关闭**：部署终止流程应让程序执行正常关闸、排水、必要写回和退出，并留足终止宽限期。强杀不属于正常关闭成功证据；收尾失败不能登记正常退出确认。宽限期按应用关闭期限与实测收尾耗时设置，不在 tx 中固定 K8s 参数。
 
 具体停服、滚动发布与玩法容量策略由应用维护。应用 YAML、外部 JSON 快照与密钥由部署侧提供；存储与控制端口不作为玩家接入地址暴露。
@@ -1268,4 +1362,171 @@ Gate 原址重启后取得新 InstanceID，原进程的回放队列随进程退�
 - 开发约束：[工程约定](engineering-conventions.md)；问题分级：[审计标准](architecture_audit_standard.md)。
 - 专项量化：[实体访问](entity-access-acceptance.md)、[缓存管理](entity-cache-management-acceptance.md)、[当前能力与证据](acceptance/due-n2-capability-evidence.md)。
 
-设计文档描述现行契约；实施计划只列当前待办；有日期的报告保留当时条件和限制。已完成施工步骤由 Git 历史追溯，不要求读者先读多轮计划才能理解当前系统。
+现行契约见上文，决策依据见各专项 ADR，阶段与待办见实施计划。有日期的报告保留当时条件和限制。
+
+<a id="model-evolution"></a>
+## 目标模型 · 服务实例独立装配（尚未实施）
+
+下图按[统一术语表](domain-model.md)说明对象如何协作。对照[吸收后的实际装配](#runtime-ownership)阅读。[U5 分批计划](IMPLEMENTATION_PLAN.md#cutover-order)已明确服务装配、集群通信与标准玩家接入的顺序和验收条件。具体包名与公开接口在各阶段确定。
+
+<a id="deployment-parity"></a>
+### 为什么组合启动也要各装一份
+
+以 Gate 和 Game 为例。两种部署使用同一套服务声明，变动的是进程分组。
+
+```text
+IDE · debug 组合启动           Linux · test / release 分进程启动
+Process                       Process A
+├── Gate 实例                 └── Gate 实例
+│   ├── 发现、Redis、通信         ├── 发现、Redis、通信
+│   └── 玩家接入                  └── 玩家接入
+│                             Process B
+└── Game 实例                 └── Game 实例
+    ├── 发现、Redis、通信         ├── 发现、Redis、通信
+    └── Actor、事务、存储         └── Actor、事务、存储
+
+两边沿相同路径通信
+Gate ── Messaging ──→ Game     玩家上行
+Gate ── RPC ────────→ Game     登录准备 Role.Enter
+```
+
+两套客户端可以访问同一个 Redis 集群。组合运行多出连接与订阅，换来相同的授权和调用路径。例如 Game 直接使用 Redis 命令却未声明这项能力，即便 Gate 已有连接或 Fusion 已启用底层 Redis，Game 也不能取得命令客户端。调试环境仍共用调度器、内存和故障边界，独立重启与跨机故障需分进程验证。见 [EC-02 部署一致性](engineering-conventions.md#ec-02)。
+
+<a id="instance-assembly"></a>
+### 谁管理 CMod，谁可以使用它
+
+```text
+项目选择 Service 声明
+       ↓
+进程宿主 ── 协调整体启动、回滚、关闭，持有运维与观测出口
+       ↓ 对每个选中服务执行同一套装配规则
+ServiceInstance · Game
+├── 业务模块与 Handler ── 借用已授权的强类型能力
+├── 内置 CMod · 存储
+│   └── Component · 驱动客户端，由存储能力关闭
+├── 自定义 CMod · 异步上报（示例）
+│   └── 内部队列与发送任务，由上报能力排空和释放
+└── 可选 CMod · 任务队列
+    ├── 发布能力 ── 业务借用
+    └── Input ── 宿主协调开始消费、停领与等待
+```
+
+树枝表示归属。装配框架负责管理 CMod，项目自定义与框架内置能力接受相同管理。只需内部协调的 Component 交给直接所有者。若使用者只需调用某个 SDK，构造时传入可调用的接口即可，无需取得 SDK 的关闭权。
+
+### 一个实例如何组合框架能力
+
+下图按业务需要选择职责，每一行都可以单独判断是否需要。具体由几个 CMod 实现，取决于哪些资源需要宿主单独协调。
+
+```text
+ServiceInstance
+├── Discovery     发布本实例，发现其他实例
+│   ├── Registry  管理自身登记和租约
+│   └── Directory 查询成员和端点，通知变化
+├── Locator       查询与维护实体归属
+├── Messaging     单向投递
+├── RPC           需要确认或结果的调用
+├── ActorRuntime  本地激活、邮箱与串行执行
+├── Gateway       标准玩家接入与会话恢复
+├── Procedure     事务执行与排水
+└── Storage       存储访问与必要写回
+```
+
+**五种服务如何裁剪。** 下表按目标列出主要依赖，可与[现行声明](adr/0005-due-absorption.md#assembly)逐行对照。按具体工作选择能力，调用远端和承载本地执行可以分开。
+
+| 服务 | 为哪些工作装配能力 | 保留的边界 |
+| --- | --- | --- |
+| [Login](../../txgame/server/services/login/registration.go) | HTTP 登录、MongoDB 账号与开服目录、发现 Gate、分配 TicketOrder | 无需本地 Actor 或集群业务 RPC 宿主 |
+| [Gate](../../txgame/server/services/gate/registration.go) | WebSocket、Gateway、SID 发号与 Redis 会话记录、发现与定位、Messaging 与 RPC | 可以调用 Game Actor。接入服务自身无需 ActorRuntime |
+| [Game](../../txgame/server/services/game/binding.go) | 发现与定位、Messaging 与 RPC、ActorRuntime、Redis、MongoDB、Fusion、Procedure，按需启用任务队列 | Role 等五类 Actor 共用本实例执行设施。任务消费者访问同一实例的业务能力 |
+| [Pvp](../../txgame/server/services/pvp/service.go) | 发现与定位、Messaging 与 RPC、ActorRuntime、Redis，可选战斗 KCP | 大厅路由和玩法直连可并存。房间、Tick 和最终通知由玩法管理 |
+| [Sched](../../txgame/server/services/sched/service.go) | 发现与定位、RPC、固定 UID 的调度 Actor、Redis 记账，可选管理 HTTP | 按现有 Call 链路无需额外启用单向 Messaging |
+
+**从组合部署反查隐藏依赖。** 下列现状是迁移时需要核对的接线，尚未按目标改造。
+
+| 现行接线 | 目标中由谁负责 |
+| --- | --- |
+| [应用 Setup](../../txgame/server/internal/app/app.go) 绑定进程 Provider，[操作入口](../../txgame/server/internal/operation/process.go)在缺失时补入 | 接收方为本地执行和远端到达的工作绑定目标实例能力。保留来源、期限及 Trace，跨服务不传 Provider 或本地事务，也不从整个进程补权限 |
+| Login 和 Game 复用[首个消费者打开的业务目录](../../txgame/server/services/directory.go) | 各实例独立打开和释放目录与缓存，可读同一配置快照和 MongoDB 权威记录。业务模块只借用所需查询能力 |
+| [定位客户端配置](../../txgame/server/internal/config/model.go)取自 Gate 邮箱的 Redis 路由 | 定位所需配置由使用者显式取得。可指向同一个物理后端，单独启动 Game 无需借用 Gate 的私有配置 |
+| [观测采集](../metrics/health.go)按后端或进程保留一个读数来源 | 出口归进程。实例分别登记和撤下来源，或按明确口径聚合。后启动的实例不能覆盖其他实例的读数 |
+
+<a id="instance-routing"></a>
+### 如何从角色 ID 找到对应的 Actor 邮箱
+
+```text
+Service · game
+├── 实例 A ── 逻辑登记 A ── 单向端点 A、RPC 端点 A
+└── 实例 B ── 逻辑登记 B ── 单向端点 B、RPC 端点 B
+
+已有归属 (game, RoleID) → Locator → 实例 B
+                                      ↓ 查成员目录，按用途选择端点
+                    ┌─────────────────┴─────────────────┐
+                单向端点 B                          RPC 端点 B
+            上行 / Actor Tell                       Actor Call
+                    └─────────────────┬─────────────────┘
+                                      ↓ 核验目标、来源、方法和归属
+                         实例 B 的 ActorRuntime
+                                      ↓ 按方法权限查找或激活
+                              Role 邮箱 → Handler
+```
+
+图示为逻辑查询，热路径可以使用本地视图。授权的首次分配需以原子绑定的获胜者为准。已知实例的普通定向 RPC 可直接找 RPC 端点，按方法授权执行，无需建立实体归属或创建 Actor。旧实例消失仍要核对[正常退出确认](#exit-proof)，同址新实例不能接收发给旧实例的工作。
+
+单向通道和业务 RPC 的[完成条件](adr/0004-cluster-communication.md#completion)各自保留。服务实例按需拥有业务 RPC 宿主，Control RPC 保持进程独立入口。详见[职责与原方案差异](domain-model.md#communication)。
+
+<a id="gateway-boundary"></a>
+### 玩家换连接时，哪些对象保持不变
+
+```text
+接入前
+  ├── 新登录 → 项目验票、选角、给出准入策略 → 新 SID
+  └── 恢复   → 项目验证恢复凭据 → 原 Gate 核对原 SID
+
+两条路径共用
+  Gateway 接纳邮箱，绑定本次 CID
+    → 项目准备 · txgame 调用 Game 的 Role.Enter
+    → 准备成功后，Gateway 复核该 SID 和本次 CID 仍有效
+    → 发送 Ready → 开始下行与必要回放
+
+同一 SID    连接 CID 1 ── 断开 ── 短断保留 ── 连接 CID 2
+            └────────────── 同一份 SID 邮箱 ────────────┘
+```
+
+项目决定准入策略。txgame 的 [Role.Enter](../../txgame/server/services/game/handler/role.go) 核验角色并更新下行绑定。准备期间可能发生断开或顶号，Gateway 需要承接现行的[会话检查](../../txgame/server/services/gate/registration.go)和[连接检查](../../txgame/server/services/gate/control.go)。准备失败或本次接入已失效，不能发送 Ready。
+
+Ready 前允许下行先入邮箱，Ready 只承诺接入与准备完成。旧 CID 的[迟到响应](../../txgame/server/services/gate/downlink.go)可回到仍有效的原 SID，旧连接不能裁剪新连接的回放。[跨 Gate 接管](../../txgame/server/services/gate/sessions.go)可撤销旧会话，不转移未确认下行。
+
+同一角色有几种不同的查找路径。换 CID 只需更新接入和下行相关的绑定，不能据此改派 Game 的执行归属。
+
+```text
+角色上行   (game, RoleID) → Game 实例 → Role Actor 邮箱
+角色推送   RoleID → 接入 Gate 实例 → 有效 SID 的下行邮箱
+原会话恢复 SID → 核对原 Gate、角色及会话 → 绑定新 CID
+```
+
+另一款游戏复用标准接入时，只需定义身份、策略与业务准备。也可沿 [Pvp KCP](../../txgame/server/services/pvp/network/server.go)独立验票、恢复与追帧，直接访问已有房间，不经过大厅 Gateway 或 SID 邮箱。
+
+<a id="instance-lifetime"></a>
+### 资源独占后如何协调关闭
+
+下图表示先后依赖。服务实例分别拥有资源，进程仍统一协调关闭，不额外承诺组合部署中的单服务启停。
+
+```text
+启动
+  选择服务 → 为各实例构造依赖并统一预检 → 启动所需 CMod
+  → 初始化业务、登记方法 → 通信与业务就绪 → 开放消费入口
+
+正常收尾
+  关闭外部新工作准入 → 通知消费入口停领，等待已领取的本地工作
+  → 封闭 Actor 新准入，通知各服务后台任务退出
+  → 等已开工 Handler、任务与关闭钩子实际结束，结算调用
+  → 关闭 Procedure 新根准入，等待已接纳事务与异步提交
+  → 服务 Flush → CMod 排水与必要写回 → 服务 Stop
+  → 对需要归属交接的实例确认正常退出 → 逆依赖释放剩余资源
+```
+
+- **启动失败**时，连同已部分启动的资源一起逆序回滚。已接纳工作先结束，不能在回滚中签发正常退出确认。
+- **等待与释放**按最后一次使用排序。任务处理仍需 Actor，写回仍需存储，正常退出确认仍需定位依赖。在途 RPC 保留所需资源并在正常关闭期限内完成响应交付，随后才能关闭对应传输。
+- **失败与超时**沿用 [EC-08](engineering-conventions.md#ec-08)。停领、回调返回或期限到达都不能单独证明本地工作已退出。未完成时保留必要依赖并按既有预算重试。排水或持久化失败、致命退出均不确认正常交接。已发生的登记错误单独上报，不阻断必要写回。
+
+当前实现的 `Drain` 只覆盖部分阶段。完整顺序与现行退出证明见[进程和服务级 Node 收尾](#exit-proof)。

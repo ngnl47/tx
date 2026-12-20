@@ -1,9 +1,11 @@
 # ADR 0004 · 集群内部单向投递与 gRPC Unary 调用
 
-2026-12-20 · **[C5-E 选定 GD](../IMPLEMENTATION_PLAN.md#cluster-communication)，[C6 选定 N1](../IMPLEMENTATION_PLAN.md#communication-components)。** 这是目标架构。先按 [ADR 0005](0005-due-absorption.md) 吸收 Due，通过独立验收后再在 tx 内[替换通信实现](#remove)。现行基线见[接入契约](../due-native-routing-plan.md)和 [Actor ADR 0003](0003-actor-runtime.md)。
+2026-12-20 · **[C5-E 选定 GD](../IMPLEMENTATION_PLAN.md#cluster-communication)，[C6 选定 N1](../IMPLEMENTATION_PLAN.md#communication-components)。** 本文记录目标通信架构，尚未切换。现行接入以 [API 参考](../api-reference.md#服务级-node-装配)、[Due 吸收后的装配](0005-due-absorption.md#assembly)和 [Actor 执行契约](0003-actor-runtime.md#admission)为准。
 
 <a id="decision"></a>
 ## 1. 决策
+
+> **宿主作用域更新。** [U4 目标模型](../domain-model.md#communication)按[部署一致性](../engineering-conventions.md#ec-02)将业务 Unary 宿主从原定的进程共享调整为服务实例独占。通道选型、完成语义、定向授权、同址换代隔离和独立运维入口继续适用。原共享方案的[验收场景](../IMPLEMENTATION_PLAN.md#shared-rpc-acceptance)保留为对照，切换顺序与验收条件见 [GD 集群通信重构](../IMPLEMENTATION_PLAN.md#communication-cutover)。
 
 按调用者需要知道的结果选择通道。普通投递采用 Go 标准库 `net` 和分向 TCP 长连接。需要远端回执或执行结果的调用统一采用 grpc-go Unary。业务继续使用生成方法和已有会话接口，不暴露传输选项。
 
@@ -12,32 +14,32 @@
 ~~~text
 Gate 上行、连接事件、Actor Tell、普通下行
   → 按目标实例提交 → 有界队列 → 单写者即时批写 → 收端解帧
-     ├─ Node 业务消息 → 核验来源、归属与方法 → Actor 邮箱 → 串行执行
-     ├─ Node 连接事件 → 已登记的事件入口
+     ├─ 业务消息 → 核验来源、归属与方法 → Actor 邮箱 → 串行执行
+     ├─ 连接事件 → 接收实例已登记的事件入口
      └─ Gate → 按会话或订阅选择接收者 → SID 邮箱 → WebSocket
 
-需要结果的操作 → 进程共享的业务 Unary 宿主
+需要结果的操作 → 目标服务实例的业务 Unary 宿主
      ├─ Actor Call → 方法授权与实例准入 → 同一 Actor 邮箱 → 返回执行结果
-     ├─ 节点级业务方法 → 指定服务实例 → 返回方法结果
+     ├─ 实例定向业务 RPC → 授权的方法 → 返回方法结果
      └─ 绑定、确认型下行、跨 Gate 控制 → 对应服务 → 返回该操作的结果
 ~~~
 
-一个进程可以组合多个服务。进程拥有业务 Unary 宿主，在启动前统一登记服务，组件只借用注册与端点能力。服务实例身份和方法授权保持独立。数据端点按接收服务公布，端口由监听成功的实际地址确定。保留进程 InstanceID、服务 GID/NID 与实体 UID 的区别。Gate 不创建隐藏 Node，同进程的不同 Node 也不绕过准入直接执行业务。
+一个进程可以组合多个服务。提供业务 RPC 的实例按需装配自己的 Unary 宿主，在开放前登记本实例的方法，组件只借用注册与端点能力。接收实例公布单向投递端点，端口由监听成功的实际地址确定。进程、服务实例和实体分别标识，[现行 InstanceID、GID、NID 与 UID 的用途](../domain-model.md#names)在切换时逐项核对。Gate 调用远端方法无需本地 ActorRuntime，同进程的跨服务调用也须经过寻址与准入。
 
 <a id="completion"></a>
 ## 2. 通道与完成语义
 
 | 操作 | 调用者可以据此判断什么 |
 | --- | --- |
-| Gate → Node 上行、连接事件、Node → Node Tell | 单向提交成功只表示发送侧接纳。远端可能拒绝，客户端业务响应按原有路由和序号另行下行。普通 Tell 不产生业务回执 |
+| Gate 上行、连接事件、跨实例 Actor Tell | 单向提交成功只表示发送侧接纳。远端可能拒绝，客户端业务响应按原有路由和序号另行下行。普通 Tell 不产生业务回执 |
 | 普通 Push、Multicast、Broadcast、Publish | 单向按目标 Gate 提交。收端保留 SID 选择、去重、订阅、容量及短断回放。不能从发送返回值推断远端接纳人数 |
 | Actor Call | Unary 等待原方法的执行结果。目标缺失、准入拒绝和结果未知须区分。调用方离开不撤销已经开始的业务 |
-| 节点级定向业务 RPC | 按服务实例调用，无需创建 Actor。负载快照、容量预占和玩法决策另属应用及 [Fleet / Allocation](0002-service-lifecycle.md) |
+| 实例定向业务 RPC | 按服务实例调用，无需创建 Actor。负载快照、容量预占和玩法决策另属应用及 [Fleet / Allocation](0002-service-lifecycle.md) |
 | BindGate、Subscribe | Unary 确认绑定或订阅变更。保留 [Role.Enter](../../../txgame/server/services/game/handler/role.go) 在 Ready 前的核验与绑定，以及发起 Game 在绑定成功后可立即使用新定位的语义 |
 | 要求确认的 Push、Publish 等 | Unary 确认目标 Gate 的接纳结果。批量只统计已知接纳数，区分无人订阅、部分成功及无成功且有错误。未获回执的目标也可能已接纳。客户端累计 Ack 独立推进回放裁剪 |
 | 跨 Gate 的会话查询与终止 | 复用业务 Unary 宿主，保留会话身份、旧连接隔离和各方法的完成条件。不能用连接断开代替逻辑会话终止 |
 
-**操作结果由该操作的所有者定义。** Call 和 Tell 复用 [Actor 执行契约](0003-actor-runtime.md#admission)。是否允许冷建由方法权限决定。普通上行和内部 Tell 只查已有实例。已装配、无额外中间件或前后置处理的静态入口可复用方法查找结果，保留宿主、来源、玩家绑定、本代实例、Node 等待计数及失败回收。接收协程只尝试非阻塞准入，不运行 Handler，不等待邮箱空位或同步发送错误回包。其他入口保留必要的 Router 调度。
+**操作结果由该操作的所有者定义。** Call 和 Tell 复用 [Actor 执行契约](0003-actor-runtime.md#admission)。是否允许冷建由方法权限决定。普通上行和内部 Tell 只查已有实例。已装配、无额外中间件或前后置处理的静态入口可复用方法查找结果，仍须核验宿主、来源、玩家绑定和本代 Actor，失败时回收消息，退出时等待已开工的工作。[实体绑定是否另需等待](../IMPLEMENTATION_PLAN.md#ownership-cache-and-drain)在 GD1 核对。接收协程只尝试非阻塞准入，不运行 Handler，不等待邮箱空位或同步发送错误回包。其他入口保留必要的 Router 调度。
 
 发起方在首次定位前给同步调用确定期限，沿途继承更短期限。grpc-go 负责请求关联、期限传播与响应交付。取消可中止等待，不能证明远端未执行。普通投递只在发送前有限重定位。按 UID 确认的单播有一项例外，旧 Gate 明确返回会话不存在且**重新定位命中不同 Gate**时，才允许向新目标再提交一次，每次独立取得发送缓冲。定位未变保留拒绝，超时、断链、结果未知均不自动重投。不可丢任务沿用独立的 [JetStream 任务契约](../deployment/jetstream-tasks.md)。
 
@@ -68,7 +70,7 @@ Gate 上行、连接事件、Actor Tell、普通下行
 | 实际交给发送端的内存 | 提交与归还 |
 | --- | --- |
 | 独立、只读且寿命足够的字节 | 直接持有并跨目标共享，生产者也不得改写。各目标单独构造头，写完解除引用，无须包装引用计数 |
-| 可移交的池块 | 单目标独占移交。多个异步目标免复制共享时，在首次提交前按实际目标数分配使用权，复用[已有缓冲](../../../due-for-tx/core/buffer/bytes.go)的 `Delay(n)` 和逐目标 `Release` |
+| 可移交的池块 | 单目标独占移交。多个异步目标共享时，首次提交前按实际使用份数调用 [Buffer.Share(n)](../../internal/transport/buffer/buffer.go)，每份调用一次 `Release()`。没有接收者时由持有者直接释放 |
 | 借用期短且无法移交的字节 | 在借用期内复制一次，随后共享只读副本。收端异步交付同样不能留用下次读取会覆盖的切片 |
 
 每次提交接管一份使用权，拒绝当场归还。接纳后，写入返回或退役丢弃且不再访问时恰好归还一次。调用方超时、出队或开始写均不能提前归池。`net.Buffers.WriteTo` 会修改向量，保留原始归还依据，批次结束清除复用槽中的引用。按最终待写内存判断，即使正文已独立编码，后续封包仍可能换成池块。
@@ -103,7 +105,7 @@ Gate 上行、连接事件、Actor Tell、普通下行
 <a id="retain"></a>
 ## 5. Due 吸收阶段保留清单
 
-以[现有 fork 修复与测试](../due-fork-retention.md)、[A4-F 应用基线](../acceptance/actor-runtime-a4-f-20261218.md)和[实际构建依赖闭包](../IMPLEMENTATION_PLAN.md#due-absorption)共同确定迁移范围。下列为迁移前的定位入口，吸收时同步更新引用。按 [ADR 0005 的迁移分类](0005-due-absorption.md#scope)保留有效行为和回归，具体实现可在职责接管后替换。
+以下保留迁移前的目录和名称，用于追溯 [Due 修复与测试](../due-fork-retention.md)、[A4-F 应用基线](../acceptance/actor-runtime-a4-f-20261218.md)和[构建依赖闭包](../IMPLEMENTATION_PLAN.md#due-absorption)。迁入范围见 [ADR 0005 的迁移分类](0005-due-absorption.md#scope)。
 
 ~~~text
 due-for-tx/
@@ -124,11 +126,13 @@ txgame/server/                     应用装配、登录恢复、生成产物、
 txbot/                             客户端、WS、KCP、握手及互通取证
 ~~~
 
-清单覆盖必要行为和测试，包含 Container、生命周期 Hook、编解码、握手、日志和观测接线等传递依赖。逐项核对嵌套模块、工具、依赖替换和包可见性。按需迁入有效实现，不整体引入无调用的插件。保留当前通信行为与用例，隔离原型不进入正式构建。跨仓依赖切换后不得依赖旧工作副本。
+迁移按实际依赖保留了生命周期钩子、编解码、握手、日志和观测接线等能力及回归用例。无调用的插件和隔离原型未纳入正式构建。
 
-[DA4-B4b](../acceptance/due-absorption-da4-b4b-20261220.md) 已将物理接入、UID 绑定及会话委托迁入 [Gate](../../internal/cluster/gate)，将独立拨号与安全握手迁入 [Client](../../internal/transport/client)。SID、累计 Ack 和回放继续由 [msgq](../../modules/msgq) 管理。正式入口待成套切换。
+[DA4-B4b](../acceptance/due-absorption-da4-b4b-20261220.md) 已将物理接入、UID 绑定及会话委托迁入 [Gate](../../internal/cluster/gate)，将独立拨号与安全握手迁入 [Client](../../internal/transport/client)。SID、累计 Ack 和回放继续由 [msgq](../../modules/msgq) 管理。
 
-[DA4-B4c](../acceptance/due-absorption-da4-b4c-20261220.md) 已迁入 [Node 与 Actor](../../internal/cluster/node)。本阶段保留 DRPC 共享 Router、单邮箱和 Mesh 定向调用。Link 继续通知绑定增减，Node 统一等待实例、任务和本地绑定。后续通信重构再[联合研判实体归属缓存与关闭等待](../IMPLEMENTATION_PLAN.md#ownership-cache-and-drain)。
+[DA4-B4c](../acceptance/due-absorption-da4-b4c-20261220.md) 已迁入 [Node 与 Actor](../../internal/cluster/node)。吸收后仍使用 DRPC 共享 Router、单邮箱和 Mesh 定向调用。Link 继续通知绑定增减，Node 统一等待实例、任务和本地绑定。后续通信重构再[联合研判实体归属缓存与关闭等待](../IMPLEMENTATION_PLAN.md#ownership-cache-and-drain)。
+
+[DA4-C](../acceptance/due-absorption-da4-c-20261220.md) 已将正式入口切换到 tx 内核，[DA6](../acceptance/due-absorption-da6-20261220.md) 已验证无旧仓构建和跨进程运行。后续 GD 阶段才替换现行通信实现。
 
 **旧版反例。** C3-A 在旧 DRPC 复现满载关闭阻塞，C4-B1 复现按 UID 确认推送超时后过早归还正文、定位未变掩盖拒绝。[DA4-B3](../acceptance/due-absorption-da4-b3-20261220.md) 已在 Due 工作副本修复两处问题，并在 tx 传输层复验满载关闭及在途正文所有权。[DA4-B4a](../acceptance/due-absorption-da4-b4a-20261220.md) 已在迁入的 Link 上复验 UID 重定位与写者暂停。通信正式替换前保留这些反例。迁移引入的回归在吸收阶段解决。
 
@@ -142,7 +146,7 @@ txbot/                             客户端、WS、KCP、握手及互通取证
 | DRPC 通用 Call、调用序号生成、`pending`、逐请求等待与超时关联、回执编解码、应答写队列及跨连接回执缓存 | 需要结果的命令逐项迁至 Unary 或确认无受支持调用方。验证部分成功、拒绝、超时、迟到、取消及关闭。保留客户端请求 Seq、SID 序号、Actor 结果结算及可靠任务确认 |
 | DRPC 为请求响应维护的双向业务分派、旧代队列恢复、冗余连接状态与配置 | 单向通道完成握手、退役、满载关闭和同址换代验收后删除。保留必要的连接存活检测、读写退出与新提交建连能力 |
 | 旧单向帧中无用的请求号、重复包装与中转解析 | 新帧在两端共同切换，覆盖分段、大小边界、普通上下行、Tell 和事件。不得据此移除投递字段、业务包头或客户端协议 |
-| 各 Node 重复的业务 RPC 服务端启动、监听、注册和关闭接线，重复的发现及拨号适配 | 进程宿主接管后，按方法验证实例定向、生成代码、连接回收、Trace、服务组合与排水。只删已被接管的部分，保留节点级业务调用、会话控制与独立 Control |
+| 重复的业务 RPC 服务端启动、监听、注册和关闭接线，重复的发现及拨号适配 | 各实例复用同一套宿主装配代码，独立持有资源。按方法验证实例定向、生成代码、连接回收、Trace、服务组合与排水。只删已被接管的部分，保留实例定向业务调用、会话控制与独立 Control |
 | 静态 Actor 入口的重复查表、共享 Router 二次排队 | 限已证明可直接准入的入口，验证旧代隔离、满载拒绝、错误反馈、请求回池及退出计数。其他 Router 职责继续保留 |
 
 **不能用四个原型方法推定命令迁移完整。** C5-B 只接入 Bind、Subscribe、确认 Push 和 Publish。[批量投递用例](../../../txgame/server/services/gate/native_batch_test.go)还依赖确认 Broadcast、Multicast 和 Unsubscribe。[在线检查](../../../txgame/server/services/gate/native_login_fixture_test.go)依赖 IsOnline。逐项保留其有效语义，区分远端确认与本地测试观察。对 Unbind、GetIP、Stat、远端 Disconnect、Gate/Node GetState 和 SetState 等先核对真实调用、公开承诺和测试范围。只为仍需远端结果的命令保留 Unary，不能误删本地断链、解绑、状态或计数能力。

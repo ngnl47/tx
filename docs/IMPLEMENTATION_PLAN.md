@@ -1,8 +1,10 @@
 # 当前基线与后续验收计划
 
-**主线顺序**　[Due 吸收已通过 DA6](#da6) → [U1～U5 限界上下文与统一语言研判](#ubiquitous-language) → [GD 通信正式重构](#communication-cutover)。
+**主线顺序**　[DA6 独立验收通过](#da6) → [U1～U5 目标模型与分批计划完成](#ubiquitous-language) → [SA 服务装配](#service-assembly) → [GD 集群通信](#communication-cutover) → [GW 标准玩家接入](#gateway-cutover)。
 
-2026-12-20 · **[DA6 无旧仓独立验收通过](acceptance/due-absorption-da6-20261220.md)**。五模块无旧依赖，271 项空目录生成及二次生成一致。普通 test 制品完成跨进程接入、退出与 600 秒跨 Game 自然回写。同步修正 txe2e 取证，普通和 race 各 1,214 项逐项相同。下一阶段从 U1 只读盘点开始。
+`feature/domain-model` 已完成术语、目标模型、架构图和分批计划的文档收口。现行接入仍以 [DA6](#da6) 为准。下一步从 [SA1 装配契约](#service-assembly)开始，三个重构阶段均未实施。GD 指 Go net 单向投递、符合条件的静态直接准入与 gRPC Unary 组合，GW 指可复用的 Gateway 能力。
+
+2026-12-20 · **[DA6 无旧仓独立验收通过](acceptance/due-absorption-da6-20261220.md)**。五模块无旧依赖，271 项空目录生成及二次生成一致。普通 test 制品完成跨进程接入、退出与 600 秒跨 Game 自然回写。同步修正 txe2e 取证，普通和 race 各 1,214 项逐项相同。
 
 2026-12-20 · **[DA5-C 全局状态与关闭完成](acceptance/due-absorption-da5-c-20261220.md)**。核对不同配置下的包长、运行模式、公布地址、日志与观测身份。修复关闭期限读取竞争和启动期间误报排水完成，普通与 race 各 383 项通过。
 
@@ -584,6 +586,8 @@ ST0 为静态评审。ST1～ST5 先验证框架、存储与生成入口，ST6 �
 <a id="m0-actor"></a>
 ### M0 · Actor 三条投递路径
 
+以下记录 M0 当时的投递与计时路径。旧调度器可在 `due-for-tx` 历史版本 `22848dc2` 的 `cluster/node/scheduler.go` 中查阅。调度与调用关联的演进见 [Actor 重构记录](adr/0003-actor-runtime.md#removal)，现行链路见[投递与调用](design.md#actor-delivery)。
+
 ```text
 大厅 WS    Gate → Node 路由 → Context.Next → 调度与绑定查找 → Actor.Next
 内部 Call  Mesh → 生成 Service → Prepare → Calls.Do → Actor.Deliver → Actor.Next
@@ -595,8 +599,8 @@ ST0 为静态评审。ST1～ST5 先验证框架、存储与生成入口，ST6 �
 
 | 用例 | 投递等待起止点 | 完成边界 |
 | --- | --- | --- |
-| [大厅 Bag_Claim](../../txgame/server/gen/cmd/role_handler.go) | 可信来源建立后、`c.Next()` 前 → Actor 开始本次分派。随原生 Context 传递本机时间，包含[调度与绑定查找](../../due-for-tx/cluster/node/scheduler.go) | Next 成功只说明投递成功。处理结果与 `c.Response` 或失败通知分开，不能推断玩家收到或 Ack |
-| [内部 Fightroom.Enter](../../txgame/server/gen/cmd/fightroom_handler.go) | Prepare 后，[Calls.Do](../modules/actor/call/call.go) 发起投递前 → `Calls.Handle` 匹配有效等待并准备执行。复用 pending，不建第二份关联表 | 包含 [Deliver 本地封装与投递](../../due-for-tx/cluster/node/actor.go)，排除定位、网络和 Prepare。调用方取消与已开始 Handler 的完成分别记账，不重投 |
+| [大厅 Bag_Claim](../../txgame/server/gen/cmd/role_handler.go) | 可信来源建立后、`c.Next()` 前 → Actor 开始本次分派。随原生 Context 传递本机时间，包含当时的调度与绑定查找 | Next 成功只说明投递成功。处理结果与 `c.Response` 或失败通知分开，不能推断玩家收到或 Ack |
+| [内部 Fightroom.Enter](../../txgame/server/gen/cmd/fightroom_handler.go) | Prepare 后，`Calls.Do` 发起投递前 → `Calls.Handle` 匹配有效等待并准备执行。复用 pending，不建第二份关联表 | 包含 `Actor.Deliver` 的本地封装与投递，排除定位、网络和 Prepare。调用方取消与已开始 Handler 的完成分别记账，不重投 |
 | [直连 PVP_Input / PVP_Probe](../../txgame/server/services/pvp/battle.go) | 房间预检和 Prepare 后，复用 Do → Handle 边界。保留 `client` 来源、凭据及代次校验 | Input 成功无逐条响应，封帧另有时序。Probe 沿原 Peer 和网络 Seq 返回，保留[校时起点](../../txgame/server/services/pvp/handler/battle.go)，不经过 Gate 或 SID |
 
 统一称为**投递至执行等待**，无法精确分离原生邮箱驻留时间。使用同进程单调时钟。投递失败或取消后未开始不产生执行样本，不用零耗时填补。已开始的 Handler 按实际返回计一次，迟到或重复回包不追加样本、不改写调用方超时。内部 Tell 走 Node 路由与 `Entities.Dispatch`，local Post 只投当前激活。两者保留单向语义，无可靠起点时只统计实际执行，不增加等待、确认或重投。
@@ -1162,13 +1166,10 @@ L2-B 在 tx 单独运行 `go test -race -count=1 -run '^TestServiceNodeRegistrat
 
 ## 当前主线
 
-[可观测性与存储重构](#delivery)和 [Actor 运行时 A4](#actor-runtime) 已按研发基线收口。`feature/cluster-communication` 已交付[通信架构决策](#cluster-communication)、[单向基础设施选型](#communication-components)及 [Due 吸收设计](#due-absorption)。当前 `feature/due-absorption` 已通过 [DA6 独立验收](#da6)。后续先独立完成[限界上下文与统一语言研判](#ubiquitous-language)，再[按 GD 方案重构通信](#communication-cutover)。[跨语言通信协议与序列化](#protocol-serialization)和 [Actor 自动回收与单节点容量](#actor-residency)仅登记待研判。后续再复核 [L2-C 方案 B](#l2-c-wiring)、摘流、灰度与滚动发布设计。[生命周期专项](#node-lifecycle)保持暂停。
+[可观测性与存储重构](#delivery)和 [Actor 运行时 A4](#actor-runtime) 已按研发基线收口。[通信架构决策](#cluster-communication)、[单向基础设施选型](#communication-components)及 [Due 吸收](#da6)已交付。后续重构按 [U5 的依赖与交付边界](#cutover-order)分批验收。
 
-以 Due 为底座，tx 提供数据、会话及生命周期增强。活动应用由 txgame、txclient 和 txbot 承接；服务级 Node、进程级排水、WS Gate、SID 邮箱、原生 Actor 分派与实体归属以[主线计划](due-native-routing-plan.md)为唯一契约来源。
-
-- [N2 验收表](due-native-routing-plan.md)：已收口；分批证据不等于当前统一构建实测。
-- [Due fork 当前清单](due-fork-retention.md)：真实调用、有效测试与保留依据。
-- [N3 有限验收](due-native-routing-plan.md)：已收口；普通包九项、当前专项与继承 N2 分列，见[总表](../../txgame/docs/acceptance/n3-entry-map.md)。
+- **当前接入。** tx 自主维护吸收后的运行时。接入与资源所有权见 [API 参考](api-reference.md#服务级-node-装配)和 [ADR 0005](adr/0005-due-absorption.md)。[Due 来源索引](due-fork-retention.md)、[N2 与 N3 历史计划](due-native-routing-plan.md)及 [N3 验收总表](../../txgame/docs/acceptance/n3-entry-map.md)仅用于追溯当时的职责和证据。
+- **独立待办。** [跨语言通信协议与序列化](#protocol-serialization)和 [Actor 自动回收与单节点容量](#actor-residency)尚未排期。[生命周期专项](#node-lifecycle)保持暂停，后续复核 [L2-C 方案 B](#l2-c-wiring)、摘流、灰度与滚动发布设计。
 
 文档只维护当前方案与仍有意义的证据，不保留退役原型和专属旧方案报告。新增 fork、协议或职责边界变更先评审。
 
@@ -1259,12 +1260,12 @@ A4-C～E 按依赖顺序连续适配，共同切换。中间批次按受影响�
 
 **2026-12-19 采用 [ADR 0004](adr/0004-cluster-communication.md) 的 GD 方案。** tx 和 Due 按同一团队的长期维护范围评估。普通投递使用 Go net，静态 Actor 路由在满足准入条件时直接尝试入邮箱。需要远端确认或业务结果的调用使用 grpc-go Unary，运维 Control 独立。只交付一种数据通道。SD 的适用条件及重评依据保留在 [ADR 证据与取舍](adr/0004-cluster-communication.md#evidence)。
 
-**[通信头与业务正文解耦](adr/0004-cluster-communication.md#wire)。** 单向内核解析必要的二进制通信头，路由适配读取业务包头，正文由收发端按生成契约编解码。保留 BON 与客户端协议，暂缓 TTHeader。具体线格式、额度和默认连接数未定。现行 [EC-09](engineering-conventions.md#ec-09) 及 [Due 接入契约](due-native-routing-plan.md)在正式切换前继续适用。
+**[通信头与业务正文解耦](adr/0004-cluster-communication.md#wire)。** 单向内核解析必要的二进制通信头，路由适配读取业务包头，正文由收发端按生成契约编解码。保留 BON 与客户端协议，暂缓 TTHeader。具体线格式、额度和默认连接数未定。现行 [EC-09](engineering-conventions.md#ec-09) 及 [tx 接入契约](api-reference.md#服务级-node-装配)在正式切换前继续适用。
 
 | 当前正式路径 | 吸收后正式重构的目标 |
 | --- | --- |
 | Due DRPC 的 Gate 上下行、事件、Actor Tell 及确认命令 | 普通投递走有界单向通道，按 [操作完成条件](adr/0004-cluster-communication.md#completion)拆出确认命令 |
-| Due Mesh Actor Call 与 tx Shared RPC Host 跨 Gate 会话控制 | 进程共享业务 Unary 宿主，按服务实例寻址。保留 Actor 和会话各自的授权、准入与结果语义。支持无需 Actor 的节点级定向业务 RPC |
+| Due Mesh Actor Call 与 tx Shared RPC Host 跨 Gate 会话控制 | 按服务实例寻址，业务 Unary 宿主的作用域按 [U4](domain-model.md#communication)更新。保留 Actor 和会话各自的授权、准入与结果语义。支持无需 Actor 的实例定向业务 RPC |
 | tx Control RPC | 继续独立提供生命周期与运维控制。负载快照、预占及容量分配留给 [Fleet 与 Allocation](adr/0002-service-lifecycle.md) |
 
 ### 隔离证据与验收边界
@@ -1386,45 +1387,86 @@ DA4-B 各步将依赖[私有类型](adr/0005-due-absorption.md#packages)的构�
 
 **交付阻塞条件。** 新增或加重的数据安全、语义及资源回归，旧仓依赖、生成漂移或必需验收缺证均阻塞吸收交付。单独复核 [Due Fatalf 跳过收尾](#l1-review) 的 P0 路径。若已确认成功的关键数据仅驻内存且不可恢复，阻塞对应部署。接管日志或 Container 时须传回失败，禁止吞错继续启动。其他存量风险保留复现及责任阶段，不借此恢复整个生命周期专项。
 
-**[DA6 验收记录](acceptance/due-absorption-da6-20261220.md)** 包含输入与制品摘要、回归清单、原 Fatalf 复核和未覆盖项。原仓只保留历史，[接入契约](api-reference.md#服务级-node-装配)与[来源索引](due-fork-retention.md)已更新。Linux 仅交叉构建，本次未验证云端容量。吸收阶段到此结束，后续独立开展 [U1～U5](#ubiquitous-language)。
+**[DA6 验收记录](acceptance/due-absorption-da6-20261220.md)** 包含输入与制品摘要、回归清单、原 Fatalf 复核和未覆盖项。原仓只保留历史，[接入契约](api-reference.md#服务级-node-装配)与[来源索引](due-fork-retention.md)已更新。Linux 仅交叉构建，本次未验证云端容量。后续设计与计划见 [U1～U5](#ubiquitous-language)。
 
 <a id="ubiquitous-language"></a>
-## 限界上下文与统一语言研判 U1～U5 · 待启动
+## 限界上下文与统一语言研判 U1～U5 · 设计与分批计划已完成
 
-按 [EC-01](engineering-conventions.md#ec-01) 从实际职责和生命周期划分概念适用的边界。优先评估用 `ServiceInstance`（服务实例）表示一个 `Service` 的一次具体运行。术语选择与组件去留分别论证，尚未决定改名或删除组件。
+**交付范围。** [框架术语表](domain-model.md)维护术语、对象关系与生命周期，[设计总览](design.md#model-evolution)按实际场景图解。当前分支不迁移组件、不做全库改名，不调整接口、配置、协议或生成物。正式接入仍以 [DA6 基线](#da6)为准。
 
-| 阶段 | 工作与产出 |
+| 阶段 | 交付物 |
 | --- | --- |
-| U1 术语盘点 | 优先核对拓扑讨论中的 Node、装配组件 [CModNode](../server/cmod_node.go) 与借用视图 [actor.Node](../modules/actor/node.go) 各指什么。沿实际接线区分 txgame 的逻辑服务 Gate、tx 的接入能力和发现登记中的 `gate`，盘点 Mesh、Link、Locator、Session、Mailbox 等术语的同义、多义及 Due 历史来源 |
-| U2 领域建模 | 按进程、服务、实例、接入、会话、执行、归属和通信的实际职责划分限界上下文。结合组合部署区分进程与服务实例，明确 ServiceInstance、Endpoint（通信端点）、Registration（服务发现登记记录）的身份、职责、生命周期及数量关系。核对[固定 `gate` 登记](../internal/cluster/gate/gate.go)中名称、类型和别名各自的用途，评估哪些需要固定，避免将项目服务名、实例身份与接入方式绑定。若 Node 与服务实例同义，评估让 Node 退出正式模型，口语可保留“Game 节点” |
-| U3 职责复核 | 从术语冲突反查可合并、拆分或消除的对象。单独评估能否取消 CModNode 独立组件，逐项核对服务宿主、Actor Runtime、定位与通信层能否承接身份、装配、定向寻址、准入和排水，识别必须独立协调的职责。避免直接改名为 `CModServiceInstance`。对标准玩家接入，比较 Service 直接持有组件与宿主按需装配 `CModGateway` 的资源所有权和生命周期，不预设新增 CMod |
-| U4 统一语言 | 依据 U1～U3 结论形成一份权威术语表、对象关系和命名约定。注明上下文、所指对象、职责、资源所有权、基本生命周期及对象间的数量关系 |
-| U5 分批落地计划 | 按确认的术语和职责划分安排各批次所属重构、先后顺序与验证范围，覆盖组合部署、端点登记与注销、准入和排水，纳入下方通信反例和两种接入路径。随对应重构同步代码、生成输入及产物、配置和文档，无需预先全库改名 |
+| U1 现状盘点 | 沿声明、登记、接入、投递、执行与收尾核对[旧称对照](domain-model.md#names)及[历史来源](due-fork-retention.md) |
+| U2 限界上下文 | 分清[进程、服务实例、端点与登记](domain-model.md#topology)，分别确定[通信与定位](domain-model.md#communication)、[本地执行](domain-model.md#execution)、[玩家接入](domain-model.md#access)的边界 |
+| U3 职责复核 | 用[五种服务](design.md#instance-assembly)及[自定义 CMod](domain-model.md#assembly)复核装配、授权、资源作用域与[关闭依赖](design.md#instance-lifetime) |
+| U4 统一语言 | 上述结论汇入一份术语表，按 [EC-01](engineering-conventions.md#ec-01)统一命名，按 [EC-02](engineering-conventions.md#ec-02)明确部署一致性。目标图和现行图分列，尚无运行时切换或验证结论 |
+| U5 分批衔接 | 明确以下[重构顺序](#cutover-order)、跨仓切换点、每阶段可独立交付的结果与验收条件。未决的实现选择在对应阶段验证 |
 
-**U1～U3 通信职责。** 优先评估能否消除 Mesh 独立概念。 [现有 Node 接线](../internal/cluster/node/server.go)在提供 Mesh 服务时，用同一 ID 为两个端点分别发布 `node` 和 `mesh` 两条 `registry.ServiceInstance` 记录。[注册中心](../internal/cluster/registry/registry.go)以登记名对应的前缀和 ID 组成键。核对实例数量时不能直接按登记条数计数。分别判断能否取消独立的 `mesh` 分类与登记、去掉 [Actor 引用](../../txgen/gen/templates/actors.go.tmpl)和[调用模板](../../txgen/gen/templates/protocol.go.tmpl)对 `mesh` 和 `direct://` 的依赖。
+<a id="cutover-order"></a>
+### U5 · 依赖与交付边界
 
-- 联合核对 Cluster、Registry、Discovery、Locator、Link、RPC Host 和 RPC Client，明确成员登记与发现、实体定位、目标解析、单向发送、连接复用与退役、进程级 Unary 服务注册与收尾各由谁负责。评估 Link 是否仍需作为上层独立概念。
-- 评估 Actor Call、实例定向 RPC、确认命令和跨 Gate 会话控制能否共用 RPC 客户端管理。沿用 [ADR 0004 的各方法完成语义](adr/0004-cluster-communication.md#completion)，保留独立运维 Control RPC，不预设合并所有目录或连接池。
+```text
+SA 服务装配     实例拥有什么，宿主何时可以释放
+  ↓ 交付实例装配、直接授权和统一收尾，沿用现行通信
+GD 集群通信     如何找到目标，投递或调用在何处完成
+  ↓ 交付实例寻址、两类通道与结果契约，沿用项目接入流程
+GW 标准玩家接入 如何按项目策略建立、恢复和结束会话
+  ↓ 交付可复用的接入流程，项目保留身份与业务决策
+```
 
-**U2～U3 玩家接入边界。** 保留 Gate 作为 txgame 的逻辑服务，优先评估以 `Gateway` 表示 tx 可组合的标准玩家接入能力。沿项目的[服务装配](../../txgame/server/services/gate/registration.go)、[网络接入](../../txgame/server/services/gate/network.go)、[接入控制](../../txgame/server/services/gate/control.go)、[会话接管](../../txgame/server/services/gate/sessions.go)和[下行投递](../../txgame/server/services/gate/downlink.go)，对照 tx 的 [gate](../modules/gate/)、[agent](../modules/agent/) 和 [msgq](../modules/msgq/)，核对接入状态机与客户端 Ready 的发送条件、SID 生命周期与 CID 换代、下行 Ack 与回放、迟到响应隔离及跨 Gate 接管。评估由项目定义身份认证、账号与选角、准入与顶号策略及业务准备（如 `Role.Enter`），由 tx 按约执行并保证通用会话一致性。
+- **先确定资源归属。** 新的通信监听、连接和订阅需要实例身份、准入与关闭边界。先在旧通信下验证装配，能单独定位授权、资源泄漏和写回回归。新帧设计不依赖装配实现，正式接线使用 SA 的宿主。
+- **对外身份只切一次。** [现有发现记录](../modules/discovery/directory.go)要求非空端点，[部署工具](../../txgame/cmd/clusterctl/due_local.py)按端点和完整服务集合识别进程。SA 先分清进程和实例的本地资源，保留现行对外身份及登记。GD 同批迁移发布者、使用者和取证工具，避免为旧模型重做一套登记或为 Login 虚设业务 RPC。
+- **接入逻辑可先验证。** [现有委托](../modules/gate/gate.go)和[准备回调](../../txgame/server/services/gate/native_login_fixture_test.go)已能替换项目策略。GW 正式迁移排在 GD 后，以便直接复用实例定向、绑定、推送及会话控制，避免让通用接入先依赖旧 Mesh 和 Link 再改一次。GD 无需等待通用 Gateway。
 
-**U4～U5 通信反例。** 用以下场景核对命名和资源所有权，明确后续各批次的验证条件，本阶段不迁移实现。
+<a id="cutover-evidence"></a>
+### 三阶段共用的交付判断
 
-- **多实例共享端点。** 组合部署时，若多个 ServiceInstance 共用进程 RPC 端点，核对进程与服务实例身份、方法授权及定向调用。对照 [Mesh 客户端](../internal/cluster/mesh.go)、[实例连接缓存](../internal/instanceconn/cache.go)与[会话控制客户端](../modules/msgq/client.go)的复用与退役机制。单服务摘流不能误关其他服务仍在使用的连接，同址换代不能把发往旧实例的调用交给新实例。
-- **共享宿主关闭。** 对照 [Mesh 的 GracefulStop](../internal/transport/mesh/server.go) 与 [RPC Host 的 Stop](../modules/rpc/host.go)，评估如何封闭新工作准入、保留已接纳工作所需的依赖、等待在途响应交付后再关闭。明确交付的可验证边界、超时后的收尾责任及资源释放条件。
+每阶段交付一套可独立构建、运行的配套版本。切换前明确可以退回的版本与数据条件，不预设新旧节点可以混跑。下列要求与各阶段验收条件合并检查，不另设一轮全量验收。
 
-**U5 接入验收标准。** 将以下两项纳入后续分批验证，本阶段无需建设第二款游戏。
+- **工程与证据。** 沿用 [DA6 的取证方法](acceptance/due-absorption-da6-20261220.md)，按影响路径做普通及 race 回归。用同版普通 test 制品复验相应组合和分进程场景，记录版本、有效用例与未覆盖项。历史通过数量不作门槛。改动生成契约时，从输入和模板开始，空目录全量导出、二次导出一致并编译消费方。同步实际受影响的配置、示例、工程约定和现状图。
+- **关闭与数据。** 变动准入、等待或释放顺序时复核[统一收尾](design.md#instance-lifetime)和[失败注入](../../txgame/server/internal/writeback/process_shutdown_test.go)。超时不得提前释放依赖或重复启动排水。注销错误单独传回，不能阻断必要写回。排水、写回失败或启动回滚不得确认正常退出。SA 改变存储所有权，阶段验收复验一次[跨 Game 自然回写](acceptance/due-absorption-da6-20261220.md#4-跨-game-持久化)，核对原 600 秒排期、修订、Dirty Index 与 MongoDB 读回。后续只在再次影响这些保证时重跑长周期场景。
+- **范围。** 按 [EC-10](engineering-conventions.md#ec-10)判断交付阻塞。[L2](#l2) 的新增分配、摘流与原连接透明切换及[生命周期专项](#node-lifecycle)的故障退出策略继续暂停。[Actor 回收](#actor-residency)、[业务序列化](#protocol-serialization)和[云端容量](client-protocol-txbot-plan.md#lobby-capacity)独立排期。
 
-- **标准接入。** 第二款游戏复用该能力时，业务开发者只需定义身份、准入策略和业务准备流程，无需重写 SID 绑定、短断恢复、迟到响应隔离与邮箱回放的一致性逻辑。
-- **独立接入。** 保留[玩法直连网络](../../txgame/server/services/pvp/network/server.go)。以 Pvp KCP 直连验证玩法能独立定义身份、断线恢复和追帧，无需经过 Gateway 或复用大厅 SID 回放。
+<a id="service-assembly"></a>
+## SA · 服务装配重构 · 下一阶段
 
-术语表、对象关系、命名约定和分批验证计划明确后，进入 [GD 通信正式重构](#communication-cutover)。涉及[实体归属缓存与关闭等待](#ownership-cache-and-drain)的职责问题沿用原联合研判条目。
+**交付边界。** 以[实例独立装配](design.md#instance-assembly)替换[当前装配](adr/0005-due-absorption.md#assembly)。tx 管理生命周期，txgame 选择能力、传入项目策略。一个进程仍只有一套信号、Control RPC、观测出口和关闭协调，不能给每个子服务各跑一个完整 Server。
+
+| 批次 | 工作 | 通过条件 |
+| --- | --- | --- |
+| SA1 声明与授权 | 以一个内置能力和一个项目自定义能力核对强类型构造与直接借用。由装配框架登记所有者，内部 Component 由父级管理 | 只校验选中实例所需配置，整体预检前不打开外部资源。重复登记、缺失直接依赖和越权借用可识别。仅在构造关系与阶段约束覆盖原语义后，移除重复的 Spec、Requires、After 与拓扑描述 |
+| SA2 资源作用域 | 各实例持有存储、Procedure、任务及业务状态，取消跨服务共享 EntityCache。需要旧 Cluster 的实例各自调用现有 [Config.Open](../modules/cluster/resources.go)，保留服务级 Node 及现行传输 | 验证部分启动失败的[逆序回滚](../internal/framework/cmod_host_test.go)、并发 Stop、后台任务实际退出与依赖最后释放。多实例的[健康读数](../metrics/health.go)不能相互覆盖，进程出口只初始化一次 |
+| SA3 自定义能力与消费入口 | 用审核 SDK、异步上报的小型夹具和真实 [TaskQueue](../internal/framework/cmod_tasks.go)检验同一生命周期。消费按需参与 Input 阶段，发布者无需消费者 | 业务就绪后才领任务，停领后等已领取的本地工作再关 Actor。复现[回调超时早于 Handler 退出](../internal/taskqueue/worker.go)的交错，验证依赖仍有效。上报在生产者结束后排空。保留 [JetStream 确认语义](deployment/jetstream-tasks.md)，消除宿主专用消费接线 |
+| SA4 实例接线 | 接收入口绑定目标实例的 Provider，移除[应用全局回退](../../txgame/server/internal/operation/process.go)和[共享业务目录](../../txgame/server/services/directory.go)，分开 Locator 配置与 Gate 私有配置 | 本地、远端、后台入口只取得本实例授权，期限、Trace、事务边界不丢失。Login、Game 分别拥有目录缓存，读取同一权威数据。连续启动不同配置无旧引用、错误订阅或重复关闭 |
+| SA5 五服务验收 | 按 [EC-02](engineering-conventions.md#ec-02)固定功能配置，补齐 Login、Gate、Game、Pvp、Sched 单启与组合的装配对照。系统场景复用 [Game 与 Pvp 合启](../../txe2e/tests/test_combined_services.py)和[有限调度](../../txe2e/tests/test_sched.py) | 依赖、授权与调用路径一致。移除必要依赖后，两种部署均能暴露错误，交换声明顺序不改变结果。Login 无 Actor 依赖，Gate 无隐藏 Node。核对已开工任务、Procedure、Flush、受控写回失败和跨 Game 持久化连续性 |
+
+**SA 退出时的过渡边界。** [进程发现与发号所依赖的身份](../internal/framework/assembly.go)、[旧 RPC 监听与公布地址](../internal/framework/cmod_rpc.go)仍按现行部署接线。只向实例借出所需视图，保留现有 GID、NID、租约、绑定等待与退出确认，不扩充共享能力。此时只确认装配和业务资源隔离。对外登记及通信资源独占随 GD 一起验收。
 
 <a id="communication-cutover"></a>
-## tx 内 GD 通信正式重构 · 待 U1～U5 研判完成
+## GD · 集群通信正式重构 · SA 验收后
+
+**交付边界。** 使用 SA 的实例装配与统一收尾，落实 [ADR 0004](adr/0004-cluster-communication.md#decision)。先核对身份和准入，再接入 Unary 与单向通道。GD2～GD4 可分批验证，改变登记、寻址及内部线协议的部分在 GD5 成套切换。保留 txgame 接入编排、现有客户端协议与 BON 业务正文。
+
+| 批次 | 工作与验收条件 |
+| --- | --- |
+| GD1 冻结范围 | 按[完成语义](adr/0004-cluster-communication.md#completion)列明每个命令的调用方、所有权、结果、替代及删除条件。包含确认广播、组播、退订和测试使用的在线核验。先做[缓存与退出计数研判](#ownership-cache-and-drain)，明确帧、预算、版本切换与回退条件 |
+| GD2 身份与寻址 | 以实例为登记和端点所有者，统一成员发现，Locator 负责实体归属。核对[固定 gate 分类](../internal/cluster/gate/gate.go)及目标过滤，按接入用途发现服务。验证真实 Watch、冷建连、监听 `:0` 后公布实际端口、首次绑定竞争、正常退出后的条件清理、失联不接管及同址换代 |
+| GD3 业务 RPC | 每实例按需装配 Unary，覆盖 Actor Call、无需 Actor 的实例定向调用、绑定与订阅、确认型下行和跨 Gate 会话控制。按方法授权，核对在途响应、期限、部分成功和拒绝。未知结果不自动重投。确认接纳与客户端 Ack 分开取证，保留独立运维 Control |
+| GD4 单向通道与执行 | 按 [N1 单向内核](adr/0004-cluster-communication.md#kernel)接入上行、连接事件、普通下行和 Tell。只合并发送时已就绪的消息，不等待定时器或凑够条数。验证分段、部分写、正文归还、顺序、背压、慢目标隔离及满载关闭。仅对满足条件的静态入口直接准入，保留[方法权限和单邮箱](adr/0003-actor-runtime.md#admission)、失败回收与 Call 结算 |
+| GD5 成套切换与删除 | 同步 tx、[txgen 引用](../../txgen/gen/templates/actors.go.tmpl)及[调用模板](../../txgen/gen/templates/protocol.go.tmpl)、生成包、txgame、部署和验收工具。用同版制品验证组合与跨进程通信、[实体归属](../../txe2e/tests/test_ownership.py)、跨 Game 读回、会话控制、Trace 与退出。按远端实际完成量复测资源。通过下列切换检查和 [ADR 删除条件](adr/0004-cluster-communication.md#remove)后更新 [EC-09](engineering-conventions.md#ec-09) 和接入文档 |
+
+<a id="shared-rpc-acceptance"></a>
+### 从进程共享到实例独占的切换条件
+
+- **身份必须贯通。** 同批核对 [Login 选定目标](../../txgame/server/services/login/gate_target.go)、[验票](../../txgame/server/services/gate/handler/ticket_resolver.go)、邮箱归属、`Role.Enter` 的 GateID/CID、下行定位及[跨 Gate 控制](../modules/msgq/client.go)。保持发号键和失去资格时停发的语义。验证旧票、旧绑定、旧连接不会命中新代。沿用原有会话失效边界，不迁移旧邮箱。
+- **工具与服务同步。** [clusterctl](../../txgame/cmd/clusterctl/clusterctl.py) 和[组合验收](../../txe2e/tests/test_combined_services.py)改按进程、服务实例与实际端点关联就绪及退出。不再用 NID 前缀或 `node/mesh` 成对出现推断实例数。核对[进程观测](../../txgame/server/internal/telemetry/process.go)与服务实例身份可关联，保留端点可达和真实方法调用检查。
+- **旧共享只作过渡对照。** SA 仍需证明借用者不能误关其他使用者的资源。GD 对照 [Mesh](../internal/cluster/mesh.go)、[定向连接](../internal/instanceconn/cache.go)和[会话控制](../modules/msgq/client.go)，检查同进程不同服务的宿主、方法和连接隔离。旧目标退役不得影响其他目标，旧消息不得交给同址新实例。对照 [GracefulStop](../internal/transport/mesh/server.go) 与 [Stop](../modules/rpc/host.go)，验证封闭新准入、保留在途依赖、交付剩余响应和超时收尾。无需保留共享业务端点或新增单服务停止接口。
+- **按职责清理。** 服务实例承担身份，Discovery 管成员，Locator 管绑定，通信层管连接与投递，ActorRuntime 管本地执行，宿主协调排水和正常退出确认。核对 [CModNode](../server/cmod_node.go)、Cluster、Link 各项职责均有承接者后消除冗余装配，删除独立 Mesh、`direct://` 依赖、旧 DRPC 和无用配置。不能因移除旧登记分类而清空仍有效的归属或退出记录。
 
 <a id="ownership-cache-and-drain"></a>
-**待联合研判 · 实体归属缓存与关闭等待。** Due 吸收阶段保持现有行为。通信正式重构时，优先评估删除实体绑定等待计数、运行期增减及关闭时的缓存扫描。只有确认实体绑定本身带来独立等待义务，再评估将计数职责从 Link 移交 [Node 运行时](../internal/cluster/node/node.go)。
+### GD1 · 实体归属缓存与关闭等待
+
+优先评估删除实体绑定等待计数、运行期增减及关闭时的缓存扫描。只有确认实体绑定本身带来独立等待义务，再从[现行 Node 等待义务](../internal/cluster/node/node.go)中识别应由实例宿主或 ActorRuntime 承接的部分。
 
 [Link](../internal/cluster/link/node_client.go) 会缓存此前未访问的实体，并通过 `bindingDelta` 调整本地等待。[WaitQuiesced](../server/cmod_node.go) 在 `Node.Close` 前调用 `ReleaseNodeBindings`，按分片释放缓存中本地绑定对应的等待，停止后续计数调整，保留缓存与 Redis 权威归属。因此单次漏收解绑通知本身不会让这条正常关闭路径永久等待。删除计数前须验证两处时序。
 
@@ -1434,16 +1476,25 @@ DA4-B 各步将依赖[私有类型](adr/0005-due-absorption.md#packages)的构�
 结合等待义务的判断，再评估缓存的归属与范围。
 
 - **读写职责。** 归属缓存及其更新、失效是否从 Link 收归 [Locator](../internal/cluster/locator/locator.go)。区分高频路由的缓存读取与[首次分配、归属核验](../modules/actor/location/location.go)依赖的权威读取。
-- **缓存范围。** 比较全量缓存与仅缓存实际访问过的实体，评估按需缓存时变更事件能否只更新或失效已有条目。另比较各实例独立缓存与进程内共享缓存的收益和代价。若保留等待计数，验证按需缓存不会漏计未访问的本地绑定或重复扣减。各方案均须保留原子首次绑定、条件清理及关闭时的权威归属。
+- **缓存范围。** 在实例独占的前提下比较全量与按需缓存，评估变更事件能否只更新或失效已访问的条目。若保留等待计数，验证按需缓存不会漏计未访问的本地绑定或重复扣减。各方案均须保留原子首次绑定、条件清理及关闭时的权威归属。
 
-1. **冻结替换范围。** 逐命令核对调用者、使用权、完成点和删除条件。确认型广播、组播、退订及测试使用的在线核验不能遗漏。按 [N1 契约](adr/0004-cluster-communication.md#kernel)明确新帧定义、额度、节点间版本切换和回退方式，先把仍适用的反例转为正式回归。未知发送结果不自动重投。
-2. **按职责替换。** 先让业务 Unary 宿主承接需要结果的调用和确认命令，再替换单向投递与符合条件的静态准入路径。同步协议源、生成与装配。逐项验证通过再按 [ADR 删除清单](adr/0004-cluster-communication.md#remove)清理重复实现、旧配置和无效测试，保留独立 Control、SID/Ack、可靠任务与持久化边界。
-3. **正式验收。** 对不透明正文、顺序、背压、慢目标、同址换代、超时及缓冲归还做普通和 race 回归。以配套正式制品验证跨进程与组合部署、Actor 与节点定向 RPC、会话切换、确认及部分成功、Trace 与实例身份。验证启动回滚、在途响应、Handler 与 Procedure 排水、最终持久化及资源退出。对齐真实完成量复测资源，核对无旧调用方，再同步 [EC-09](engineering-conventions.md#ec-09) 和接入文档。生产容量及长期稳态仍按[大厅验收计划](client-protocol-txbot-plan.md#lobby-capacity)另行取证。
+<a id="gateway-cutover"></a>
+## GW · 标准玩家接入重构 · GD 验收后
+
+**交付边界。** Gate 仍是 txgame 的逻辑服务。tx 提供[标准接入流程](design.md#gateway-boundary)，项目定义身份、账号与选角、准入及顶号策略、恢复凭据和 `Role.Enter` 等业务准备。沿用 GD 的通信与确认能力，避免在 Gateway 内重建发现、连接或 RPC 管理。
+
+| 批次 | 工作与验收条件 |
+| --- | --- |
+| GW1 划分接入职责 | 沿[装配](../../txgame/server/services/gate/registration.go)、[网络](../../txgame/server/services/gate/network.go)、[准备与 Ready](../../txgame/server/services/gate/control.go)、[接管](../../txgame/server/services/gate/sessions.go)、[下行](../../txgame/server/services/gate/downlink.go)划分通用流程和项目回调。优先由服务直接持有，只在确有独立托管需求时引入 CMod。用替代策略夹具验证 tx 无需引用项目类型或固定逻辑服务名 |
+| GW2 迁移状态机 | 复用 [gate](../modules/gate/)、[agent](../modules/agent/) 和 [msgq](../modules/msgq/) 的有效能力。新登录和原 SID 恢复均在接纳邮箱后执行业务准备，复核会话与当前 CID 再发 Ready。验证准备中断、顶号、登出、[新 SID 的 Ready 提交失败与已就绪后发送超时](../../txgame/server/services/gate/native_queue_wait_test.go)分别清理或保留。停服等待连接、准备任务与邮箱收尾，迟到解绑只释放原绑定 |
+| GW3 复用与交付 | txgame 只保留业务策略与装配，用第二套身份与业务准备策略复用同一接入实现，无需复制 SID 绑定、恢复、迟到响应隔离及回放逻辑。用[双 Gate](../../txe2e/tests/test_dual_gate.py)、[订阅](../../txe2e/tests/test_lobby_control.py)、[重启](../../txe2e/tests/test_gate_restart.py)与[战斗恢复](../../txe2e/tests/test_battle_resume.py)验证普通制品。迁走通用逻辑后才删除应用内重复实现与无使用者的转接 |
+
+**GW 退出判据。** 原 Gate 持有有效 SID 时，换 CID 后按累计 Ack 回放未确认原帧，旧 Ack 不能裁剪新接入，迟到响应不改投新 SID。确认[短断期间从冷缓存按 UID 下行](../../txgame/server/services/gate/native_login_test.go)仍能到达原邮箱。跨 Gate 接管时，[旧归属仍有效且无法确认撤销](../../txgame/server/services/gate/native_crash_test.go)就不能接纳新 SID。原 Gate 重启后只能重新登录，不迁移旧邮箱。Pvp 继续独立验票、恢复和追帧，[只访问已有房间](../../txgame/server/services/pvp/admission_actor_test.go)。验证复用无需建设第二款游戏。原 CID 不变时的 Game 摘流恢复仍归 [L2-D](#l2)。
 
 <a id="protocol-serialization"></a>
 ## 后续架构研判待办 · 跨语言通信协议与序列化
 
-**后续新开独立 feature 研判，暂未排期。** 评估是否替换 BON，Protobuf 为候选。此前 `feature/protobuf-client` 的[已保存进度](client-protocol-txbot-plan.md#目标基线与顺序)仅供参考。当前集群通信分支不迁移协议或修改生成产物。
+**后续新开独立 feature 研判，暂未排期。** 评估是否替换 BON，Protobuf 为候选。此前 `feature/protobuf-client` 的[已保存进度](client-protocol-txbot-plan.md#目标基线与顺序)仅供参考。[GD](#communication-cutover) 可调整内部通信头与调用生成接线，业务正文序列化和客户端协议沿用现状。
 
 - **跨语言互通。** 从现有 TypeScript、Go 服务端、Go 客户端三套导出出发，评估 BON 的跨平台限制、各端生成与维护成本，以及未来 Node.js 节点参与集群通信的接入需求。
 - **Protobuf 字段编号。** 明确稳定编号由谁分配、在哪里保存、如何校验。比较显式声明与生成器管理的成本，用字段新增、重排、改名和删除验证编号稳定性、废弃编号防复用及新旧版本互通。
