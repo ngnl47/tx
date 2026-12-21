@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
@@ -24,11 +25,11 @@ type Lease struct {
 	mu      sync.Mutex
 	doneErr error
 
-	// 完成通知与撤销请求各自只执行一次。
+	// 停止续租只执行一次。远端撤销失败后仍可用同一租约重试。
 	doneOnce sync.Once
 
-	revokeOnce sync.Once
-	revokeErr  error
+	revokeMu sync.Mutex
+	revoked  bool
 }
 
 // Grant 创建租约并在返回前启动续租。
@@ -87,13 +88,19 @@ func (l *Lease) Stop() error {
 	return nil
 }
 
-// Revoke 停止续租并主动撤销租约。
+// Revoke 停止续租并撤销租约。远端确认租约不存在时也视为已撤销。
 func (l *Lease) Revoke(ctx context.Context) error {
 	l.finish(ErrLeaseStopped)
-	l.revokeOnce.Do(func() {
-		_, l.revokeErr = l.client.raw.Revoke(ctx, l.id)
-	})
-	return l.revokeErr
+	l.revokeMu.Lock()
+	defer l.revokeMu.Unlock()
+	if l.revoked {
+		return nil
+	}
+	if _, err := l.client.raw.Revoke(ctx, l.id); err != nil && !errors.Is(err, rpctypes.ErrLeaseNotFound) {
+		return err
+	}
+	l.revoked = true
+	return nil
 }
 
 func (l *Lease) keepAlive(responses <-chan *clientv3.LeaseKeepAliveResponse) {

@@ -14,14 +14,16 @@ import (
 
 // 同服务只运行一条 Watch。目录锁保护订阅集合和快照，外部调用仅收到副本。
 type group struct {
-	r        *Registry
-	name     string
-	members  map[string]*ServiceInstance
-	healthy  bool
-	ctx      context.Context
-	cancel   context.CancelFunc
-	done     chan struct{}
-	watchers map[*Watcher]struct{}
+	r       *Registry
+	name    string
+	members map[string]*ServiceInstance
+	healthy bool
+	// 只用于本 Registry 发起的首次公布。未追上写入修订时，Services 沿用直读路径。
+	revision, published int64
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	done                chan struct{}
+	watchers            map[*Watcher]struct{}
 }
 
 type Watcher struct {
@@ -60,7 +62,7 @@ func (r *Registry) Watch(ctx context.Context, name string) (*Watcher, error) {
 	life, cancel := context.WithCancel(r.ctx)
 	g := &group{
 		r: r, name: name, ctx: life, cancel: cancel, done: make(chan struct{}),
-		members: members, healthy: true, watchers: make(map[*Watcher]struct{}),
+		members: members, healthy: true, revision: rev, watchers: make(map[*Watcher]struct{}),
 	}
 	r.groups[name] = g
 	r.wg.Go(func() { defer close(g.done); g.run(rev) })
@@ -177,7 +179,7 @@ func (g *group) run(rev int64) {
 				continue
 			}
 			g.r.mu.Lock()
-			g.members, g.healthy = members, true
+			g.members, g.healthy, g.revision = members, true, current
 			g.notify()
 			g.r.mu.Unlock()
 			rev = current
@@ -211,6 +213,7 @@ func (g *group) follow(rev int64) bool {
 			}
 			g.r.mu.Lock()
 			for _, ev := range res.Events {
+				g.revision = ev.Kv.ModRevision
 				if ev.Type == clientv3.EventTypeDelete {
 					delete(g.members, strings.TrimPrefix(string(ev.Kv.Key), prefix))
 					continue

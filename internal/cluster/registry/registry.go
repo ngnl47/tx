@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"sync"
 	"time"
@@ -86,20 +87,26 @@ func (r *Registry) Register(ctx context.Context, ins *ServiceInstance) error {
 	if err != nil {
 		return err
 	}
-	key := r.prefix(ins.Name) + ins.ID
-	r.mu.Lock()
-	if r.ctx.Err() != nil {
-		r.mu.Unlock()
+	reg := r.registrar(r.prefix(ins.Name) + ins.ID)
+	if reg == nil {
 		return context.Canceled
 	}
+	return reg.register(ctx, string(data))
+}
+
+func (r *Registry) registrar(key string) *registrar {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ctx.Err() != nil {
+		return nil
+	}
 	reg := r.registrations[key]
-	if reg == nil {
+	if reg == nil || reg.life.Err() != nil {
 		life, retire := context.WithCancel(r.ctx)
 		reg = &registrar{registry: r, key: key, lease: clientv3.NewLease(r.client), life: life, retire: retire}
 		r.registrations[key] = reg
 	}
-	r.mu.Unlock()
-	return reg.register(ctx, string(data))
+	return reg
 }
 
 // Deregister 只注销本实例创建的登记。删除和撤销租约任一路确认即可。
@@ -111,16 +118,19 @@ func (r *Registry) Deregister(ctx context.Context, ins *ServiceInstance) error {
 	if reg == nil {
 		return nil
 	}
-	err := reg.stop(ctx, true)
+	if err := reg.stop(ctx, true); err != nil {
+		// 已停续租，但尚未确认权威记录消失。保留原登记供下次排水继续。
+		return fmt.Errorf("registry: 未确认成员 %s 已注销: %w", key, err)
+	}
 	r.mu.Lock()
 	if r.registrations[key] == reg {
 		delete(r.registrations, key)
 	}
 	r.mu.Unlock()
-	return err
+	return nil
 }
 
-// Services 优先使用活跃 Watch 的快照，重建期间直接读 etcd。
+// Services 优先使用已追上本次公布的 Watch 快照，重建或尚未追上时直读 etcd。
 func (r *Registry) Services(ctx context.Context, name string) ([]*ServiceInstance, error) {
 	r.mu.RLock()
 	if r.ctx.Err() != nil {
@@ -128,7 +138,7 @@ func (r *Registry) Services(ctx context.Context, name string) ([]*ServiceInstanc
 		return nil, context.Canceled
 	}
 	g := r.groups[name]
-	if g != nil && g.healthy {
+	if g != nil && g.healthy && g.revision >= g.published {
 		defer r.mu.RUnlock()
 		return g.snapshot(), nil
 	}

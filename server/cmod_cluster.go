@@ -8,7 +8,7 @@ import (
 	"github.com/ngnl47/tx/modules/cluster"
 )
 
-// clusterCMod 由一次 Build 创建。只有启动闭包选中 Cluster 时才打开共享资源。
+// clusterCMod 按服务实例创建，仅在该实例启用 Cluster 时打开资源。
 type clusterCMod struct {
 	config    cluster.Config
 	unmarshal func([]byte, any) error
@@ -23,12 +23,16 @@ func (c *clusterCMod) configure(cfg Config) {
 	c.failures = cfg.NodeFailures
 }
 
-func (c *clusterCMod) Spec() CModSpec {
+func (c *clusterCMod) Spec() framework.CModSpec {
 	// 联合部署先取得进程身份。独立宿主也可以只使用集群自己的成员登记。
-	return CModSpec{ID: CModCluster, After: []CModID{CModDiscovery}}
+	return framework.CModSpec{ID: toFrameworkCModID(CModCluster)}
 }
 
-func (c *clusterCMod) Start(runtime CModContext) error {
+func (c *clusterCMod) Validate(framework.CModContext) error {
+	return c.config.Validate()
+}
+
+func (c *clusterCMod) Start(runtime framework.CModContext) error {
 	owner, err := c.config.Open(runtime.Tasks())
 	if err != nil {
 		return err

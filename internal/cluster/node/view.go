@@ -42,6 +42,10 @@ func (v *View) LocateNode(ctx context.Context, uid int64, service string) (strin
 	return v.n.nodes.LocateNode(ctx, uid, service)
 }
 func (v *View) BindNode(ctx context.Context, uid int64, service, id string) error {
+	// 服务可在 Start 中激活本地 Actor，持久绑定本实例必须等正式公布。
+	if id == v.ID() && !v.n.published.Load() {
+		return ErrIllegalOperation
+	}
 	return v.n.nodes.BindNode(ctx, uid, service, id)
 }
 func (v *View) UnbindNode(ctx context.Context, uid int64, service, id string) error {

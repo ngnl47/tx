@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/ngnl47/tx/internal/transport/grpcserver"
 	"github.com/ngnl47/tx/lifecycle"
 	txlog "github.com/ngnl47/tx/log"
 	"google.golang.org/grpc"
@@ -28,6 +29,7 @@ type Server struct {
 	grpc     *grpc.Server
 
 	stopOnce sync.Once
+	drain    grpcserver.Drain
 
 	stopped atomic.Bool
 }
@@ -78,6 +80,15 @@ func (server *Server) Endpoint() string {
 		return ""
 	}
 	return server.listener.Addr().String()
+}
+
+// Shutdown 停止接入并等待已受理的控制请求返回。超时仅结束本次等待，可继续收尾。
+func (server *Server) Shutdown(ctx context.Context) error {
+	if server == nil {
+		return nil
+	}
+	server.stopped.Store(true)
+	return server.drain.Wait(ctx, server.grpc, server.listener)
 }
 
 // Stop 立即停止控制端口。该方法可以并发、重复调用。

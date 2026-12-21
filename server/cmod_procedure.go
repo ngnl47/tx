@@ -12,7 +12,7 @@ import (
 )
 
 // CModProcedureContext 是 WriteBack 组件可见的窄运行时边界。
-// 组件不能取得 Server、依赖图或其他 CMod 的生命周期所有权。
+// 组件不能取得 Server、装配清单或其他 CMod 的生命周期所有权。
 type CModProcedureContext interface {
 	// Tasks 返回 CModProcedure 子生命周期的后台任务入口。
 	Tasks() lifecycle.Tasks
@@ -35,11 +35,14 @@ type CModProcedureWriteBack interface {
 	Stop(context.Context) error
 }
 
-// NewCModFusionProcedure 选择同步提交，需配置 Runtime.Fusion.DirtyNamespace。
-// 服务须同时声明 CModProcedure 和 CModFusionStorage 才能访问受管根。
-func NewCModFusionProcedure() CMod {
-	return &procedureCMod{kernel: framework.NewFusionProcedure()}
+// ProcedureRegistration 将独立 WriteBack 作为 procedure 的显式参数交给服务声明。
+type ProcedureRegistration struct {
+	kernel    framework.CMod
+	writeBack CModProcedureWriteBack
 }
+
+// CModName 将 WriteBack 参数关联到事务模组。直接按名称选择 procedure 时使用同步 Fusion。
+func (*ProcedureRegistration) CModName() string { return string(CModProcedure) }
 
 // CModProcedureBuilder 组装显式使用 WriteBack 的单机事务能力。
 type CModProcedureBuilder struct {
@@ -60,7 +63,7 @@ func (builder *CModProcedureBuilder) WriteBack(component CModProcedureWriteBack)
 }
 
 // Build 创建由 Server 管理生命周期的 CModProcedure。
-func (builder *CModProcedureBuilder) Build() (CMod, error) {
+func (builder *CModProcedureBuilder) Build() (*ProcedureRegistration, error) {
 	if builder == nil {
 		return nil, errors.New("server: CModProcedure builder is nil")
 	}
@@ -73,65 +76,7 @@ func (builder *CModProcedureBuilder) Build() (CMod, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server: build CModProcedure: %w", err)
 	}
-	return &procedureCMod{kernel: kernel}, nil
-}
-
-type procedureCMod struct {
-	kernel framework.CMod
-}
-
-var (
-	_ CMod          = (*procedureCMod)(nil)
-	_ CModValidator = (*procedureCMod)(nil)
-	_ CModDrainer   = (*procedureCMod)(nil)
-	_ CModStopper   = (*procedureCMod)(nil)
-)
-
-func (mod *procedureCMod) Spec() CModSpec {
-	if mod == nil || mod.kernel == nil {
-		return CModSpec{ID: CModProcedure}
-	}
-	kernel := mod.kernel.Spec()
-	return CModSpec{
-		ID:         CModProcedure,
-		Requires:   fromFrameworkCModIDs(kernel.Requires),
-		After:      fromFrameworkCModIDs(kernel.After),
-		Components: fromFrameworkComponentSpecs(kernel.Components),
-	}
-}
-
-func (mod *procedureCMod) Validate(runtime CModContext) error {
-	validator, ok := mod.kernel.(framework.CModValidator)
-	if !ok {
-		return nil
-	}
-	kernel, err := unwrapFrameworkCModContext(runtime)
-	if err != nil {
-		return err
-	}
-	return validator.Validate(kernel)
-}
-
-func (mod *procedureCMod) Start(runtime CModContext) error {
-	kernel, err := unwrapFrameworkCModContext(runtime)
-	if err != nil {
-		return err
-	}
-	return mod.kernel.Start(kernel)
-}
-
-func (mod *procedureCMod) Drain(ctx context.Context) error {
-	if drainer, ok := mod.kernel.(framework.CModDrainer); ok {
-		return drainer.Drain(ctx)
-	}
-	return nil
-}
-
-func (mod *procedureCMod) Stop(ctx context.Context) error {
-	if stopper, ok := mod.kernel.(framework.CModStopper); ok {
-		return stopper.Stop(ctx)
-	}
-	return nil
+	return &ProcedureRegistration{kernel: kernel, writeBack: builder.writeBack}, nil
 }
 
 type procedureWriteBackAdapter struct {
@@ -172,26 +117,6 @@ func (view procedureContextView) BindCommitParticipant(participant txn.CommitPar
 	return view.kernel.BindTransactionCommitParticipant(participant)
 }
 
-func unwrapFrameworkCModContext(runtime CModContext) (framework.CModContext, error) {
-	view, ok := runtime.(*contextView)
-	if !ok || view == nil {
-		return nil, errors.New("server: CModProcedure context is unavailable")
-	}
-	kernel, ok := view.kernel.(framework.CModContext)
-	if !ok || kernel == nil {
-		return nil, errors.New("server: kernel CMod context is unavailable")
-	}
-	return kernel, nil
-}
-
-func fromFrameworkCModIDs(ids []framework.CModID) []CModID {
-	result := make([]CModID, len(ids))
-	for index, id := range ids {
-		result[index] = CModID(id)
-	}
-	return result
-}
-
 func toFrameworkComponentSpec(value ComponentSpec) framework.ComponentSpec {
 	return framework.ComponentSpec{
 		Role:       value.Role,
@@ -199,23 +124,5 @@ func toFrameworkComponentSpec(value ComponentSpec) framework.ComponentSpec {
 		Optional:   value.Optional,
 		Services:   append([]string(nil), value.Services...),
 		Components: toFrameworkComponentSpecs(value.Components),
-	}
-}
-
-func fromFrameworkComponentSpecs(values []framework.ComponentSpec) []ComponentSpec {
-	result := make([]ComponentSpec, len(values))
-	for index, value := range values {
-		result[index] = fromFrameworkComponentSpec(value)
-	}
-	return result
-}
-
-func fromFrameworkComponentSpec(value framework.ComponentSpec) ComponentSpec {
-	return ComponentSpec{
-		Role:       value.Role,
-		Name:       value.Name,
-		Optional:   value.Optional,
-		Services:   append([]string(nil), value.Services...),
-		Components: fromFrameworkComponentSpecs(value.Components),
 	}
 }

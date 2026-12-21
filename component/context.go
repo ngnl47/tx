@@ -1,4 +1,4 @@
-// Package component 提供不带业务语义的组件依赖图与生命周期宿主。
+// Package component 按装配方的登记顺序管理资源所有者的生命周期。
 package component
 
 import (

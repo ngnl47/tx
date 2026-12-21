@@ -13,15 +13,13 @@ func TestBuilderConstructsAndStartsServer(t *testing.T) {
 	started := false
 	registration := ServiceRegistration{
 		Spec: ServiceSpec{Name: "game"},
-		Factory: func(runtime Context) (Service, error) {
+		Instance: &initProbe{run: func(runtime Context) error {
 			if runtime.AppID() != "ant-test" {
 				t.Fatalf("AppID = %q", runtime.AppID())
 			}
-			return serviceFunc(func(context.Context) error {
-				started = true
-				return nil
-			}), nil
-		},
+			started = true
+			return nil
+		}},
 	}
 
 	server, err := New(Config{AppID: "ant-test"}).Services(registration).Build()
@@ -43,10 +41,10 @@ func TestRunOptionsPublishClonedInstanceEndpoints(t *testing.T) {
 	var runtime Context
 	server, err := New(Config{AppID: "ant-test"}).Services(ServiceRegistration{
 		Spec: ServiceSpec{Name: "agent"},
-		Factory: func(current Context) (Service, error) {
+		Instance: &initProbe{run: func(current Context) error {
 			runtime = current
-			return serviceFunc(func(context.Context) error { return nil }), nil
-		},
+			return nil
+		}},
 	}).Build()
 	if err != nil {
 		t.Fatalf("Build returned error: %v", err)
@@ -86,10 +84,10 @@ func TestSetupContextStorageReportsUnavailableKernel(t *testing.T) {
 func TestServiceContextRejectsUndeclaredCMod(t *testing.T) {
 	registration := ServiceRegistration{
 		Spec: ServiceSpec{Name: "game"},
-		Factory: func(runtime Context) (Service, error) {
-			_ = runtime.CModProcedure()
-			return nil, nil
-		},
+		Instance: &initProbe{run: func(runtime Context) error {
+			runtime.CModProcedure()
+			return nil
+		}},
 	}
 
 	server, err := New(Config{AppID: "ant-test"}).Services(registration).Build()
@@ -110,7 +108,7 @@ func TestServiceContextRejectsUndeclaredCMod(t *testing.T) {
 func TestServiceContextRequiresExplicitSessionIDCMod(t *testing.T) {
 	allocator := sessionIDAllocatorFake{}
 	kernel := &sessionIDContextKernel{allocator: allocator}
-	view := newContextView(kernel, "service \"login\"", []CModID{CModDiscovery})
+	view := &contextView{kernel: kernel, owner: "login"}
 
 	err := func() (err error) {
 		defer framework.RecoverCapability(&err)
@@ -129,7 +127,7 @@ func TestServiceContextRequiresExplicitSessionIDCMod(t *testing.T) {
 
 func TestServiceContextExposesDeclaredSessionIDCMod(t *testing.T) {
 	allocator := sessionIDAllocatorFake{}
-	view := newContextView(&sessionIDContextKernel{allocator: allocator}, "service \"login\"", []CModID{CModSessionID})
+	view := &contextView{kernel: &sessionIDContextKernel{allocator: allocator, direct: true}, owner: "login"}
 
 	got := view.CModSessionID()
 	if id, err := got.AllocateSessionID(context.Background()); err != nil || id <= 0 || id > sessionid.MaxSessionID {
@@ -138,18 +136,23 @@ func TestServiceContextExposesDeclaredSessionIDCMod(t *testing.T) {
 }
 
 type sessionIDContextKernel struct {
-	frameworkContext
+	framework.Context
+	direct    bool
 	allocator sessionid.Allocator
+}
+
+func (kernel *sessionIDContextKernel) HasCMod(id framework.CModID) bool {
+	return id == framework.CModSessionID && kernel.direct
 }
 
 func (kernel *sessionIDContextKernel) SessionIDs() sessionid.Allocator {
 	return kernel.allocator
 }
 
-type serviceFunc func(context.Context) error
+type initProbe struct{ run func(Context) error }
 
-func (service serviceFunc) Init(ctx context.Context) error {
-	return service(ctx)
+func (p *initProbe) Init(ctx context.Context) error {
+	return p.run(ServiceContext(ctx))
 }
 
 // sessionIDAllocatorFake 仅用于能力声明与转发测试。

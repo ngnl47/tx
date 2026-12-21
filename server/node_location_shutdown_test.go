@@ -3,12 +3,12 @@ package server_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/cmod"
 	node "github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/server"
@@ -37,41 +37,34 @@ func TestLocatedNodeClosePrecedesWriteBackAndExit(t *testing.T) {
 			destroyed := func() bool { return len(network.members(t)) == 0 }
 			var flushes, hooks atomic.Int32
 			writeFailure := errors.New("final write failed")
-			app, err := server.New(server.Config{AppID: "located-close", Cluster: network.config}).CMods(store).
-				Services(server.ServiceRegistration{
-					Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode, store.Spec().ID}},
-					Factory: func(c server.Context) (server.Service, error) {
-						proxy = c.CModNode()
-						if err := proxy.OnClose(func() { hooks.Add(1); close(hookEntered); <-hookRelease }); err != nil {
-							return nil, err
-						}
-						return &serviceCloseFixture{
-							start: func(context.Context) error {
-								if err := proxy.BindLocal(ctx, 1001); err != nil {
-									return err
-								}
-								return proxy.Task(func() { <-taskRelease; taskDone.Store(true) })
-							},
-							stop: func(context.Context) error {
-								if flushes.Load() != 2 || store.closed.Load() {
-									return errors.New("服务收尾早于最终写回或依赖已关闭")
-								}
-								// 服务收尾已完成，取消本轮关闭期限，让真正的退出登记失败。
-								cancelConfirm()
-								return nil
-							},
-							flush: func(context.Context) error {
-								if proxy.State() != cluster.Shut || !taskDone.Load() || store.closed.Load() || destroyed() {
-									return errors.New("完整 Close 结束前写回或依赖提前关闭")
-								}
-								if flushes.Add(1) == 1 {
-									return writeFailure
-								}
-								return nil
-							},
-						}, nil
+			app, err := fixtureProject("test-storage", store).New(server.Config{AppID: "located-close", Cluster: network.config}).Services(
+				nodeRegistration("game", &nodeFixture{
+					init: func(n *node.Node, _ server.Context) error {
+						proxy = n
+						return n.OnClose(func() { hooks.Add(1); close(hookEntered); <-hookRelease })
 					},
-				}).Build()
+					start: func(context.Context) error {
+						return proxy.Task(func() { <-taskRelease; taskDone.Store(true) })
+					},
+					stop: func(context.Context) error {
+						if flushes.Load() != 2 || store.closed.Load() {
+							return errors.New("服务收尾早于最终写回或依赖已关闭")
+						}
+						return nil
+					},
+					flush: func(context.Context) error {
+						if proxy.State() != cluster.Shut || !taskDone.Load() || store.closed.Load() || destroyed() {
+							return errors.New("完整 Close 结束前写回或依赖提前关闭")
+						}
+						if flushes.Add(1) == 1 {
+							return writeFailure
+						}
+						// 业务快照已提交，但本轮期限在签发正常退出证明前结束。
+						cancelConfirm()
+						return nil
+					},
+				}, cmod.Require("test-storage")),
+			).Build()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,7 +74,6 @@ func TestLocatedNodeClosePrecedesWriteBackAndExit(t *testing.T) {
 			done := make(chan error, 1)
 			stopCtx, stopCancel := context.WithCancel(ctx)
 			defer stopCancel()
-			go func() { done <- app.Stop(stopCtx) }()
 			t.Cleanup(func() {
 				unblockHook()
 				unblockTask()
@@ -89,6 +81,10 @@ func TestLocatedNodeClosePrecedesWriteBackAndExit(t *testing.T) {
 				_ = network.Locator.UnbindNode(context.Background(), 1001, "game", proxy.ID())
 				_ = app.Stop(context.Background())
 			})
+			if err := proxy.BindLocal(ctx, 1001); err != nil {
+				t.Fatal(err)
+			}
+			go func() { done <- app.Stop(stopCtx) }()
 			select {
 			case <-hookEntered:
 			case <-ctx.Done():
@@ -130,11 +126,17 @@ func TestLocatedNodeClosePrecedesWriteBackAndExit(t *testing.T) {
 			if err != nil || confirmed || store.closed.Load() || destroyed() {
 				t.Fatal("写回失败仍确认退出或释放依赖")
 			}
-			if err = app.Stop(confirmCtx); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "正常退出") {
-				t.Fatalf("未传回退出确认错误: %v", err)
+			if err = app.Drain(confirmCtx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("未传回交接取消错误: %v", err)
 			}
 			if confirmed, err := network.Confirmed(ctx, proxy.ID()); err != nil || confirmed || store.closed.Load() || destroyed() {
 				t.Fatalf("确认失败仍登记退出或释放依赖: confirmed=%v err=%v", confirmed, err)
+			}
+			if err = app.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if confirmed, err := network.Confirmed(ctx, proxy.ID()); err != nil || !confirmed || !destroyed() || store.closed.Load() {
+				t.Fatalf("Drained 必须先确认并撤销登记，仍保留存储 confirmed=%v err=%v", confirmed, err)
 			}
 			if err = app.Stop(ctx); err != nil {
 				t.Fatal(err)

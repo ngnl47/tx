@@ -4,13 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
+	"github.com/ngnl47/tx/cmod"
+	"github.com/ngnl47/tx/internal/assembly"
 	framework "github.com/ngnl47/tx/internal/framework"
 	"github.com/ngnl47/tx/meta"
 )
 
-// AssemblySelection 是依赖图解析后的 CMod 与 L4 服务只读集合。
+// AssemblySelection 是装配选择冻结后的 CMod 与 L4 服务只读集合。
 type AssemblySelection struct {
 	kernel framework.AssemblySelection
 }
@@ -22,18 +23,7 @@ func NewAssemblySelection(cmodIDs []CModID, serviceNames []string) AssemblySelec
 
 // HasCMod 判断能力是否进入本轮启动闭包。
 func (selection AssemblySelection) HasCMod(id CModID) bool {
-	if selection.kernel.HasCMod(toFrameworkCModID(id)) {
-		return true
-	}
-	if id == CModNode {
-		for _, selected := range selection.kernel.CModIDs() {
-			if strings.HasPrefix(string(selected), string(CModNode)+":") {
-				return true
-			}
-		}
-		return false
-	}
-	return false
+	return selection.kernel.HasCMod(toFrameworkCModID(id))
 }
 
 // HasService 判断服务是否进入本轮启动集合。
@@ -41,7 +31,7 @@ func (selection AssemblySelection) HasService(name string) bool {
 	return selection.kernel.HasService(name)
 }
 
-// CModIDs 返回稳定拓扑顺序的 CMod ID。
+// CModIDs 按首次启动顺序返回去重后的模组名，不含所有者所属实例的内部标识。
 func (selection AssemblySelection) CModIDs() []CModID {
 	kernel := selection.kernel.CModIDs()
 	result := make([]CModID, len(kernel))
@@ -56,13 +46,24 @@ func (selection AssemblySelection) ServiceNames() []string {
 	return selection.kernel.ServiceNames()
 }
 
-// CModConfigProvider 在依赖图确定后惰性转换本轮实际需要的配置。
+// CModConfigProvider 在整批声明冻结后按启动顺序逐实例调用，每次只包含该服务及其模组闭包。
 type CModConfigProvider func(AssemblySelection) (Config, error)
 
-// Builder 增量收集 Server 配置、CMod、服务和项目绑定。
+// Project 保存项目可用的模组定义。登记不启用模组，也不授予服务使用权。
+// Build 检查定义清单，Run 或 Start 只解析选中服务的依赖。
+type Project struct {
+	CMods []cmod.Registration
+}
+
+// New 取得项目清单快照，构建器之间不共享可变的登记切片。
+func (p Project) New(config Config) *Builder {
+	return &Builder{config: config, definitions: slices.Clone(p.CMods)}
+}
+
+// Builder 增量收集 Server 配置、服务和项目绑定。
 type Builder struct {
 	config         Config
-	cmods          []CMod
+	definitions    []cmod.Registration
 	services       []ServiceRegistration
 	configProvider CModConfigProvider
 	types          meta.TypeRegistry
@@ -72,16 +73,7 @@ type Builder struct {
 
 // New 创建 Server Builder。该函数不创建连接或启动 goroutine。
 func New(config Config) *Builder {
-	return &Builder{config: config}
-}
-
-// CMods 注册项目自定义能力模组。
-func (builder *Builder) CMods(values ...CMod) *Builder {
-	if builder == nil {
-		return nil
-	}
-	builder.cmods = append(builder.cmods, values...)
-	return builder
+	return Project{}.New(config)
 }
 
 // Services 注册可由启动参数选择的 L4 服务。
@@ -93,7 +85,7 @@ func (builder *Builder) Services(values ...ServiceRegistration) *Builder {
 	return builder
 }
 
-// ConfigProvider 注册按已选依赖闭包惰性转换配置的项目函数。
+// ConfigProvider 注册按实际选择惰性转换配置的项目函数。
 func (builder *Builder) ConfigProvider(provider CModConfigProvider) *Builder {
 	if builder == nil {
 		return nil
@@ -121,7 +113,7 @@ func (builder *Builder) GeneratedData(types meta.TypeRegistry) *Builder {
 	return builder
 }
 
-// Setup 注册能力启动后、服务构造前执行的项目胶水逻辑。
+// Setup 注册能力启动后、服务 Init 前执行的项目胶水逻辑。
 func (builder *Builder) Setup(setup func(Context) (func(), error)) *Builder {
 	if builder == nil {
 		return nil
@@ -142,16 +134,19 @@ func (builder *Builder) Build() (*Server, error) {
 	if err := errors.Join(builder.errs...); err != nil {
 		return nil, err
 	}
-	shared := &clusterCMod{}
-	shared.configure(builder.config)
-	options := make([]framework.Option, 0, 4+len(builder.cmods))
+	catalog, err := assembly.NewCatalog(append(builtins(), builder.definitions...))
+	if err != nil {
+		return nil, err
+	}
+	clusters := make(map[string]*clusterCMod)
+	options := make([]framework.Option, 0, 4)
 	if builder.configProvider != nil {
 		options = append(options, framework.WithCModConfigProvider(func(selection framework.AssemblySelection) (framework.Config, error) {
 			config, err := builder.configProvider(AssemblySelection{kernel: selection})
 			if err != nil {
 				return framework.Config{}, err
 			}
-			shared.configure(config)
+			clusters[selection.ServiceNames()[0]].configure(config)
 			return config.toFramework(), nil
 		}))
 	}
@@ -163,32 +158,26 @@ func (builder *Builder) Build() (*Server, error) {
 		options = append(options, framework.WithSetup(func(runtime framework.Context) (cleanup func(), err error) {
 			defer framework.RecoverCapability(&err)
 			view := newSetupContext(runtime)
-			view.cluster = shared
 			return current(view)
 		}))
 	}
 	frameworkServices := make([]framework.Service, 0, len(builder.services))
-	frameworkCMods := make([]framework.CMod, 0, len(builder.cmods)+len(builder.services)+1)
-	frameworkCMods = append(frameworkCMods, &cmodAdapter{mod: shared})
 	for _, registration := range builder.services {
 		if err := validateRegistration(registration); err != nil {
 			return nil, err
 		}
-		var serviceNode *nodeCMod
-		if slices.Contains(registration.Spec.Requires, CModNode) {
-			serviceNode = &nodeCMod{service: registration.Spec.Name, cluster: shared}
-			frameworkCMods = append(frameworkCMods, &cmodAdapter{mod: serviceNode, cluster: shared})
-		}
-		frameworkServices = append(frameworkServices, &serviceAdapter{registration: registration, node: serviceNode, cluster: shared})
+		registration.Spec.Requires = slices.Clone(registration.Spec.Requires)
+		registration.Spec.Defaults = slices.Clone(registration.Spec.Defaults)
+		// 每个实例持有自己的集群连接和默认事务执行器，配置转换不创建外部资源。
+		cluster := &clusterCMod{}
+		cluster.configure(builder.config)
+		clusters[registration.Spec.Name] = cluster
+		defaults := []cmod.Requirement{assembly.Default{Requirement: &ProcedureRegistration{kernel: framework.NewFusionProcedure()}, Requires: []cmod.Unit{"fusion-storage"}}}
+		frameworkServices = append(frameworkServices, &serviceAdapter{
+			registration: registration, cluster: cluster, defaults: defaults, catalog: catalog,
+		})
 	}
-	options = append(options, framework.WithService(frameworkServices...))
-	for _, mod := range builder.cmods {
-		if isNil(mod) {
-			return nil, errors.New("server: CMod is nil")
-		}
-		frameworkCMods = append(frameworkCMods, &cmodAdapter{mod: mod, cluster: shared})
-	}
-	options = append(options, framework.WithCMod(frameworkCMods...))
+	options = append(options, framework.WithService(frameworkServices...), framework.WithNodePublication(publishNodes))
 	kernel, err := framework.New(builder.config.toFramework(), options...)
 	if err != nil {
 		return nil, fmt.Errorf("server: build server: %w", err)

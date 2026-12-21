@@ -11,6 +11,7 @@ import (
 	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/meta"
 
+	"github.com/ngnl47/tx/modules/control"
 	"github.com/ngnl47/tx/modules/discovery"
 )
 
@@ -24,17 +25,16 @@ func WithService(services ...Service) Option {
 	}
 }
 
-// WithCMod 注册项目能力模组。项目服务应通过构造函数接收其强类型实例，
-// 不应在运行期通过 CModID 做动态类型断言。
-func WithCMod(mods ...CMod) Option {
-	return func(server *Server) error {
-		server.cmods = append(server.cmods, mods...)
+// WithNodePublication 将最终公布交给内置通信层，宿主只决定提交时机。
+func WithNodePublication(publish func(context.Context, []Service) error) Option {
+	return func(s *Server) error {
+		s.publishNodes = publish
 		return nil
 	}
 }
 
 // WithCModConfigProvider 注册惰性配置提供者。
-// 普通业务代码不需要使用它；项目组合根可借此只转换本次启动闭包需要的配置。
+// 普通业务代码不需要使用它；项目组合根可借此只转换本次启动集合需要的配置。
 func WithCModConfigProvider(provider CModConfigProvider) Option {
 	return func(server *Server) error {
 		if provider == nil {
@@ -77,33 +77,36 @@ type Server struct {
 
 	servicePhases  map[string]*servicePhase
 	services       []Service
-	cmods          []CMod
 	configProvider CModConfigProvider
+	publishNodes   func(context.Context, []Service) error
 	types          meta.TypeRegistry
 	setups         []func(Context) (func(), error)
 
 	// mu 协调启动、关闭和交接尝试，禁止生命周期阶段并行执行。
-	mu          sync.Mutex
-	starting    bool
-	started     bool
-	stopping    bool
-	startDone   chan struct{}
-	startCancel context.CancelCauseFunc
-	runtime     *runtime
-	host        *serviceHost
-	cmodHost    *cmodHost
-	discovery   *discoveryRuntime
-	control     *controlServer
-	stopDone    chan struct{}
-	stopErr     error
-	stopAttempt *drainAttempt
-	finalizing  bool
-	finalizeErr error
-	fatalErr    error
+	mu           sync.Mutex
+	starting     bool
+	started      bool
+	stopping     bool
+	startDone    chan struct{}
+	startCancel  context.CancelCauseFunc
+	runtime      *runtime
+	host         *serviceHost
+	cmodHost     *cmodHost
+	discovery    *discoveryRuntime
+	control      *control.Server
+	stopDone     chan struct{}
+	stopErr      error
+	drainAttempt *drainAttempt
+	stopAttempt  *shutdownAttempt
+	finalizing   bool
+	finalizeErr  error
+	fatalErr     error
 
 	// 由上述生命周期阶段串行维护，不在执行清理回调时持有 mu。
-	cleanups    []func()
-	releaseDone bool
+	cleanups          []func()
+	drainingPublished bool
+	ingressDone       bool
+	releaseDone       bool
 
 	fatalOnce sync.Once
 }
@@ -154,15 +157,14 @@ func (server *Server) Run(ctx context.Context, options RunOptions) error {
 // Start 装配框架资源并启动选中的服务；启动钩子遵守调用方的取消信号。
 // 托管后台任务另用脱离取消的生命周期，关闭时先排空已接受工作再取消。
 //
-//	选定服务与 CMod 依赖闭包 → 解析配置 → 创建运行时与能力视图
+//	按所选服务装配并冻结直接授权 → 解析配置 → 创建运行时与能力视图
 //	  → 按依赖启动 CMod → 执行 Setup → 初始化实体放置
-//	  → 服务 Init → 启动 RPC / 控制入口 → 成员标记 Running
+//	  → 服务 Init → 准备 Node、RPC 与控制入口
 //	  → 全部服务 Start 成功 → 开放会话发号与服务准入
-//	  → 启动任务消费 → 复核取消 / 致命错误 → 提交启动成功
+//	  → 打开输入资源 → 标记进程 Running → 整批公布 Node 和 Mesh → 启动领取
 //	任一阶段失败 → shutdown 回滚；未收尾完成则保留资源供 Stop 重试
 //
-// 成员 Running 早于服务准入开放，不表示服务启动钩子或 Actor 加载已经完成。
-// 启动成功与致命错误登记共用状态锁；任务消费只能晚于服务开放。
+// 公布 Work 是首次分配的提交点。提交后到达的取消按运行期关闭处理。
 func (server *Server) Start(ctx context.Context, options RunOptions) (err error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -182,28 +184,34 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 	server.startDone = make(chan struct{})
 	server.mu.Unlock()
 	var selected []Service
-	var graph cmodGraph
+	var plan *assemblyPlan
+	var committed bool
 	defer func() {
-		// 启动成功与致命错误登记共用同一把锁；已知失败不能提交为 Running。
+		// 已经对外公布的实例可能持有实体归属，之后只能走运行期收尾。
+		failure := recover()
 		server.mu.Lock()
-		err = errors.Join(err, context.Cause(ctx), server.fatalErr)
-		if err == nil {
+		if committed {
 			server.started = true
-			txlog.Info("server started successfully",
-				"app", server.config.AppID,
-				"services", strings.Join(selectedServiceNames(selected), ","),
-				"cmods", strings.Join(cmodIDStrings(graph.IDs()), ","),
-				"components", strings.Join(cmodTopology(graph.ordered, newServiceSelection(selected)), ";"),
-				"endpoint", server.runtime.instanceSnapshot().Endpoint,
-			)
 			server.starting = false
 			server.startCancel = nil
 			close(server.startDone)
+			fatal := server.fatalErr != nil
 			server.mu.Unlock()
+			if failure != nil {
+				// 自定义输入同步 panic 时，先排水和写回。只有完整收尾成功才能确认退出。
+				_ = server.stopAfterRun()
+				panic(failure)
+			}
+			if fatal {
+				go server.stopAfterFatal()
+			}
 			return
 		}
+		err = errors.Join(err, context.Cause(ctx), server.fatalErr)
 		server.mu.Unlock()
-		cleanupErr := server.shutdown(context.Background(), false)
+		rollbackCtx, cancel := context.WithTimeout(context.Background(), effectiveDrainTimeout(server.config.Runtime.Lifecycle.DrainTimeout))
+		cleanupErr := server.shutdown(rollbackCtx, false)
+		cancel()
 		err = errors.Join(err, cleanupErr)
 		server.mu.Lock()
 		server.starting = false
@@ -216,6 +224,9 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 		}
 		close(server.startDone)
 		server.mu.Unlock()
+		if failure != nil {
+			panic(failure)
+		}
 	}()
 	if err := context.Cause(ctx); err != nil {
 		return err
@@ -228,30 +239,12 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 	if err != nil {
 		return err
 	}
-	allCMods := append(server.builtInCMods(options), server.cmods...)
-	graph, err = resolveCModGraph(allCMods, selected)
+	plan, err = server.assemble(ctx, options, selected)
 	if err != nil {
 		return err
 	}
-	if server.configProvider != nil {
-		resolved, resolveErr := server.configProvider(newAssemblySelection(
-			newCModSelection(graph.IDs()...),
-			newServiceSelection(selected),
-		))
-		if resolveErr != nil {
-			return fmt.Errorf("framework: resolve CMod config: %w", resolveErr)
-		}
-		resolved = resolved.clone()
-		if resolveErr := resolved.Validate(); resolveErr != nil {
-			return resolveErr
-		}
-		if resolved.AppID != server.config.AppID {
-			return fmt.Errorf("framework: CMod config provider changed app ID from %q to %q", server.config.AppID, resolved.AppID)
-		}
-		// Stop 可在配置解析期间到达。只在发布完整配置时与关闭期限的读取互斥。
-		server.mu.Lock()
-		server.config = resolved
-		server.mu.Unlock()
+	if err := server.configureInstances(ctx, plan); err != nil {
+		return err
 	}
 	if err := configureLogger(server.config.Log); err != nil {
 		return fmt.Errorf("framework: configure logger: %w", err)
@@ -262,7 +255,8 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 		reportFatal:   server.reportFatal,
 		config:        server.config,
 		lifecycle:     root,
-		selectedCMods: newCModSelection(graph.IDs()...).ids,
+		selectedCMods: plan.process,
+		instances:     plan.instances,
 		instance: discovery.Instance{
 			Endpoint:  strings.TrimSpace(options.InstanceEndpoint),
 			Endpoints: maps.Clone(options.InstanceEndpoints),
@@ -275,17 +269,29 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 	runtime.serviceAccess = make(map[string]*runtimeAccess, len(selected))
 	runtime.servicePhases = make(map[string]*servicePhase, len(selected))
 	server.servicePhases = runtime.servicePhases
-	for _, service := range selected {
-		spec := service.Spec()
-		runtime.serviceAccess[spec.Name] = newRuntimeAccess(runtime, spec)
+	for i, spec := range plan.services {
+		inst := plan.instances[i]
+		inst.runtime = runtime
+		inst.provider = inst.access(spec)
+		runtime.serviceAccess[spec.Name] = inst.provider
 		runtime.servicePhases[spec.Name] = &servicePhase{}
 	}
 	server.runtime = runtime
 	server.mu.Unlock()
 
-	cmodHost := newCModHost(ctx, newCModContext(server), graph)
+	// 在任何所有者预检或启动前，按所属服务绑定已经冻结的能力视图。
+	for i, service := range selected {
+		if graph := plan.services[i].Plan; graph != nil {
+			txlog.Info("CMod 依赖图", "graph", graph)
+		}
+		if binder, ok := service.(interface{ BindResources(Context) }); ok {
+			binder.BindResources(&serviceContext{runtime: runtime, scope: plan.instances[i]})
+		}
+	}
+
+	cmodHost := plan.newHost(server)
 	server.cmodHost = cmodHost
-	if err := cmodHost.start(); err != nil {
+	if err := cmodHost.Start(ctx); err != nil {
 		return err
 	}
 	if err := context.Cause(ctx); err != nil {
@@ -321,12 +327,6 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 	if err := server.startControl(options.ControlListen); err != nil {
 		return err
 	}
-	if server.discovery != nil {
-		if err := server.discovery.MarkRunning(context.Background()); err != nil {
-			return fmt.Errorf("framework: mark discovery running: %w", err)
-		}
-	}
-	runtime.setInstanceStatus(discovery.StatusRunning)
 	if err := host.startServices(ctx); err != nil {
 		return err
 	}
@@ -340,11 +340,40 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 	if startupErr != nil {
 		return startupErr
 	}
-	// 任务只能在服务开放后领取，避免启动窗口消耗有限投递次数。
-	if err := server.startTaskConsumer(ctx); err != nil {
+	// 打开输入资源时仍可能失败。领取必须晚于远端可见的首次分配资格。
+	if err := cmodHost.openInputs(ctx); err != nil {
 		return err
 	}
-
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	if server.discovery != nil {
+		if err := server.discovery.MarkRunning(ctx); err != nil {
+			return fmt.Errorf("framework: mark discovery running: %w", err)
+		}
+	}
+	// 所有可回滚钩子都已结束。提交期间不持有状态锁，Stop 仍等 startDone。
+	server.mu.Lock()
+	startupErr = errors.Join(context.Cause(ctx), server.fatalErr)
+	server.mu.Unlock()
+	if startupErr != nil {
+		return startupErr
+	}
+	if server.publishNodes != nil {
+		if err := server.publishNodes(ctx, selected); err != nil {
+			return fmt.Errorf("framework: publish nodes: %w", err)
+		}
+	}
+	committed = true
+	runtime.setInstanceStatus(discovery.StatusRunning)
+	cmodHost.inputs.start()
+	txlog.Info("server started successfully",
+		"app", server.config.AppID,
+		"services", strings.Join(selectedServiceNames(selected), ","),
+		"cmods", strings.Join(plan.ownerIDs(), ","),
+		"components", strings.Join(cmodTopology(plan.ordered, newServiceSelection(selected)), ";"),
+		"endpoint", server.runtime.instanceSnapshot().Endpoint,
+	)
 	return nil
 }
 
@@ -362,14 +391,16 @@ func (server *Server) reportFatal(err error) {
 			return
 		}
 		server.mu.Unlock()
-		go func() {
-			// 若加入的是租约失效前已经开始的普通关闭，须再执行异常终止，
-			// 不能让该轮保留资源的结果把身份已失效的进程留在运行中。
-			if err := server.Stop(context.Background()); errors.Is(err, errStopDeferred) {
-				_ = server.Stop(context.Background())
-			}
-		}()
+		go server.stopAfterFatal()
 	})
+}
+
+func (server *Server) stopAfterFatal() {
+	// 若加入的是租约失效前已经开始的普通关闭，须再执行异常终止，
+	// 不能让该轮保留资源的结果把身份已失效的进程留在运行中。
+	if err := server.Stop(context.Background()); errors.Is(err, errStopDeferred) {
+		_ = server.Stop(context.Background())
+	}
 }
 
 // Context 在 Start 成功后返回已经装配且隔离所有权的能力视图。

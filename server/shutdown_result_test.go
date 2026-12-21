@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/cmod"
 	core "github.com/ngnl47/tx/internal/cluster"
 	"github.com/ngnl47/tx/internal/cluster/registry"
+	node "github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/server"
 )
@@ -26,18 +28,19 @@ func TestRunReturnsDueDeregisterError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cfg := testClusterConfig(t)
-	app, err := server.New(server.Config{AppID: "due-close-result", Cluster: cfg}).CMods(members).
-		Services(server.ServiceRegistration{
-			Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode, members.Spec().ID}},
-			Factory: func(c server.Context) (server.Service, error) {
-				return &stopAfterStart{cancel}, c.CModNode().OnClose(func() {
-					_ = members.Deregister(context.Background(), &registry.ServiceInstance{Kind: "node", ID: c.CModNode().ID()})
+	app, err := fixtureProject("members", members).New(server.Config{AppID: "due-close-result", Cluster: cfg}).Services(
+		nodeRegistration("game", &nodeFixture{
+			init: func(n *node.Node, _ server.Context) error {
+				return n.OnClose(func() {
+					_ = members.Deregister(context.Background(), &registry.ServiceInstance{Kind: "node", ID: n.ID()})
 				})
 			},
-		}).Build()
+		}, cmod.Require("members")),
+	).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
+	afterRunning(ctx, app, "game", cancel)
 	err = app.Run(ctx, server.RunOptions{Services: []string{"game"}})
 	if os.Getenv("TX_DUE_DEREGISTER_EXIT_CHILD") == "1" {
 		clearTestCluster(t, cfg)
@@ -62,14 +65,6 @@ func TestRunReturnsDueDeregisterError(t *testing.T) {
 	}
 }
 
-type stopAfterStart struct{ cancel context.CancelFunc }
-
-func (*stopAfterStart) Init(context.Context) error { return nil }
-func (s *stopAfterStart) Start(context.Context) error {
-	time.AfterFunc(10*time.Millisecond, s.cancel)
-	return nil
-}
-
 type shutdownRegistry struct {
 	failure error
 	removed atomic.Int32
@@ -78,9 +73,8 @@ type shutdownRegistry struct {
 	result  error
 }
 
-func (*shutdownRegistry) Spec() server.CModSpec          { return server.CModSpec{ID: "members"} }
-func (*shutdownRegistry) Start(server.CModContext) error { return nil }
-func (r *shutdownRegistry) Stop(context.Context) error   { r.stopped.Store(true); return nil }
+func (*shutdownRegistry) Start(cmod.Context) error     { return nil }
+func (r *shutdownRegistry) Stop(context.Context) error { r.stopped.Store(true); return nil }
 func (r *shutdownRegistry) Deregister(context.Context, *registry.ServiceInstance) error {
 	r.removed.Add(1)
 	r.mu.Lock()
@@ -100,10 +94,9 @@ func TestShutdownJoinsRecordedErrorWithFlushFailure(t *testing.T) {
 	removeErr, flushErr := errors.New("Gate 注销失败"), errors.New("bucket 17 写回失败")
 	members := &shutdownRegistry{failure: removeErr}
 	svc := &failedFlushService{members: members, err: flushErr}
-	app, err := server.New(server.Config{AppID: "joined-close-result"}).CMods(members).Services(server.ServiceRegistration{
-		Spec:    server.ServiceSpec{Name: "world", Requires: []server.CModID{members.Spec().ID}},
-		Factory: func(server.Context) (server.Service, error) { return svc, nil },
-	}).Build()
+	app, err := fixtureProject("members", members).New(server.Config{AppID: "joined-close-result"}).Services(
+		registration("world", svc, cmod.Require("members")),
+	).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,13 +136,15 @@ func TestHangRegistrationFailureDoesNotBlockFlush(t *testing.T) {
 	var flushed int
 	var nid string
 	var hostRegistry *registry.Registry
-	app, err := server.New(server.Config{AppID: "hang-failure", Cluster: r.config}).CMods(store).Services(server.ServiceRegistration{
-		Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode, server.CModCluster, store.Spec().ID}},
-		Factory: func(c server.Context) (server.Service, error) {
-			n := c.CModNode()
-			nid = n.ID()
-			hostRegistry = core.Registry(c.CModCluster())
-			return &nodeFlushService{flush: func() error {
+	var n *node.Node
+	app, err := fixtureProject("test-storage", store).New(server.Config{AppID: "hang-failure", Cluster: r.config}).Services(
+		nodeRegistration("game", &nodeFixture{
+			init: func(p *node.Node, c server.Context) error {
+				n, nid = p, p.ID()
+				hostRegistry = core.Registry(c.CModCluster())
+				return nil
+			},
+			flush: func(context.Context) error {
 				flushed++
 				if store.closed.Load() || n.State() != cluster.Shut {
 					t.Error("写回时尚未排空或依赖已释放")
@@ -158,9 +153,8 @@ func TestHangRegistrationFailureDoesNotBlockFlush(t *testing.T) {
 					return writeErr
 				}
 				return nil
-			}}, nil
-		},
-	}).Build()
+			}}, cmod.Require("due-cluster"), cmod.Require("test-storage")),
+	).Build()
 	if err != nil {
 		t.Fatal(err)
 	}

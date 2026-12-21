@@ -115,10 +115,11 @@ func runMaxDeliverRecovery(t *testing.T, url string, restart func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker, err := prepared.Start()
+	worker, err := prepared.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
+	worker.Start()
 	defer worker.Drain(context.Background())
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()

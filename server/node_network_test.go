@@ -11,6 +11,7 @@ import (
 	core "github.com/ngnl47/tx/internal/cluster"
 	"github.com/ngnl47/tx/internal/cluster/gate"
 	"github.com/ngnl47/tx/internal/cluster/link"
+	"github.com/ngnl47/tx/internal/cluster/registry"
 	"github.com/ngnl47/tx/internal/transport/network"
 	"github.com/ngnl47/tx/internal/transport/packet"
 	"github.com/ngnl47/tx/modules/cluster"
@@ -87,10 +88,20 @@ type gateWire struct {
 
 func nativeGateClient(t *testing.T, ctx context.Context, id string, uid int64, r *testNetwork) *gateWire {
 	t.Helper()
+	// Gate 通过 Watch 读成员。不要让它的缓存参与 Stop 返回后的权威注销断言。
+	members, err := registry.Open(r.config.Endpoints, r.config.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := members.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	ready := make(chan error, 1)
 	codec := core.Codec(r.Resources)
 	listener := &network.Server{Protocol: network.TCP, Address: "127.0.0.1:0", Options: network.Options{Codec: codec}}
-	g := gate.New(gate.Options{ID: id, Registry: core.Registry(r.Resources), Locator: core.Locator(r.Resources),
+	g := gate.New(gate.Options{ID: id, Registry: members, Locator: core.Locator(r.Resources),
 		Server: listener, Address: "127.0.0.1:0", Hooks: gate.Hooks{Connect: func(c *network.Conn) { ready <- c.Bind(uid) }}})
 	if err := g.Start(ctx); err != nil {
 		t.Fatal(err)

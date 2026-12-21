@@ -2,11 +2,11 @@ package framework
 
 import (
 	"context"
+
+	"github.com/ngnl47/tx/cmod"
 )
 
 const (
-	// CModTaskQueue 提供持久任务投递与可选消费。
-	CModTaskQueue CModID = "task-queue"
 	// CModRedisStorage 提供 Redis 文档读写与具名命令接口。
 	CModRedisStorage CModID = "redis-storage"
 	// CModMongoStorage 提供 Mongo 文档读写能力。
@@ -59,14 +59,35 @@ func (mod *builtInCMod) Stop(ctx context.Context) error {
 	return mod.stop(ctx)
 }
 
-func (server *Server) builtInCMods(options RunOptions) []CMod {
-	return []CMod{
-		server.redisCMod(),
-		server.mongoCMod(),
-		server.fusionCMod(),
-		server.rpcCMod(options),
-		server.discoveryCMod(options.ObserveInstance),
-		server.sessionIDCMod(),
-		server.tasksCMod(),
+// 现有通信仍复用进程身份、RPC 监听和基于身份的发号器。
+func (server *Server) processCMods(options RunOptions) map[CModID]CMod {
+	return map[CModID]CMod{
+		CModRPC:       server.rpcCMod(options),
+		CModDiscovery: server.discoveryCMod(options.ObserveInstance),
+		CModSessionID: server.sessionIDCMod(),
 	}
+}
+
+func (inst *instanceRuntime) storageCMods() []CMod {
+	return []CMod{inst.redisCMod(), inst.mongoCMod(), inst.fusionCMod()}
+}
+
+// BuiltinSpec 在实例声明和物理资源协调中使用同一套内置关系。
+func BuiltinSpec(id CModID) cmod.Spec {
+	spec := cmod.Spec{Name: string(id)}
+	switch id {
+	case "due-cluster":
+		spec.After = []string{"discovery"}
+	case "due-node":
+		spec.Requires = []cmod.Requirement{cmod.Require("due-cluster")}
+	case CModFusionStorage:
+		spec.Requires = []cmod.Requirement{cmod.Require("redis-storage"), cmod.Require("mongo-storage")}
+	case CModDiscovery:
+		spec.After = []string{"rpc"}
+	case CModSessionID:
+		spec.Requires = []cmod.Requirement{cmod.Require("discovery")}
+	case CModProcedure:
+		spec.After = []string{"redis-storage", "mongo-storage", "fusion-storage"}
+	}
+	return spec
 }

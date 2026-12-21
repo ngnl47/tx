@@ -1,4 +1,4 @@
-package framework
+package taskqueue_test
 
 import (
 	"bytes"
@@ -16,15 +16,55 @@ import (
 
 	nats "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/ngnl47/tx/internal/taskqueue"
-
+	"github.com/ngnl47/tx/cmod"
+	queue "github.com/ngnl47/tx/internal/taskqueue"
+	"github.com/ngnl47/tx/modules/taskqueue"
 	"github.com/ngnl47/tx/modules/tasks"
 	txprotocol "github.com/ngnl47/tx/protocol"
-	clientv3 "go.etcd.io/etcd/client/v3"
+	txruntime "github.com/ngnl47/tx/runtime"
+	"github.com/ngnl47/tx/server"
 )
 
+// 发布实例只声明发布能力。处理实例同时声明发布，便于从公开接口检查两份资源的独立收尾。
+type trialService struct {
+	CMods    struct{ Publisher tasks.Publisher }
+	provider txruntime.Provider
+}
+
+func (s *trialService) Init(ctx context.Context) error {
+	s.provider = server.ServiceContext(ctx).Runtime()
+	return nil
+}
+
+func (s *trialService) registration(name string, stream taskqueue.StreamOptions, extra ...cmod.Requirement) server.ServiceRegistration {
+	return server.ServiceRegistration{
+		Spec: server.ServiceSpec{
+			Name: name, Defaults: []cmod.Requirement{stream},
+			Requires: append([]cmod.Requirement{cmod.Require("task-publisher")}, extra...),
+		},
+		Instance: s,
+	}
+}
+
+func trialServer(t *testing.T, services ...server.ServiceRegistration) *server.Server {
+	t.Helper()
+	project := server.Project{CMods: taskqueue.Catalog()}
+	app, err := project.New(server.Config{AppID: "txgame"}).Services(services...).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := app.Stop(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	return app
+}
+
 func executeTrialTask(ctx context.Context, handle tasks.Handler, msg jetstream.Msg) error {
-	return (taskqueue.Processor{Handle: handle, Timeout: 10 * time.Second}).Process(ctx, msg, 400*time.Millisecond)
+	return (queue.Processor{Handle: handle, Timeout: 10 * time.Second}).Process(ctx, msg, 400*time.Millisecond)
 }
 
 // 子进程领取后直接退出，不执行业务、不 ACK；同一 durable 应允许替代进程续领。
@@ -56,73 +96,61 @@ func TestJetStreamConsumerProcess(t *testing.T) {
 	}
 }
 
-func TestJetStreamFormalTaskLoop(t *testing.T) {
-	url, endpoint := os.Getenv("TX_ACTORTRIAL_NATS_URL"), os.Getenv("TX_ETCD_ENDPOINT")
-	if url == "" || endpoint == "" {
-		t.Skip("设置 NATS/etcd 地址验证持久任务闭环")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	owner := rand.Text()
-	prefix, streamName := "/tx/tests/jetstream/"+owner, "tx_task_"+owner
-	client, err := clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: time.Second})
+// 仅清理本轮创建且归属未变化的流，失败时保留现场。
+func trialStream(t *testing.T, ctx context.Context, js jetstream.JetStream, owner, name, subject string, retention jetstream.RetentionPolicy) jetstream.Stream {
+	t.Helper()
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: name, Subjects: []string{subject}, Metadata: map[string]string{"owner": owner},
+		Storage: jetstream.FileStorage, Retention: retention, Replicas: 1,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
-	marker := prefix + "/owner"
-	created, err := client.Txn(ctx).If(clientv3.Compare(clientv3.Version(marker), "=", 0)).Then(clientv3.OpPut(marker, owner)).Commit()
-	if err != nil || !created.Succeeded {
-		t.Fatalf("隔离范围: %v", err)
-	}
-	defer func() {
+	t.Cleanup(func() {
 		if t.Failed() {
-			t.Log("保留失败范围", prefix)
-			return
-		}
-		c, end := context.WithTimeout(context.Background(), time.Second)
-		defer end()
-		result, err := client.Txn(c).If(clientv3.Compare(clientv3.Value(marker), "=", owner)).Then(clientv3.OpDelete(prefix+"/", clientv3.WithPrefix())).Commit()
-		if err != nil || !result.Succeeded {
-			t.Errorf("清理隔离范围: %v", err)
-		}
-	}()
-	nc, err := nats.Connect(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer nc.Close()
-	js, err := jetstream.New(nc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: streamName, Subjects: []string{streamName}, Storage: jetstream.FileStorage, Retention: jetstream.WorkQueuePolicy, Replicas: 1, Metadata: map[string]string{"owner": owner}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if t.Failed() {
-			t.Log("保留失败流", streamName)
+			t.Log("保留失败流", name)
 			return
 		}
 		c, end := context.WithTimeout(context.Background(), time.Second)
 		defer end()
 		info, err := stream.Info(c)
 		if err != nil || info.Config.Metadata["owner"] != owner {
-			t.Errorf("流归属校验: %v", err)
+			t.Errorf("流归属校验失败，保留 %s: %v", name, err)
 			return
 		}
-		if err := js.DeleteStream(c, streamName); err != nil {
+		if err := js.DeleteStream(c, name); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+	return stream
+}
+
+func TestJetStreamFormalTaskLoop(t *testing.T) {
+	url := os.Getenv("TX_ACTORTRIAL_NATS_URL")
+	if url == "" {
+		t.Skip("设置 TX_ACTORTRIAL_NATS_URL 验证持久任务闭环")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	owner := rand.Text()
+	streamName := "tx_task_" + owner
+	nc, err := nats.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := trialStream(t, ctx, js, owner, streamName, streamName, jetstream.WorkQueuePolicy)
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	var completed atomic.Int32
 	var recoverBusiness atomic.Bool
 	drainEntered, drainRelease := make(chan struct{}), make(chan struct{})
 	finishDrain := sync.OnceFunc(func() { close(drainRelease) })
-	frameworkEntered, frameworkRelease := make(chan struct{}), make(chan struct{})
+	frameworkEntered, frameworkRelease := make(chan context.Context, 1), make(chan struct{})
 	finishFramework := sync.OnceFunc(func() { close(frameworkRelease) })
 	// 操作身份是业务输入快照，不要求任务执行时原连接仍在线。
 	wantDelivery := trialPayload{
@@ -147,7 +175,7 @@ func TestJetStreamFormalTaskLoop(t *testing.T) {
 		}
 		switch m.Name {
 		case "framework-drain":
-			close(frameworkEntered)
+			frameworkEntered <- ctx
 			<-frameworkRelease
 		case "drain":
 			close(drainEntered)
@@ -165,18 +193,22 @@ func TestJetStreamFormalTaskLoop(t *testing.T) {
 		completed.Add(1)
 		return nil
 	})
-	services := []Service{testService{spec: Spec{Name: "taskworker", Requires: []CModID{CModTaskQueue}}}}
 	defer unblock()
 	defer finishDrain()
 	defer finishFramework()
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
-	publisher := &taskRuntime{js: js, config: tasks.Config{Stream: streamName, Subject: streamName}}
+	options := taskqueue.StreamOptions{URL: url, Stream: streamName, Subject: streamName}
+	producer := new(trialService)
+	publishOnly := trialServer(t, producer.registration("publisher", options))
+	if err := publishOnly.Start(ctx, server.RunOptions{Services: []string{"publisher"}}); err != nil {
+		t.Fatal(err)
+	}
 	publish := func(key string) {
 		// 发布请求结束不能撤销已经持久化的任务，后续执行使用消费上下文。
 		request, end := context.WithCancel(ctx)
 		defer end()
-		if err := publisher.Publish(request, trialMessage(key, wantDelivery)); err != nil {
+		if err := producer.CMods.Publisher.Publish(request, trialMessage(key, wantDelivery)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -305,7 +337,7 @@ func TestJetStreamFormalTaskLoop(t *testing.T) {
 	}
 	deadName := streamName + "_dead"
 	attemptCtx, endAttempt := context.WithTimeout(ctx, 200*time.Millisecond)
-	err = (taskqueue.Processor{Handle: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second}).Process(attemptCtx, msg, 400*time.Millisecond)
+	err = (queue.Processor{Handle: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second}).Process(attemptCtx, msg, 400*time.Millisecond)
 	endAttempt()
 	if err == nil {
 		t.Fatal("死信转存失败却确认源任务")
@@ -314,31 +346,12 @@ func TestJetStreamFormalTaskLoop(t *testing.T) {
 	if err != nil || ci.NumAckPending != 1 {
 		t.Fatalf("死信转存失败未保留: %+v %v", ci, err)
 	}
-	dead, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: deadName, Subjects: []string{deadName}, Storage: jetstream.FileStorage, Replicas: 1, Metadata: map[string]string{"owner": owner}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if t.Failed() {
-			t.Log("保留失败死信流", deadName)
-			return
-		}
-		c, end := context.WithTimeout(context.Background(), time.Second)
-		defer end()
-		info, err := dead.Info(c)
-		if err != nil || info.Config.Metadata["owner"] != owner {
-			t.Errorf("死信流归属校验: %v", err)
-			return
-		}
-		if err := js.DeleteStream(c, deadName); err != nil {
-			t.Error(err)
-		}
-	}()
+	dead := trialStream(t, ctx, js, owner, deadName, deadName, jetstream.LimitsPolicy)
 	msg, err = next.Next(jetstream.FetchMaxWait(5 * time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (taskqueue.Processor{Handle: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second}).Process(ctx, msg, 400*time.Millisecond); err != nil {
+	if err := (queue.Processor{Handle: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second}).Process(ctx, msg, 400*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	assertEmpty(3)
@@ -373,14 +386,15 @@ func TestJetStreamFormalTaskLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := taskqueue.Prepare(drainingConsumer, drainingInfo, taskqueue.Processor{Handle: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second})
+	prepared, err := queue.Prepare(drainingConsumer, drainingInfo, queue.Processor{Handle: access, JetStream: js, DeadLetter: deadName, Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	consuming, err := prepared.Start()
+	consuming, err := prepared.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
+	consuming.Start()
 	defer func() {
 		finishDrain()
 		if err := consuming.Drain(ctx); err != nil {
@@ -458,34 +472,9 @@ func TestJetStreamFormalTaskLoop(t *testing.T) {
 	if _, err := stream.UpdateConsumer(ctx, limited); err != nil {
 		t.Fatal(err)
 	}
-	missingRecovery := newDiscoveryIdentityTestServer(t, endpoint, prefix, "", services...)
-	missingRecovery.config.TaskQueue = tasks.Config{Handle: access, URL: url, Stream: streamName, Subject: streamName, Consumer: "worker", DeadLetter: deadName, Timeout: 10 * time.Second}
-	if err := missingRecovery.Start(ctx, RunOptions{Services: []string{"taskworker"}, RPCListen: "127.0.0.1:0"}); err == nil || !strings.Contains(err.Error(), "finite max deliver requires recovery") {
-		missingRecovery.Stop(context.Background())
-		t.Fatalf("有限 MaxDeliver 应因缺少恢复配置拒绝启动: %v", err)
-	}
 	eventName := streamName + "_events"
-	eventSubject := taskqueue.MaxDeliverySubject(streamName, "worker")
-	events, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: eventName, Subjects: []string{eventSubject}, Storage: jetstream.FileStorage, Retention: jetstream.WorkQueuePolicy, Metadata: map[string]string{"owner": owner}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if t.Failed() {
-			t.Log("保留失败通知流", eventName)
-			return
-		}
-		c, end := context.WithTimeout(context.Background(), time.Second)
-		defer end()
-		info, err := events.Info(c)
-		if err != nil || info.Config.Metadata["owner"] != owner {
-			t.Errorf("通知流归属校验: %v", err)
-			return
-		}
-		if err := js.DeleteStream(c, eventName); err != nil {
-			t.Error(err)
-		}
-	}()
+	eventSubject := queue.MaxDeliverySubject(streamName, "worker")
+	events := trialStream(t, ctx, js, owner, eventName, eventSubject, jetstream.WorkQueuePolicy)
 	if _, err := events.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "recovery", AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Second}); err != nil {
 		t.Fatal(err)
 	}
@@ -500,18 +489,36 @@ func TestJetStreamFormalTaskLoop(t *testing.T) {
 	if err != nil || eventInfo.State.Msgs != 1 {
 		t.Fatalf("恢复服务离线通知未捕获: %+v %v", eventInfo, err)
 	}
-	// 正式 CMod 与服务共址，验证 Server.Stop 等消费回调结束后再释放资源。
-	app := newDiscoveryIdentityTestServer(t, endpoint, prefix, "", services...)
-	app.config.TaskQueue = tasks.Config{Handle: access, URL: url, Stream: streamName, Subject: streamName, Consumer: "worker", DeadLetter: deadName, Timeout: 10 * time.Second, RecoveryStream: eventName, RecoveryConsumer: "recovery"}
-	if err := app.Start(ctx, RunOptions{Services: []string{"taskworker"}, RPCListen: "127.0.0.1:0"}); err != nil {
+	if err := publishOnly.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		finishFramework()
-		if err := app.Stop(context.Background()); err != nil {
-			t.Error(err)
-		}
-	}()
+
+	// 只部署通知流仍不够，实例自身必须配置恢复入口。
+	policy := taskqueue.ConsumerOptions{
+		Consumer: "worker", DeadLetter: deadName, Timeout: "10s", Handle: access,
+	}
+	unprepared := new(trialService)
+	missingRecovery := trialServer(t, unprepared.registration("taskworker", options, policy))
+	if err := missingRecovery.Start(ctx, server.RunOptions{Services: []string{"taskworker"}}); err == nil || !strings.Contains(err.Error(), "finite max deliver requires recovery") || unprepared.provider != nil {
+		t.Fatalf("有限 MaxDeliver 应在业务初始化前拒绝缺少恢复配置的实例: %v", err)
+	}
+
+	// 两个实例绑定同一持久流。只有处理实例启用消费和补漏，由其业务入口提供授权。
+	out, in := new(trialService), new(trialService)
+	policy.RecoveryStream, policy.RecoveryConsumer = eventName, "recovery"
+	policy.Handle = func(ctx context.Context, msg tasks.Message) error {
+		return access(txruntime.Bind(ctx, in.provider), msg)
+	}
+	app := trialServer(t,
+		out.registration("publisher", options),
+		in.registration("taskworker", options, policy),
+	)
+	if err := app.Start(ctx, server.RunOptions{Services: []string{"publisher", "taskworker"}}); err != nil {
+		t.Fatal(err)
+	}
+	if out.provider == in.provider || out.CMods.Publisher == in.CMods.Publisher {
+		t.Fatal("任务实例共用了运行授权或发布资源")
+	}
 	// 恢复消费者处理启动前积压的通知，不执行该任务业务。
 	for {
 		info, err := events.Info(ctx)
@@ -528,26 +535,55 @@ func TestJetStreamFormalTaskLoop(t *testing.T) {
 		}
 	}
 	id := "framework-drain"
-	if err := newServiceContext(app.runtime, nil).TaskQueue().Publish(ctx, trialMessage(id, wantDelivery)); err != nil {
+	publishCtx := txruntime.Bind(ctx, out.provider)
+	if err := out.CMods.Publisher.Publish(publishCtx, trialMessage(id, wantDelivery)); err != nil {
 		t.Fatal(err)
 	}
+	var taskCtx context.Context
 	select {
-	case <-frameworkEntered:
+	case taskCtx = <-frameworkEntered:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+	if txruntime.ProviderFrom(taskCtx) != in.provider {
+		t.Fatal("任务处理器未绑定消费方的服务实例")
+	}
+	if deadline, ok := taskCtx.Deadline(); !ok || time.Until(deadline) > 10*time.Second || taskCtx.Err() != nil {
+		t.Fatal("任务处理器未保留消费期限")
 	}
 	stopCtx, cancelStop := context.WithTimeout(ctx, 20*time.Millisecond)
 	err = app.Stop(stopCtx)
 	cancelStop()
-	if !errors.Is(err, errStopDeferred) {
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("未结束任务应保留关闭资源: %v", err)
 	}
-	if app.runtime == nil || app.runtime.taskQueue.conn.IsClosed() {
-		t.Fatal("排水超时提前关闭任务连接")
+	if taskCtx.Err() != nil {
+		t.Fatal("排水超时提前取消处理")
+	}
+	// 已接纳工作在未排空时仍可发布，两个实例的连接都必须保留。
+	for _, service := range []*trialService{out, in} {
+		if err := service.CMods.Publisher.Publish(ctx, trialMessage("finished", wantDelivery)); err != nil {
+			t.Fatalf("排水超时后提前关闭任务连接: %v", err)
+		}
 	}
 	finishFramework()
 	if err := app.Stop(ctx); err != nil {
 		t.Fatal(err)
+	}
+	for _, service := range []*trialService{out, in} {
+		if err := service.CMods.Publisher.Publish(ctx, trialMessage("finished", wantDelivery)); !errors.Is(err, nats.ErrConnectionClosed) {
+			t.Fatalf("工作结束后任务连接未关闭: %v", err)
+		}
+	}
+	// 确认排水期间停止了拉取。新增任务只能由替代消费者处理。
+	for range 2 {
+		msg, err := next.Next(jetstream.FetchMaxWait(time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := executeTrialTask(ctx, access, msg); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertEmpty(6)
 	deadInfo, err = dead.Info(ctx)

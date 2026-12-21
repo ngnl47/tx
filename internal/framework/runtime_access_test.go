@@ -2,17 +2,19 @@ package framework
 
 import (
 	"context"
-	"github.com/ngnl47/tx/lifecycle"
+	"testing"
 
+	"github.com/ngnl47/tx/lifecycle"
+	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/txn"
 	txruntime "github.com/ngnl47/tx/runtime"
-	"testing"
 )
 
 func TestProcedureAccessDoesNotExposeOwner(t *testing.T) {
-	r := &runtime{transaction: txn.NewRuntime(), selectedCMods: map[CModID]struct{}{CModProcedure: {}}}
-	ctx := txruntime.Bind(t.Context(), newRuntimeAccess(r, Spec{Name: "game", Requires: []CModID{CModProcedure}}))
-	for _, executor := range []txn.Executor{txruntime.Procedure(ctx), newServiceContext(r, nil).Transaction()} {
+	r := &runtime{selectedCMods: map[CModID]struct{}{CModProcedure: {}}}
+	fixtureInstance(r).transaction = txn.NewRuntime()
+	ctx := txruntime.Bind(t.Context(), fixtureInstance(r).access(Spec{Name: "game", Direct: []CModID{CModProcedure}}))
+	for _, executor := range []txn.Executor{txruntime.Procedure(ctx), (&serviceContext{runtime: r, scope: fixtureInstance(r)}).Transaction()} {
 		if _, ok := executor.(interface{ Drain(context.Context) error }); ok {
 			t.Fatal("普通事务执行入口暴露了运行时关闭能力")
 		}
@@ -37,8 +39,8 @@ func TestProcedureAccessDoesNotExposeOwner(t *testing.T) {
 func TestServiceAccessIsolationAndLifetime(t *testing.T) {
 	a := &runtime{config: Config{AppID: "app-a"}, selectedCMods: map[CModID]struct{}{CModProcedure: {}}}
 	b := &runtime{config: Config{AppID: "app-b"}, selectedCMods: map[CModID]struct{}{CModProcedure: {}}}
-	pa := newRuntimeAccess(a, Spec{Name: "game", Requires: []CModID{CModProcedure}})
-	pb := newRuntimeAccess(b, Spec{Name: "game", Requires: []CModID{CModProcedure}})
+	pa := (&instanceRuntime{runtime: a}).access(Spec{Name: "game", Direct: []CModID{CModProcedure}})
+	pb := (&instanceRuntime{runtime: b}).access(Spec{Name: "game", Direct: []CModID{CModProcedure}})
 	ca := txruntime.Bind(context.Background(), pa)
 	cb := txruntime.Bind(context.Background(), pb)
 	if txruntime.AppID(ca) != "app-a" || txruntime.AppID(cb) != "app-b" {
@@ -47,21 +49,15 @@ func TestServiceAccessIsolationAndLifetime(t *testing.T) {
 	if txruntime.ProviderFrom(ca) == txruntime.ProviderFrom(cb) {
 		t.Fatal("应用作用域混用")
 	}
-	assertPanic := func(f func()) {
-		t.Helper()
-		defer func() {
-			if recover() == nil {
-				t.Error("应拒绝无效能力")
-			}
-		}()
-		f()
-	}
-	assertPanic(func() { txruntime.MongoReader(ca) })
-	assertPanic(func() { _, _ = txruntime.MongoDatabase(ca, "world", 1) })
+	requireAccessRejected(t, string(CModMongoStorage), func() { txruntime.MongoReader(ca) })
+	requireAccessRejected(t, string(CModMongoStorage), func() { txruntime.MongoDatabase(ca, "world", 1) })
 	a.accessClosed.Store(true)
-	assertPanic(func() { txruntime.Procedure(ca) })
-	assertPanic(func() { txruntime.AppID(ca) })
-	assertPanic(func() { _, _ = txruntime.MongoDatabase(ca, "world", 1) })
+	requireAccessRejected(t, "closed", func() { txruntime.Procedure(ca) })
+	requireAccessRejected(t, "closed", func() { txruntime.AppID(ca) })
+	requireAccessRejected(t, "closed", func() { txruntime.MongoDatabase(ca, "world", 1) })
+	if txruntime.AppID(cb) != "app-b" {
+		t.Fatal("关闭一个实例影响了另一实例的授权")
+	}
 }
 
 func TestNativeMongoModeIsolation(t *testing.T) {
@@ -70,9 +66,10 @@ func TestNativeMongoModeIsolation(t *testing.T) {
 		t.Fatal("Redis 能力视图泄露 Mongo 原生入口")
 	}
 }
+
 func TestServiceTasksKeepAccess(t *testing.T) {
 	root := lifecycle.NewWaitGroupContext(context.Background())
-	p := newRuntimeAccess(&runtime{}, Spec{Name: "test"})
+	p := fixtureInstance(&runtime{}).access(Spec{Name: "test"})
 	tasks := taskAccess{Context: txruntime.Bind(root, p), root: root}
 	result := make(chan bool, 1)
 	if err := tasks.Go(func(ctx context.Context) { result <- txruntime.ProviderFrom(ctx) == p }); err != nil {
@@ -88,7 +85,7 @@ func TestServiceTasksKeepAccess(t *testing.T) {
 func TestServiceShutdownKeepsAccess(t *testing.T) {
 	root := lifecycle.NewWaitGroupContext(t.Context())
 	r := &runtime{lifecycle: root}
-	p := newRuntimeAccess(r, Spec{Name: "game"})
+	p := fixtureInstance(r).access(Spec{Name: "game"})
 	r.serviceAccess = map[string]*runtimeAccess{"game": p}
 	check := func(ctx context.Context) error {
 		if txruntime.ProviderFrom(ctx) != p {
@@ -110,40 +107,39 @@ func TestServiceShutdownKeepsAccess(t *testing.T) {
 }
 
 func TestStartupRuntimeBinding(t *testing.T) {
-	r := &runtime{config: Config{AppID: "bound"}, transaction: txn.NewRuntime(), selectedCMods: map[CModID]struct{}{CModProcedure: {}}}
-	kernel := newServiceContext(r, nil)
-	setup := kernel.RuntimeAccess("setup", nil)
-	declared := kernel.RuntimeAccess("game", []CModID{CModProcedure})
-	restricted := kernel.RuntimeAccess("login", []CModID{})
-	if setup.AppID() != "bound" || setup.Procedure() != declared.Procedure() {
+	r := &runtime{config: Config{AppID: "bound"}, selectedCMods: map[CModID]struct{}{CModProcedure: {}}}
+	r.serviceAccess = map[string]*runtimeAccess{
+		"game":  fixtureInstance(r).access(Spec{Name: "game", Direct: []CModID{CModProcedure}}),
+		"login": (&instanceRuntime{runtime: r}).access(Spec{Name: "login"}),
+	}
+	r.serviceAccess["game"].scope.transaction = txn.NewRuntime()
+	setup := newServiceContext(r, nil).RuntimeAccess()
+	declared := (&serviceContext{runtime: r, service: "game"}).RuntimeAccess()
+	restricted := (&serviceContext{runtime: r, service: "login"}).RuntimeAccess()
+	if setup.AppID() != "bound" || declared.Procedure() == nil {
 		t.Fatal("绑定未复用同一进程")
 	}
-	reject := func(fn func()) {
-		t.Helper()
-		defer func() {
-			if recover() == nil {
-				t.Error("能力应拒绝访问")
-			}
-		}()
-		fn()
+	requireAccessRejected(t, string(CModProcedure), func() { restricted.Procedure() })
+	requireAccessRejected(t, string(CModProcedure), func() { setup.Procedure() })
+	if _, err := setup.(*runtimeAccess).EntityCache(); err == nil {
+		t.Fatal("进程取得了实例缓存")
 	}
-	reject(func() { restricted.Procedure() })
-	reject(func() { setup.MongoBackfiller() })
+	requireAccessRejected(t, string(CModMongoStorage), func() { setup.MongoBackfiller() })
 	r.accessClosed.Store(true)
-	reject(func() { setup.AppID() })
-	reject(func() { declared.Procedure() })
+	requireAccessRejected(t, "closed", func() { setup.AppID() })
+	requireAccessRejected(t, "closed", func() { declared.Procedure() })
 }
 
-func TestEntityCacheSharedAcrossServicesAndIsolatedAcrossApplications(t *testing.T) {
+func TestEntityCacheIsolatedAcrossServicesAndApplications(t *testing.T) {
 	newApp := func() *runtime {
 		tasks := lifecycle.NewWaitGroupContext(t.Context())
 		t.Cleanup(func() { tasks.Cancel(); tasks.Wait() })
 		return &runtime{lifecycle: tasks}
 	}
 	a, b := newApp(), newApp()
-	game := newRuntimeAccess(a, Spec{Name: "game"})
-	world := newRuntimeAccess(a, Spec{Name: "world"})
-	other := newRuntimeAccess(b, Spec{Name: "game"})
+	game := (&instanceRuntime{runtime: a}).access(Spec{Name: "game"})
+	world := (&instanceRuntime{runtime: a}).access(Spec{Name: "world"})
+	other := (&instanceRuntime{runtime: b}).access(Spec{Name: "game"})
 	ca, err := game.EntityCache()
 	if err != nil {
 		t.Fatal(err)
@@ -156,14 +152,48 @@ func TestEntityCacheSharedAcrossServicesAndIsolatedAcrossApplications(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ca != cw || ca == cb {
-		t.Fatal("缓存没有遵守应用资源边界")
+	if ca == cw || ca == cb || cw == cb {
+		t.Fatal("缓存跨实例共享")
 	}
 	a.accessClosed.Store(true)
-	defer func() {
-		if recover() == nil {
-			t.Error("关闭应用仍能取得缓存")
+	requireAccessRejected(t, "closed", func() { game.EntityCache() })
+}
+
+// 本服务派生操作保留事务。跨服务直调只继承调用链信息，不把提交、缓存使用期交给对方。
+func TestLocalCallUsesTargetTransactionBoundary(t *testing.T) {
+	source := (&instanceRuntime{runtime: &runtime{}}).access(Spec{Name: "from", Direct: []CModID{CModMongoStorage}})
+	target := (&instanceRuntime{runtime: &runtime{}}).access(Spec{Name: "to"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx, end := entitycache.Begin(entitycache.Bind(ctx, new(entitycache.Runtime)))
+	defer end()
+	var received context.Context
+	for _, parent := range []context.Context{txruntime.Bind(ctx, source), ctx} {
+		err := txn.NewRuntime().Call(parent, lifecycleProcedure(func(tx *txn.Tx) error {
+			if txruntime.ProviderFrom(parent) == source {
+				same := source.bindIncoming(tx.Context())
+				if got, ok := txn.FromContext(same); !ok || got != tx || entitycache.FromContext(same) == nil {
+					t.Fatal("实例内派生上下文丢失事务或缓存")
+				}
+			}
+			received = target.bindIncoming(tx.Context())
+			if got, _ := txn.FromContext(received); got != nil || entitycache.FromContext(received) != nil || txruntime.ProviderFrom(received) != target {
+				t.Error("目标取得来源的事务或缓存")
+			} else {
+				cache := new(entitycache.Cache[int, int])
+				if _, _, err := cache.Find(received, 1); err != entitycache.ErrScopeRequired {
+					t.Errorf("目标复用来源使用期 %v", err)
+				}
+			}
+			requireAccessRejected(t, string(CModMongoStorage), func() { txruntime.MongoReader(received) })
+			return nil
+		}))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	_, _ = game.EntityCache()
+	}
+	cancel()
+	if received.Err() != context.Canceled {
+		t.Fatal("切换授权丢失取消信号")
+	}
 }

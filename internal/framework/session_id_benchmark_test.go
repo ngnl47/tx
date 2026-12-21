@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/ngnl47/tx/cmod"
 	txetcd "github.com/ngnl47/tx/etcd"
 	"github.com/ngnl47/tx/modules/discovery"
 	txserver "github.com/ngnl47/tx/server"
@@ -60,18 +61,15 @@ func BenchmarkSessionIDEtcdPath(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	var serviceContext txserver.Context
+	service := &sessionIDBenchmarkService{}
 	server, err := txserver.New(txserver.Config{
 		AppID: "session-id-benchmark",
 		Discovery: txserver.DiscoveryConfig{Etcd: discovery.EtcdConfig{
 			Endpoints: []string{endpoint}, Prefix: root + "/discovery", LeaseTTL: 5 * time.Second, DialTimeout: time.Second,
 		}},
 	}).Services(txserver.ServiceRegistration{
-		Spec: txserver.ServiceSpec{Name: "login", Requires: []txserver.CModID{txserver.CModSessionID}},
-		Factory: func(runtime txserver.Context) (txserver.Service, error) {
-			serviceContext = runtime
-			return sessionIDBenchmarkService{}, nil
-		},
+		Spec:     txserver.ServiceSpec{Name: "login", Requires: []cmod.Requirement{cmod.Require("session-id")}},
+		Instance: service,
 	}).Build()
 	if err != nil {
 		b.Fatal(err)
@@ -94,7 +92,7 @@ func BenchmarkSessionIDEtcdPath(b *testing.B) {
 			return client.PutRevision(ctx, root+"/put-revision", []byte("1"), 0)
 		}},
 		{"CModSessionID", func(ctx context.Context) (int64, error) {
-			return serviceContext.CModSessionID().AllocateSessionID(ctx)
+			return service.CMods.SessionID.AllocateSessionID(ctx)
 		}},
 	} {
 		for _, concurrency := range []int{1, 8, 32} {
@@ -105,7 +103,9 @@ func BenchmarkSessionIDEtcdPath(b *testing.B) {
 	}
 }
 
-type sessionIDBenchmarkService struct{}
+type sessionIDBenchmarkService struct {
+	CMods struct{ SessionID txserver.SessionIDAllocator }
+}
 
 func (sessionIDBenchmarkService) Init(context.Context) error { return nil }
 

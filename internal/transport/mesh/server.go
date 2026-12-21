@@ -4,11 +4,11 @@ package mesh
 
 import (
 	"context"
-	"errors"
 	"net"
 	"runtime/debug"
 
 	"github.com/ngnl47/tx/internal/transport"
+	"github.com/ngnl47/tx/internal/transport/grpcserver"
 	"github.com/ngnl47/tx/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -19,6 +19,7 @@ type Server struct {
 	ln       net.Listener
 	endpoint string
 	server   *grpc.Server
+	drain    grpcserver.Drain
 }
 
 // Listen 在登记前保留实际端口。宿主完成服务注册后运行 Serve，负责观察返回错误。
@@ -39,14 +40,10 @@ func (s *Server) RegisterService(desc *grpc.ServiceDesc, provider any) {
 }
 func (s *Server) Serve() error { return s.server.Serve(s.ln) }
 
-// Close 等待已接纳的调用完成。尚未进入 Serve 时，监听器仍由创建者负责。
-func (s *Server) Close() error {
-	s.server.GracefulStop()
-	if err := s.ln.Close(); !errors.Is(err, net.ErrClosed) {
-		return err
-	}
-	return nil
-}
+// Drain 停止接入，等到 gRPC 完成在途调用的响应收尾。等待超时后可继续等待。
+func (s *Server) Drain(ctx context.Context) error { return s.drain.Wait(ctx, s.server, s.ln) }
+
+func (s *Server) Close() error { return s.Drain(context.Background()) }
 
 func recoverUnary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
 	defer func() {

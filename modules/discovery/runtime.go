@@ -32,8 +32,9 @@ type Runtime struct {
 	errMu sync.Mutex
 	err   error
 
-	closeOnce sync.Once
-	closeErr  error
+	closeMu  sync.Mutex
+	closed   bool
+	closeErr error
 }
 
 type runtimeRegistry interface {
@@ -257,25 +258,29 @@ func (runtime *Runtime) setStatus(ctx context.Context, status Status) error {
 	return runtime.registration.SetStatus(ctx, status)
 }
 
-// Close 撤销实例租约并关闭自建的 etcd 客户端；借用客户端由调用方关闭。并发调用共享第一次结果。
+// Close 确认实例租约撤销后才关闭自建客户端。撤销失败保留重试能力，借用客户端始终由调用方关闭。
 func (runtime *Runtime) Close(ctx context.Context) error {
 	if runtime == nil {
 		return nil
 	}
-	runtime.closeOnce.Do(func() {
-		var registrationErr error
-		if runtime.registration != nil {
-			registrationErr = runtime.registration.Close(ctx)
-			runtime.finishRegistration()
-		} else {
-			runtime.finish(ErrRuntimeClosed)
+	runtime.closeMu.Lock()
+	defer runtime.closeMu.Unlock()
+	if runtime.closed {
+		return runtime.closeErr
+	}
+	if runtime.registration != nil {
+		err := runtime.registration.Close(ctx)
+		runtime.finishRegistration()
+		if err != nil {
+			return err
 		}
-		if runtime.registry == nil {
-			runtime.closeErr = registrationErr
-			return
-		}
-		runtime.closeErr = errors.Join(registrationErr, runtime.registry.Close())
-	})
+	} else {
+		runtime.finish(ErrRuntimeClosed)
+	}
+	runtime.closed = true
+	if runtime.registry != nil {
+		runtime.closeErr = runtime.registry.Close()
+	}
 	return runtime.closeErr
 }
 

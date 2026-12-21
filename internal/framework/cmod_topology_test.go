@@ -29,7 +29,7 @@ func TestCModTopologyShowsOnlyActiveComponents(t *testing.T) {
 	}
 
 	slggame := ServiceSelection{names: map[string]struct{}{"slggame": {}}}
-	if got, want := cmodTopology(mods, slggame), []string{
+	if got, want := cmodTopology(fixtureOwnersForHost(mods, nil), slggame), []string{
 		"fusion-storage(scheduler=delay)",
 		"procedure(transaction=default,cache=txgame)",
 	}; !reflect.DeepEqual(got, want) {
@@ -37,7 +37,7 @@ func TestCModTopologyShowsOnlyActiveComponents(t *testing.T) {
 	}
 
 	slgworld := ServiceSelection{names: map[string]struct{}{"slgworld": {}}}
-	if got, want := cmodTopology(mods, slgworld), []string{
+	if got, want := cmodTopology(fixtureOwnersForHost(mods, nil), slgworld), []string{
 		"fusion-storage(scheduler=delay)",
 		"procedure(transaction=default,cache=txgame[wal=mongo])",
 	}; !reflect.DeepEqual(got, want) {

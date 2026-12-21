@@ -27,77 +27,73 @@ func TestServiceNodesFormalRPC(t *testing.T) {
 			seen := make(chan byte, 4)
 			var roomCalls, wireTells, wireCalls atomic.Int32
 			registration := func(name string, uid int64) server.ServiceRegistration {
-				return server.ServiceRegistration{
-					Spec: server.ServiceSpec{Name: name, Requires: []server.CModID{server.CModNode}},
-					Factory: func(c server.Context) (server.Service, error) {
-						p := c.CModNode()
-						proxies[name] = p
-						entities, err := lifecycle.New(p, name, 4, func(ctx context.Context, id int64) error {
-							if id != uid {
-								return fmt.Errorf("目标 %d 不属于当前服务", id)
-							}
-							return nil
-						})
-						if err != nil {
+				return nodeRegistration(name, &nodeFixture{init: func(p *node.Node, _ server.Context) error {
+					proxies[name] = p
+					entities, err := lifecycle.New(p, name, 4, func(ctx context.Context, id int64) error {
+						if id != uid {
+							return fmt.Errorf("目标 %d 不属于当前服务", id)
+						}
+						return nil
+					})
+					if err != nil {
+						return err
+					}
+					kind := entities.Kind()
+					if err = kind.AddMethod(101, func(c node.Context, input any) ([]byte, error) {
+						if err := call.RequireSource(c.Context(), call.Cluster); err != nil {
 							return nil, err
 						}
-						kind := entities.Kind()
-						if err = kind.AddMethod(101, func(c node.Context, input any) ([]byte, error) {
-							if err := call.RequireSource(c.Context(), call.Cluster); err != nil {
+						in, ok := input.(*wrapperspb.BytesValue)
+						if !ok || in == nil || c.Actor().ID() != uid {
+							return nil, fmt.Errorf("请求类型或目标错误")
+						}
+						if name == "game" {
+							if string(in.Value) == "local" {
+								return in.Value, nil
+							}
+							client, err := p.MeshClient("direct://" + proxies["pvp"].ID())
+							if err != nil {
 								return nil, err
 							}
-							in, ok := input.(*wrapperspb.BytesValue)
-							if !ok || in == nil || c.Actor().ID() != uid {
-								return nil, fmt.Errorf("请求类型或目标错误")
+							out := new(wrapperspb.BytesValue)
+							if err = client.Call(c.Context(), "test.Actor", "Echo", in, out); err != nil {
+								return nil, err
 							}
-							if name == "game" {
-								if string(in.Value) == "local" {
-									return in.Value, nil
-								}
-								client, err := p.MeshClient("direct://" + proxies["pvp"].ID())
-								if err != nil {
-									return nil, err
-								}
-								out := new(wrapperspb.BytesValue)
-								if err = client.Call(c.Context(), "test.Actor", "Echo", in, out); err != nil {
-									return nil, err
-								}
-								return out.Value, nil
-							}
-							roomCalls.Add(1)
-							return in.Value, nil
-						}); err != nil {
+							return out.Value, nil
+						}
+						roomCalls.Add(1)
+						return in.Value, nil
+					}); err != nil {
+						return err
+					}
+					if err = kind.AddMethod(102, func(c node.Context, _ any) ([]byte, error) {
+						message := new(wrapperspb.BytesValue)
+						if err := c.Parse(message); err != nil {
+							t.Error(err)
 							return nil, err
 						}
-						if err = kind.AddMethod(102, func(c node.Context, _ any) ([]byte, error) {
-							message := new(wrapperspb.BytesValue)
-							if err := c.Parse(message); err != nil {
+						roomCalls.Add(1)
+						seen <- message.Value[0]
+						return nil, nil
+					}); err != nil {
+						return err
+					}
+					// 路由号只属于 Pvp，不能由两个不同的服务同时公布。
+					if name == "pvp" {
+						if err = kind.Expose(102, node.Route{RouteOptions: node.RouteOptions{Stateful: true}, Handler: func(c node.Context) {
+							wireTells.Add(1)
+							if err := c.Next(); err != nil {
 								t.Error(err)
-								return nil, err
 							}
-							roomCalls.Add(1)
-							seen <- message.Value[0]
-							return nil, nil
-						}); err != nil {
-							return nil, err
+						}}); err != nil {
+							return err
 						}
-						// 路由号只属于 Pvp，不能由两个不同的服务同时公布。
-						if name == "pvp" {
-							if err = kind.Expose(102, node.Route{RouteOptions: node.RouteOptions{Stateful: true}, Handler: func(c node.Context) {
-								wireTells.Add(1)
-								if err := c.Next(); err != nil {
-									t.Error(err)
-								}
-							}}); err != nil {
-								return nil, err
-							}
-						}
-						if err := p.RegisterService(&nativeEchoDesc, &nativeEchoService{entities: entities, uid: uid, calls: &wireCalls}); err != nil {
-							return nil, err
-						}
-						return initService{}, nil
-					},
-				}
+					}
+					if err := p.RegisterService(&nativeEchoDesc, &nativeEchoService{entities: entities, uid: uid, calls: &wireCalls}); err != nil {
+						return err
+					}
+					return nil
+				}})
 			}
 			start := func(selected ...string) *server.Server {
 				app, err := server.New(server.Config{
@@ -138,6 +134,7 @@ func TestServiceNodesFormalRPC(t *testing.T) {
 				t.Fatalf("冷激活/跨 Node Call: %v %v room=%d wire=%d", out, err, roomCalls.Load(), wireCalls.Load())
 			}
 			sender := nativeGateClient(t, ctx, "gate-client", 2, network)
+			waitTellTarget(t, ctx, proxies["game"], proxies["pvp"])
 			for i := byte(0); i < 3; i++ {
 				payload, e := proto.Marshal(wrapperspb.Bytes([]byte{i}))
 				if e != nil {
@@ -230,3 +227,17 @@ var nativeEchoDesc = grpc.ServiceDesc{ServiceName: "test.Actor", HandlerType: (*
 	}
 	return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: s, FullMethod: "/test.Actor/Echo"}, run)
 }}}}
+
+// Mesh 和单向投递分别订阅成员。只等发送方看见目标，投递本身仍须一次成功。
+func waitTellTarget(t *testing.T, ctx context.Context, from, to *node.Node) {
+	t.Helper()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for !from.HasNode(to.ID()) {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("发送方 %s 未发现目标 %s: %v", from.ID(), to.ID(), ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}

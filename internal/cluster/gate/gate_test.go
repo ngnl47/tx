@@ -344,6 +344,37 @@ func TestGateConcurrentClose(t *testing.T) {
 	}
 }
 
+// Hang 与注销共用已取消的操作上下文。下一轮只补注销，不能吞掉首次 Hang 的错误。
+func TestGateRetryDeregister(t *testing.T) {
+	f := setup(t)
+	g := New(f.Options)
+	check(t, g.Start(f.ctx))
+	stopped, cancel := context.WithCancel(f.ctx)
+	cancel()
+	if err := g.Shutdown(stopped); !errors.Is(err, ErrDeregistrationPending) || !errors.Is(err, context.Canceled) {
+		t.Fatal("未报告注销尚未确认", err)
+	}
+	if g.current() != drpc.Shut {
+		t.Fatal("注销失败阻断物理接入关闭")
+	}
+	members, err := f.Registry.Services(f.ctx, "gate")
+	check(t, err)
+	if len(members) != 1 || members[0].State != drpc.Work.String() {
+		t.Fatal("未复现 Hang 失败且登记仍存在", members)
+	}
+	if err := g.Shutdown(stopped); !errors.Is(err, ErrDeregistrationPending) {
+		t.Fatal("补注销忽略了已取消的关闭期限", err)
+	}
+	if err := g.Close(); errors.Is(err, ErrDeregistrationPending) || !errors.Is(err, context.Canceled) {
+		t.Fatal("补注销成功后必须保留首次 Hang 诊断", err)
+	}
+	members, err = f.Registry.Services(f.ctx, "gate")
+	check(t, err)
+	if len(members) != 0 {
+		t.Fatal("补注销仍残留 Gate", members)
+	}
+}
+
 func TestGateRollback(t *testing.T) {
 	f := setup(t)
 	reserved, err := net.Listen("tcp", f.Server.Address)

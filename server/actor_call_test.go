@@ -395,53 +395,52 @@ func TestActorProcedureDrainAndExit(t *testing.T) {
 			return nil
 		}})
 	}}
-	app, err := server.New(server.Config{AppID: "actor-procedure", Cluster: r.config}).CMods(procedure).Services(server.ServiceRegistration{
-		Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode, server.CModProcedure}},
-		Factory: func(c server.Context) (server.Service, error) {
-			nid = c.CModNode().ID()
-			if err := c.CModNode().OnClose(func() { close(closing) }); err != nil {
-				return nil, err
-			}
-			e, err := lifecycle.New(c.CModNode(), "role", 1, func(context.Context, int64) error { return nil })
-			if err != nil {
-				return nil, err
-			}
-			exec := c.CModProcedure()
-			if err = e.Kind().AddMethod(1, func(c node.Context, _ any) ([]byte, error) {
-				c.Defer(func() { cleaned.Store(true) })
-				return nil, exec.Call(c.Context(), root)
-			}); err != nil {
-				return nil, err
-			}
-			return &serviceCloseFixture{
-				start: func(ctx context.Context) error {
-					a, _, err := e.Activate(ctx, 1)
-					actor = a
+	var entities *lifecycle.Entities
+	app, err := server.New(server.Config{AppID: "actor-procedure", Cluster: r.config}).Services(
+		nodeRegistration("game", &nodeFixture{
+			init: func(n *node.Node, c server.Context) error {
+				nid = n.ID()
+				if err := n.OnClose(func() { close(closing) }); err != nil {
 					return err
-				},
-				stop: func(ctx context.Context) error {
-					confirmed, err := r.Confirmed(ctx, nid)
-					if err != nil {
-						return err
-					}
-					if confirmed || flushed.Load() != 1 || wb.drains.Load() != 1 {
-						return errors.New("服务收尾早于最终写回或退出确认早于服务收尾")
-					}
-					return nil
-				},
-				flush: func(context.Context) error {
-					if !cleaned.Load() {
-						return errors.New("Actor 请求未收尾就开始写回")
-					}
-					if followed.Load() != 1 {
-						return errors.New("同步后续未结束就开始写回")
-					}
-					flushed.Add(1)
-					return nil
-				},
-			}, nil
-		},
-	}).Build()
+				}
+				e, err := lifecycle.New(n, "role", 1, func(context.Context, int64) error { return nil })
+				if err != nil {
+					return err
+				}
+				entities = e
+				exec := c.CModProcedure()
+				return e.Kind().AddMethod(1, func(c node.Context, _ any) ([]byte, error) {
+					c.Defer(func() { cleaned.Store(true) })
+					return nil, exec.Call(c.Context(), root)
+				})
+			},
+			start: func(ctx context.Context) error {
+				a, _, err := entities.Activate(ctx, 1)
+				actor = a
+				return err
+			},
+			stop: func(ctx context.Context) error {
+				confirmed, err := r.Confirmed(ctx, nid)
+				if err != nil {
+					return err
+				}
+				if !confirmed || flushed.Load() != 1 || wb.drains.Load() != 1 {
+					return errors.New("物理释放早于最终写回或正常退出确认")
+				}
+				return nil
+			},
+			flush: func(context.Context) error {
+				if !cleaned.Load() {
+					return errors.New("Actor 请求未收尾就开始写回")
+				}
+				if followed.Load() != 1 {
+					return errors.New("同步后续未结束就开始写回")
+				}
+				flushed.Add(1)
+				return nil
+			},
+		}, procedure),
+	).Build()
 	if err != nil {
 		t.Fatal(err)
 	}

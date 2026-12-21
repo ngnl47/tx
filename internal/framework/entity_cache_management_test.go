@@ -25,7 +25,7 @@ func TestEntityCacheManagementFollowsServerLifecycle(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			access := newRuntimeAccess(app.runtime, Spec{Name: "game"})
+			access := app.runtime.serviceAccess["game"]
 			if !lazy {
 				cached, err = access.EntityCache()
 				if err != nil {

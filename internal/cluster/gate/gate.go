@@ -21,6 +21,9 @@ import (
 
 const controlTimeout = 3 * time.Second
 
+// ErrDeregistrationPending 表示网络已停止，但需保留 Registry 以便继续注销。
+var ErrDeregistrationPending = errors.New("gate: deregistration pending")
+
 // Options 的 Server 由本 Gate 独占，Registry 和 Locator 由宿主借出。
 // Address 是集群 DRPC 监听地址，玩家入口及包长由 Server 指定。
 type Options struct {
@@ -54,6 +57,7 @@ type Gate struct {
 	life            sync.Mutex
 	started, closed bool
 	closeErr        error
+	removeErr       error
 	nodes           *link.Nodes
 	rpc             *drpc.Server
 	sending         context.Context
@@ -110,7 +114,7 @@ func (g *Gate) Start(ctx context.Context) error {
 	g.registration.Unlock()
 	if err != nil {
 		g.cancel()
-		return errors.Join(err, g.deregister(), o.Server.Stop(), g.rpc.Close(), nodes.Close())
+		return errors.Join(err, g.deregister(context.WithoutCancel(ctx)), o.Server.Stop(), g.rpc.Close(), nodes.Close())
 	}
 	g.started = true
 	return nil
@@ -127,8 +131,8 @@ func (g *Gate) register(ctx context.Context, state drpc.State) error {
 	return err
 }
 
-func (g *Gate) deregister() error {
-	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+func (g *Gate) deregister(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, controlTimeout)
 	defer cancel()
 	return g.opts.Registry.Deregister(ctx, &g.member)
 }
@@ -136,30 +140,41 @@ func (g *Gate) deregister() error {
 // Close 先停止接入和上行提交，再排空物理连接和控制回调，最后等待异步清理。
 // 停止后仍允许邮箱凭已取得的资格释放 UID，宿主必须在此之后关闭 Locator。
 func (g *Gate) Close() error {
+	return g.Shutdown(context.Background())
+}
+
+// Shutdown 用调用方的剩余期限更新和撤销登记。即使登记失败，已启动的物理接入也必须关闭。
+func (g *Gate) Shutdown(ctx context.Context) error {
 	g.life.Lock()
 	defer g.life.Unlock()
-	if g.closed {
-		return g.closeErr
+	if !g.closed {
+		g.closed = true
+		if g.started {
+			g.shutdown(ctx)
+		}
+	} else if g.removeErr != nil {
+		g.removeErr = g.deregister(ctx)
 	}
-	g.closed = true
-	if !g.started {
-		return nil
+	if g.removeErr != nil {
+		return errors.Join(g.closeErr, ErrDeregistrationPending, g.removeErr)
 	}
+	return g.closeErr
+}
 
+func (g *Gate) shutdown(ctx context.Context) {
 	g.registration.Lock()
 	g.state.Store(uint32(drpc.Hang))
 	g.cancel()
-	hangErr := g.register(context.Background(), drpc.Hang)
+	hangErr := g.register(ctx, drpc.Hang)
 	g.registration.Unlock()
 
 	stopErr := g.opts.Server.Stop()
 	g.state.Store(uint32(drpc.Shut))
-	removeErr := g.deregister()
+	g.removeErr = g.deregister(ctx)
 	rpcErr := g.rpc.Close()
 	// 两个任务生产者均已停止。普通事件只等待本地投递尝试。
 	g.tasks.Wait()
-	g.closeErr = errors.Join(hangErr, stopErr, removeErr, rpcErr, g.nodes.Close())
-	return g.closeErr
+	g.closeErr = errors.Join(hangErr, stopErr, rpcErr, g.nodes.Close())
 }
 
 func (g *Gate) current() drpc.State              { return drpc.State(g.state.Load()) }

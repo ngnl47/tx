@@ -17,7 +17,6 @@ type serviceHost struct {
 
 	mu              sync.Mutex
 	started         []startedService
-	drainAttempt    *drainAttempt
 	rollbackPending bool
 	stopErr         error
 
@@ -27,6 +26,7 @@ type serviceHost struct {
 }
 
 type startedService struct {
+	drained         bool
 	flushed         bool
 	rollbackStopped bool
 
@@ -70,11 +70,6 @@ func (host *serviceHost) initServices(ctx context.Context, services []Service) e
 			return host.rollbackStart(err)
 		}
 		spec := service.Spec()
-		for _, required := range spec.Requires {
-			if !host.runtime.hasCMod(required) {
-				return host.rollbackStart(fmt.Errorf("framework: service %q requires unavailable CMod %q", spec.Name, required))
-			}
-		}
 		phase := host.runtime.servicePhases[spec.Name]
 		if phase == nil {
 			phase = &servicePhase{}
@@ -83,7 +78,7 @@ func (host *serviceHost) initServices(ctx context.Context, services []Service) e
 		ingress := lifecycle.NewIngress(host.runtime.lifecycle)
 		tasks := lifecycle.NewChildWaitGroupContext(host.runtime.lifecycle)
 		current := startedService{phase: phase, service: service, ingress: ingress, tasks: tasks, access: host.runtime.serviceAccess[spec.Name]}
-		serviceTasks := taskAccess{Context: txruntime.Bind(tasks, host.runtime.serviceAccess[spec.Name]), root: tasks.WaitGroupContext}
+		serviceTasks := taskAccess{Context: txruntime.Bind(tasks, current.access), root: tasks.WaitGroupContext}
 		admission := lifecycle.AdmissionFunc(func() (func(), error) {
 			if phase.snapshot().State != lifecycle.ServiceRunning {
 				return nil, lifecycle.ErrNotReady
@@ -92,14 +87,19 @@ func (host *serviceHost) initServices(ctx context.Context, services []Service) e
 		})
 		serviceContext := newServiceContextWithTasks(host.runtime, admission, serviceTasks).(*serviceContext)
 		serviceContext.service = spec.Name
+		if current.access != nil {
+			serviceContext.scope = current.access.scope
+		}
+		// 在进入业务代码前登记当前服务。即使 Init 发生 panic，也沿初始化回滚路径收尾。
+		host.started = append(host.started, current)
+		host.rollbackPending = true
 		if err := service.Init(serviceContext); err != nil {
 			phase.set(lifecycle.ServiceInitializing, err)
 			startErr := fmt.Errorf("framework: initialize service %q: %w", spec.Name, err)
-			host.started = append(host.started, current)
 			return host.rollbackStart(startErr)
 		}
 		phase.set(lifecycle.ServiceInitialized, nil)
-		host.started = append(host.started, current)
+		host.rollbackPending = false
 	}
 	return nil
 }
@@ -158,7 +158,7 @@ func (host *serviceHost) retryInitializationRollback(ctx context.Context) error 
 func (host *serviceHost) rollbackInitialization(ctx context.Context) error {
 	drainCtx, cancel := context.WithTimeout(ctx, effectiveDrainTimeout(host.runtime.config.Runtime.Lifecycle.DrainTimeout))
 	defer cancel()
-	err := host.runtime.transaction.Drain(drainCtx)
+	err := host.runtime.drainTransactions(drainCtx)
 	if err != nil {
 		return errors.Join(errStopDeferred, err)
 	}
@@ -185,6 +185,7 @@ func (host *serviceHost) beginDrain() {
 	}
 }
 
+// 宿主串行推进排水。服务回调成功后仍要等在途请求，后者超时不重做前者。
 func (host *serviceHost) drain(ctx context.Context) error {
 	if host == nil {
 		return nil
@@ -192,48 +193,28 @@ func (host *serviceHost) drain(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	host.beginDrain()
 	host.mu.Lock()
 	services := append([]startedService(nil), host.started...)
-	if host.drainAttempt != nil {
-		attempt := host.drainAttempt
-		host.mu.Unlock()
-		select {
-		case <-attempt.done:
-			return errors.Join(attempt.err, waitServiceIngress(ctx, services))
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	attempt := &drainAttempt{done: make(chan struct{})}
-	host.drainAttempt = attempt
 	host.mu.Unlock()
 
 	var errs []error
 	for index := len(services) - 1; index >= 0; index-- {
-		services[index].phase.set(lifecycle.ServiceDraining, nil)
-		services[index].ingress.BeginDrain()
-	}
-	for index := len(services) - 1; index >= 0; index-- {
-		if drainer, ok := services[index].service.(Drainer); ok {
-			if err := drainer.Drain(serviceCallbackContext(ctx, services[index])); err != nil {
-				services[index].phase.set(lifecycle.ServiceDraining, err)
-				errs = append(errs, fmt.Errorf("framework: drain service %q: %w", services[index].service.Spec().Name, err))
+		current := services[index]
+		if current.drained {
+			continue
+		}
+		if drainer, ok := current.service.(Drainer); ok {
+			if err := drainer.Drain(serviceCallbackContext(ctx, current)); err != nil {
+				current.phase.set(lifecycle.ServiceDraining, err)
+				errs = append(errs, fmt.Errorf("framework: drain service %q: %w", current.service.Spec().Name, err))
+				continue
 			}
 		}
+		host.mu.Lock()
+		host.started[index].drained = true
+		host.mu.Unlock()
 	}
-	host.mu.Lock()
-	attempt.err = errors.Join(errs...)
-	if attempt.err != nil {
-		host.drainAttempt = nil
-	}
-	close(attempt.done)
-	err := attempt.err
-	host.mu.Unlock()
-	return errors.Join(err, waitServiceIngress(ctx, services))
-}
-
-func waitServiceIngress(ctx context.Context, services []startedService) error {
-	var errs []error
 	for index := len(services) - 1; index >= 0; index-- {
 		if err := services[index].ingress.WaitContext(ctx); err != nil {
 			services[index].phase.set(lifecycle.ServiceDraining, err)
@@ -302,6 +283,9 @@ func (host *serviceHost) stop(ctx context.Context) error {
 		}
 		current := host.started[index]
 		host.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return errors.Join(errStopDeferred, drainErr, host.stopErr, err)
+		}
 		err := stopServiceResources(ctx, current, "stop")
 		host.mu.Lock()
 		if errors.Is(err, component.ErrStopDeferred) {
@@ -368,18 +352,23 @@ func (host *serviceHost) flush(ctx context.Context) error {
 	host.mu.Lock()
 	services := append([]startedService(nil), host.started...)
 	host.mu.Unlock()
+	var errs []error
 	for i := len(services) - 1; i >= 0; i-- {
 		if services[i].flushed {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(errors.Join(errs...), err)
+		}
 		if flusher, ok := services[i].service.(Flusher); ok {
 			if err := flusher.Flush(serviceCallbackContext(ctx, services[i])); err != nil {
-				return fmt.Errorf("framework: flush service %q: %w", services[i].service.Spec().Name, err)
+				errs = append(errs, fmt.Errorf("framework: flush service %q: %w", services[i].service.Spec().Name, err))
+				continue
 			}
 		}
 		host.mu.Lock()
 		host.started[i].flushed = true
 		host.mu.Unlock()
 	}
-	return nil
+	return errors.Join(errs...)
 }

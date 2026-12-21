@@ -2,15 +2,13 @@ package framework
 
 import (
 	"fmt"
-	"github.com/ngnl47/tx/internal/instanceconn"
-	"github.com/ngnl47/tx/modules/entitycache"
-	"github.com/ngnl47/tx/modules/tasks"
 	"io"
-
 	"strings"
 	"time"
 
+	"github.com/ngnl47/tx/internal/instanceconn"
 	"github.com/ngnl47/tx/modules/discovery"
+	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/txn"
 	txstorage "github.com/ngnl47/tx/storage"
 	storageconfig "github.com/ngnl47/tx/storage/config"
@@ -22,8 +20,6 @@ import (
 type Config struct {
 	// ConnectionsPerTarget 配置每个远端目标的发送连接数，零值使用 5。
 	ConnectionsPerTarget int
-	// TaskQueue 绑定可靠任务资源；未选择该能力时不使用。
-	TaskQueue tasks.Config
 	// AppID 是当前应用的稳定身份，用于隔离同一基础设施上的不同项目。
 	AppID string
 	// Storage 描述 Redis 和 MongoDB 的连接路由。
@@ -56,7 +52,7 @@ type StorageConfig struct {
 
 // RuntimeConfig 描述进程运行期的通用组件参数。
 type RuntimeConfig struct {
-	// EntityCache 配置应用共享的实体回收预算；是否接入由生成代码决定。
+	// EntityCache 配置本实例的实体回收预算；是否接入由生成代码决定。
 	EntityCache entitycache.Config
 	// Lifecycle 控制进程入口等待和关闭排空时间。
 	Lifecycle LifecycleConfig

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/cmod"
 	"github.com/ngnl47/tx/component"
 	node "github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/txn"
@@ -21,11 +22,7 @@ import (
 // 进程统一等全部已接纳事务后，才允许任一服务保存最终快照。
 func TestProcessDrainWaitsAllProcedureBeforeServiceFlush(t *testing.T) {
 	store := &sharedDrainStore{}
-	wb := &sharedDrainWriteBack{}
-	procedure, err := server.NewCModProcedureBuilder().WriteBack(wb).Build()
-	if err != nil {
-		t.Fatal(err)
-	}
+	writeBacks := []*sharedDrainWriteBack{{}, {}}
 	entered, release, started := make(chan struct{}), make(chan struct{}), make(chan struct{}, 2)
 	closing := make(chan struct{}, 2)
 	var once sync.Once
@@ -33,39 +30,41 @@ func TestProcessDrainWaitsAllProcedureBeforeServiceFlush(t *testing.T) {
 	defer unblock()
 	var flushes atomic.Int32
 	var pending *txn.Future
-	builder := server.New(server.Config{AppID: "process-drain", Cluster: testClusterConfig(t)}).CMods(store, procedure)
-	for _, name := range []string{"game", "fightroom"} {
-		builder.Services(server.ServiceRegistration{
-			Spec: server.ServiceSpec{Name: name, Requires: []server.CModID{server.CModNode, server.CModProcedure, store.Spec().ID}},
-			Factory: func(c server.Context) (server.Service, error) {
-				p := c.CModNode()
-				p.OnClose(func() { closing <- struct{}{} })
+	builder := fixtureProject("test-storage", store).New(server.Config{AppID: "process-drain", Cluster: testClusterConfig(t)})
+	for i, name := range []string{"game", "fightroom"} {
+		procedure, err := server.NewCModProcedureBuilder().WriteBack(writeBacks[i]).Build()
+		if err != nil {
+			t.Fatal(err)
+		}
 
-				return &serviceCloseFixture{
-					start: func(context.Context) error {
-						if name == "fightroom" {
-							var err error
-							pending, err = c.CModProcedure().Submit(t.Context(), drainProcedure{func(*txn.Tx) error { close(entered); <-release; store.uses.Add(1); return nil }})
-							if err != nil {
-								return err
-							}
-						}
-						started <- struct{}{}
-						return nil
-					},
-					flush: func(context.Context) error {
-						flushes.Add(1)
-						if store.uses.Load() != 1 {
-							return errors.New("其他服务的事务尚未完成就开始最终写回")
-						}
-						if store.closed.Load() {
-							return errors.New("存储已提前关闭")
-						}
-						return nil
-					},
-				}, nil
+		var executor txn.Executor
+		builder.Services(nodeRegistration(name, &nodeFixture{
+			init: func(p *node.Node, c server.Context) error {
+				executor = c.CModProcedure()
+				return p.OnClose(func() { closing <- struct{}{} })
 			},
-		})
+			start: func(context.Context) error {
+				if name == "fightroom" {
+					var err error
+					pending, err = executor.Submit(t.Context(), drainProcedure{func(*txn.Tx) error { close(entered); <-release; store.uses.Add(1); return nil }})
+					if err != nil {
+						return err
+					}
+				}
+				started <- struct{}{}
+				return nil
+			},
+			flush: func(context.Context) error {
+				flushes.Add(1)
+				if store.uses.Load() != 1 {
+					return errors.New("其他服务的事务尚未完成就开始最终写回")
+				}
+				if store.closed.Load() {
+					return errors.New("存储已提前关闭")
+				}
+				return nil
+			},
+		}, procedure, cmod.When(name == "fightroom", cmod.Require("test-storage"))))
 	}
 	app, err := builder.Build()
 	if err != nil {
@@ -89,8 +88,8 @@ func TestProcessDrainWaitsAllProcedureBeforeServiceFlush(t *testing.T) {
 	if flushes.Load() != 0 {
 		t.Error("未完成进程事务排水就开始服务 Flush")
 	}
-	if store.closed.Load() || wb.drains.Load() != 0 {
-		t.Error("未完成事务排水就关闭共享写回/存储")
+	if store.closed.Load() || writeBacks[0].drains.Load() != 0 || writeBacks[1].drains.Load() != 0 {
+		t.Error("未完成事务排水就关闭实例写回或存储")
 	}
 	unblock()
 	if err = pending.Await(t.Context()); err != nil {
@@ -99,8 +98,13 @@ func TestProcessDrainWaitsAllProcedureBeforeServiceFlush(t *testing.T) {
 	if err = <-done; err != nil {
 		t.Fatal(err)
 	}
-	if flushes.Load() != 2 || !store.closed.Load() || wb.drains.Load() != 1 || wb.stops.Load() != 1 {
-		t.Fatal("服务收尾或共享资源关闭次数错误")
+	if flushes.Load() != 2 || !store.closed.Load() {
+		t.Fatal("服务收尾或资源关闭次数错误")
+	}
+	for _, wb := range writeBacks {
+		if wb.drains.Load() != 1 || wb.stops.Load() != 1 {
+			t.Fatal("应各自排空并关闭一次写回组件")
+		}
 	}
 }
 
@@ -116,54 +120,41 @@ func TestProcessRunRetainsDependencies(t *testing.T) {
 	t.Cleanup(func() { releaseHook(); releaseFlush() })
 	store := &sharedDrainStore{}
 	var hooks, flushes atomic.Int32
-	builder := server.New(server.Config{AppID: "parallel-close", Cluster: testClusterConfig(t)}).CMods(store)
+	builder := fixtureProject("test-storage", store).New(server.Config{AppID: "parallel-close", Cluster: testClusterConfig(t)})
 	for _, name := range []string{"game", "world"} {
-		builder.Services(server.ServiceRegistration{
-			Spec: server.ServiceSpec{Name: name, Requires: []server.CModID{server.CModNode, store.Spec().ID}},
-			Factory: func(c server.Context) (server.Service, error) {
-				p := c.CModNode()
-
+		builder.Services(nodeRegistration(name, &nodeFixture{
+			init: func(p *node.Node, _ server.Context) error {
 				if name == "game" {
-					p.OnClose(func() { close(gameClosing) })
+					return p.OnClose(func() { close(gameClosing) })
 				}
-				if name == "world" {
-					p.OnClose(func() {
-						hooks.Add(1)
-						close(entered)
-						<-hookRelease
-						if store.closed.Load() {
-							t.Error("原 Hook 结束前释放了存储")
-						}
-					})
-				}
-
-				return &serviceCloseFixture{
-					start: func(context.Context) error {
-						if name == "world" {
-							time.AfterFunc(10*time.Millisecond, cancel)
-						}
-						return nil
-					},
-					flush: func(context.Context) error {
-						if name == "world" {
-							flushes.Add(1)
-							close(flushEntered)
-							<-flushRelease
-						}
-						if store.closed.Load() {
-							return errors.New("Flush 依赖已关闭")
-						}
-						return nil
-					},
-				}, nil
+				return p.OnClose(func() {
+					hooks.Add(1)
+					close(entered)
+					<-hookRelease
+					if store.closed.Load() {
+						t.Error("原 Hook 结束前释放了存储")
+					}
+				})
 			},
-		})
+			flush: func(context.Context) error {
+				if name == "world" {
+					flushes.Add(1)
+					close(flushEntered)
+					<-flushRelease
+				}
+				if store.closed.Load() {
+					return errors.New("Flush 依赖已关闭")
+				}
+				return nil
+			},
+		}, cmod.When(name == "game", cmod.Require("test-storage"))))
 	}
 	app, err := builder.Build()
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
+	afterRunning(ctx, app, "world", cancel)
 	go func() { done <- app.Run(ctx, server.RunOptions{Services: []string{"game", "world"}}) }()
 	for _, c := range []chan struct{}{entered, gameClosing} {
 		select {
@@ -213,9 +204,8 @@ type sharedDrainStore struct {
 	uses   atomic.Int32
 }
 
-func (*sharedDrainStore) Spec() server.CModSpec          { return server.CModSpec{ID: "test-storage"} }
-func (*sharedDrainStore) Start(server.CModContext) error { return nil }
-func (s *sharedDrainStore) Stop(context.Context) error   { s.closed.Store(true); return nil }
+func (*sharedDrainStore) Start(cmod.Context) error     { return nil }
+func (s *sharedDrainStore) Stop(context.Context) error { s.closed.Store(true); return nil }
 
 type sharedDrainWriteBack struct{ drains, stops atomic.Int32 }
 
@@ -227,27 +217,32 @@ func (*sharedDrainWriteBack) Start(server.CModProcedureContext) error    { retur
 func (w *sharedDrainWriteBack) Drain(context.Context) error              { w.drains.Add(1); return nil }
 func (w *sharedDrainWriteBack) Stop(context.Context) error               { w.stops.Add(1); return nil }
 
-type serviceCloseFixture struct{ init, start, flush, stop func(context.Context) error }
+// 跨服务关闭和回滚用例通过真实的 Node 注入路径登记各阶段操作。
+type nodeFixture struct {
+	CMods              struct{ Node *node.Node }
+	init               func(*node.Node, server.Context) error
+	start, flush, stop func(context.Context) error
+}
 
-func (s *serviceCloseFixture) Init(ctx context.Context) error {
+func (s *nodeFixture) Init(ctx context.Context) error {
 	if s.init != nil {
-		return s.init(ctx)
+		return s.init(s.CMods.Node, server.ServiceContext(ctx))
 	}
 	return nil
 }
-func (s *serviceCloseFixture) Start(c context.Context) error {
+func (s *nodeFixture) Start(c context.Context) error {
 	if s.start != nil {
 		return s.start(c)
 	}
 	return nil
 }
-func (s *serviceCloseFixture) Flush(c context.Context) error {
+func (s *nodeFixture) Flush(c context.Context) error {
 	if s.flush != nil {
 		return s.flush(c)
 	}
 	return nil
 }
-func (s *serviceCloseFixture) Stop(c context.Context) error {
+func (s *nodeFixture) Stop(c context.Context) error {
 	if s.stop != nil {
 		return s.stop(c)
 	}
@@ -263,22 +258,19 @@ func TestServiceNodeRunWriteFailureExit(t *testing.T) {
 		failure := errors.New("mongo unavailable")
 		calls := 0
 		cfg := testClusterConfig(t)
-		app, err := server.New(server.Config{AppID: "node-write-exit", Cluster: cfg}).CMods(store).Services(server.ServiceRegistration{
-			Spec: server.ServiceSpec{Name: "world", Requires: []server.CModID{server.CModNode, store.Spec().ID}},
-			Factory: func(server.Context) (server.Service, error) {
-				return &serviceCloseFixture{
-					start: func(context.Context) error { time.AfterFunc(10*time.Millisecond, cancel); return nil },
-					flush: func(context.Context) error {
-						calls++
-						if mode == "failure" {
-							return fmt.Errorf("GDWorldBucket[17]: %w", failure)
-						}
-						return nil
-					},
-				}, nil
-			},
-		}).Build()
+		app, err := fixtureProject("test-storage", store).New(server.Config{AppID: "node-write-exit", Cluster: cfg}).Services(
+			nodeRegistration("world", &nodeFixture{
+				flush: func(context.Context) error {
+					calls++
+					if mode == "failure" {
+						return fmt.Errorf("GDWorldBucket[17]: %w", failure)
+					}
+					return nil
+				},
+			}, cmod.Require("test-storage")),
+		).Build()
 		if err == nil {
+			afterRunning(ctx, app, "world", cancel)
 			err = app.Run(ctx, server.RunOptions{Services: []string{"world"}})
 		}
 		// 子进程直接 os.Exit，不会运行 t.Cleanup。
@@ -326,39 +318,34 @@ func TestServiceNodeStartFailureWaitsHookBeforeFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	var hooks, flushes, stops, work atomic.Int32
-	var executor txn.Executor
-	app, err := server.New(server.Config{AppID: "start-failure-hook", Cluster: testClusterConfig(t)}).CMods(procedure).Services(server.ServiceRegistration{
-		Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode, server.CModProcedure}},
-		Factory: func(c server.Context) (server.Service, error) {
-			p := c.CModNode()
-
-			p.OnClose(func() {
-				hooks.Add(1)
-				if err := executor.Call(t.Context(), drainProcedure{func(*txn.Tx) error { work.Add(1); return nil }}); err != nil {
-					t.Errorf("原 Hook 完成前事务已关闭: %v", err)
+	app, err := server.New(server.Config{AppID: "start-failure-hook", Cluster: testClusterConfig(t)}).Services(
+		nodeRegistration("game", &nodeFixture{
+			init: func(p *node.Node, c server.Context) error {
+				executor := c.CModProcedure()
+				return p.OnClose(func() {
+					hooks.Add(1)
+					if err := executor.Call(t.Context(), drainProcedure{func(*txn.Tx) error { work.Add(1); return nil }}); err != nil {
+						t.Errorf("原 Hook 完成前事务已关闭: %v", err)
+					}
+				})
+			},
+			start: func(context.Context) error { return failure },
+			flush: func(context.Context) error {
+				flushes.Add(1)
+				if work.Load() != 1 {
+					t.Error("原 Hook 未完成就执行 Flush")
 				}
-			})
-
-			executor = c.CModProcedure()
-			return &serviceCloseFixture{
-				start: func(context.Context) error { return failure },
-				flush: func(context.Context) error {
-					flushes.Add(1)
-					if work.Load() != 1 {
-						t.Error("原 Hook 未完成就执行 Flush")
-					}
-					return nil
-				},
-				stop: func(context.Context) error {
-					stops.Add(1)
-					if work.Load() != 1 {
-						t.Error("原 Hook 未完成就释放服务资源")
-					}
-					return nil
-				},
-			}, nil
-		},
-	}).Build()
+				return nil
+			},
+			stop: func(context.Context) error {
+				stops.Add(1)
+				if work.Load() != 1 {
+					t.Error("原 Hook 未完成就释放服务资源")
+				}
+				return nil
+			},
+		}, procedure),
+	).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,26 +363,19 @@ func TestServiceNodeRollbackDoesNotRepeatServiceStop(t *testing.T) {
 	var stops, flushes atomic.Int32
 	var unopened []*node.Node
 	failure := errors.New("初始化未完成")
-	builder := server.New(server.Config{AppID: "node-rollback", Cluster: testClusterConfig(t)}).CMods(store)
+	builder := fixtureProject("test-storage", store).New(server.Config{AppID: "node-rollback", Cluster: testClusterConfig(t)})
 	for _, name := range []string{"fightroom", "game"} {
-		builder.Services(server.ServiceRegistration{
-			Spec: server.ServiceSpec{Name: name, Requires: []server.CModID{server.CModNode, store.Spec().ID}},
-			Factory: func(c server.Context) (server.Service, error) {
-				p := c.CModNode()
+		builder.Services(nodeRegistration(name, &nodeFixture{
+			init: func(p *node.Node, _ server.Context) error {
 				unopened = append(unopened, p)
-
-				return &serviceCloseFixture{
-					init: func(context.Context) error {
-						if name == "game" {
-							return failure
-						}
-						return nil
-					},
-					flush: func(context.Context) error { flushes.Add(1); return nil },
-					stop:  func(context.Context) error { stops.Add(1); return nil },
-				}, nil
+				if name == "game" {
+					return failure
+				}
+				return nil
 			},
-		})
+			flush: func(context.Context) error { flushes.Add(1); return nil },
+			stop:  func(context.Context) error { stops.Add(1); return nil },
+		}, cmod.When(name == "game", cmod.Require("test-storage"))))
 	}
 	app, err := builder.Build()
 	if err != nil {
@@ -419,21 +399,18 @@ func TestServiceNodeRunContinuesInitializationRollback(t *testing.T) {
 	store := &sharedDrainStore{}
 	failure := errors.New("service init failed")
 	var stops, flushes atomic.Int32
-	app, err := server.New(server.Config{AppID: "run-rollback", Cluster: testClusterConfig(t)}).CMods(store).Services(server.ServiceRegistration{
-		Spec: server.ServiceSpec{Name: "world", Requires: []server.CModID{server.CModNode, store.Spec().ID}},
-		Factory: func(server.Context) (server.Service, error) {
-			return &serviceCloseFixture{
-				init:  func(context.Context) error { return failure },
-				flush: func(context.Context) error { flushes.Add(1); return nil },
-				stop: func(context.Context) error {
-					if stops.Add(1) <= 2 {
-						return component.ErrStopDeferred
-					}
-					return nil
-				},
-			}, nil
-		},
-	}).Build()
+	app, err := fixtureProject("test-storage", store).New(server.Config{AppID: "run-rollback", Cluster: testClusterConfig(t)}).Services(
+		nodeRegistration("world", &nodeFixture{
+			init:  func(*node.Node, server.Context) error { return failure },
+			flush: func(context.Context) error { flushes.Add(1); return nil },
+			stop: func(context.Context) error {
+				if stops.Add(1) <= 2 {
+					return component.ErrStopDeferred
+				}
+				return nil
+			},
+		}, cmod.Require("test-storage")),
+	).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,23 +425,20 @@ func TestServiceNodeRunJoinsFatalStop(t *testing.T) {
 	t.Chdir(t.TempDir())
 	failure := errors.New("node runtime failed")
 	var stops atomic.Int32
-	app, err := server.New(server.Config{AppID: "run-fatal", Cluster: testClusterConfig(t)}).Services(server.ServiceRegistration{
-		Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode}},
-		Factory: func(c server.Context) (server.Service, error) {
-			return &serviceCloseFixture{
-				start: func(context.Context) error {
-					time.AfterFunc(10*time.Millisecond, func() { c.ReportFatal(failure) })
-					return nil
-				},
-				stop: func(context.Context) error { stops.Add(1); return nil },
-			}, nil
+	var report func(error)
+	app, err := server.New(server.Config{AppID: "run-fatal", Cluster: testClusterConfig(t)}).Services(nodeRegistration("game", &nodeFixture{
+		init: func(_ *node.Node, c server.Context) error {
+			report = c.ReportFatal
+			return nil
 		},
-	}).Build()
+		stop: func(context.Context) error { stops.Add(1); return nil },
+	})).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	afterRunning(ctx, app, "game", func() { report(failure) })
 	if err = app.Run(ctx, server.RunOptions{Services: []string{"game"}}); !errors.Is(err, failure) || stops.Load() != 1 {
 		t.Fatalf("Run=%v stops=%d", err, stops.Load())
 	}
@@ -475,29 +449,33 @@ func TestServiceNodeRunWaitsExistingStopHook(t *testing.T) {
 	t.Chdir(t.TempDir())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	started, entered, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	store := &sharedDrainStore{}
 	cfg := server.Config{AppID: "join-slow-hook", Cluster: testClusterConfig(t), Runtime: server.RuntimeConfig{Lifecycle: server.LifecycleConfig{DrainTimeout: 20 * time.Millisecond}}}
-	app, err := server.New(cfg).CMods(store).Services(server.ServiceRegistration{
-		Spec: server.ServiceSpec{Name: "world", Requires: []server.CModID{server.CModNode, store.Spec().ID}},
-		Factory: func(c server.Context) (server.Service, error) {
-			p := c.CModNode()
-			p.OnClose(func() { close(entered); <-release })
-
-			return &serviceCloseFixture{start: func(context.Context) error { close(started); return nil }}, nil
-		},
-	}).Build()
+	app, err := fixtureProject("test-storage", store).New(cfg).Services(
+		nodeRegistration("world", &nodeFixture{
+			init: func(p *node.Node, _ server.Context) error { return p.OnClose(func() { close(entered); <-release }) },
+		}, cmod.Require("test-storage")),
+	).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { unblock(); _ = app.Stop(context.Background()) })
 	runDone, stopDone := make(chan error, 1), make(chan error, 1)
 	go func() { runDone <- app.Run(ctx, server.RunOptions{Services: []string{"world"}}) }()
-	<-started
-	go func() { stopDone <- app.Stop(context.Background()) }()
-	<-entered
+	// 关闭期限专用于等待正在执行的 Hook，不把启动提交所用时间算进来。
+	afterRunning(ctx, app, "world", func() { stopDone <- app.Stop(context.Background()) })
+	select {
+	case <-entered:
+	case err := <-stopDone:
+		t.Fatalf("进入关闭钩子前 Stop 已返回 %v", err)
+	case err := <-runDone:
+		t.Fatalf("进入关闭钩子前 Run 已返回 %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待关闭钩子超时")
+	}
 	cancel()
 	select {
 	case err := <-runDone:

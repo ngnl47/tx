@@ -22,11 +22,11 @@ func TestBroadcastPreservesPartialDelivery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() {
+			defer func() {
 				if err := box.Stop(t.Context()); err != nil {
 					t.Error(err)
 				}
-			})
+			}()
 			headers := []SessionHeader{{RoleID: 47, SessionID: 11, ConnectionID: 1}, {RoleID: 48, SessionID: 12, ConnectionID: 2}}
 			for _, h := range headers {
 				if err := box.Init(t.Context(), InitRequest{Header: h}); err != nil {

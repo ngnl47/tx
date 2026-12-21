@@ -8,32 +8,32 @@ import (
 	txstorage "github.com/ngnl47/tx/storage"
 )
 
-func (server *Server) redisCMod() CMod {
+func (inst *instanceRuntime) redisCMod() CMod {
 	var unregister func()
 	return &builtInCMod{
 		spec: CModSpec{ID: CModRedisStorage},
 		validate: func(CModContext) error {
-			if len(server.config.Storage.Redis.Stores) == 0 {
+			if len(inst.config.Storage.Redis.Stores) == 0 {
 				return fmt.Errorf("framework: redis stores are required")
 			}
-			if err := server.config.Storage.Redis.Validate(); err != nil {
+			if err := inst.config.Storage.Redis.Validate(); err != nil {
 				return err
 			}
-			return server.config.Runtime.Health.validate()
+			return inst.config.Runtime.Health.validate()
 		},
 		start: func(c CModContext) error {
-			store := server.runtime.ensureStorage()
+			store := inst.ensureStorage()
 			var err error
-			cfg := server.config.Runtime
+			cfg := inst.config.Runtime
 			if cfg.Fusion.DirtyNamespace != "" && c.HasCMod(CModFusionStorage) {
-				err = store.StartIndexedRedis(c.Tasks(), server.config.Storage.Redis, cfg.Fusion.DirtyNamespace, cfg.DelayTask.RouteType)
+				err = store.StartIndexedRedis(c.Tasks(), inst.config.Storage.Redis, cfg.Fusion.DirtyNamespace, cfg.DelayTask.RouteType)
 			} else {
-				err = store.StartRedis(c.Tasks(), server.config.Storage.Redis)
+				err = store.StartRedis(c.Tasks(), inst.config.Storage.Redis)
 			}
 			if err != nil {
 				return err
 			}
-			if err := startStorageHealth(c.Tasks(), store, server.config.Runtime.Health, txstorage.BackendRedis); err != nil {
+			if err := startStorageHealth(c.Tasks(), store, inst.config.Runtime.Health, txstorage.BackendRedis); err != nil {
 				return err
 			}
 			unregister = metrics.RegisterStorageAdmission(txstorage.BackendRedis, store.AdmissionBlocked)
@@ -43,10 +43,10 @@ func (server *Server) redisCMod() CMod {
 			if unregister != nil {
 				unregister()
 			}
-			if server.runtime == nil || server.runtime.storage == nil {
+			if inst.storage == nil {
 				return nil
 			}
-			return server.runtime.storage.CloseRedis()
+			return inst.storage.CloseRedis()
 		},
 	}
 }

@@ -7,40 +7,39 @@ import (
 	"github.com/ngnl47/tx/metrics"
 )
 
-func (server *Server) fusionCMod() CMod {
+func (inst *instanceRuntime) fusionCMod() CMod {
 	var unregister func()
 	return &builtInCMod{
 		spec: CModSpec{
-			ID:       CModFusionStorage,
-			Requires: []CModID{CModRedisStorage, CModMongoStorage},
+			ID: CModFusionStorage,
 			Components: []ComponentSpec{
 				{Role: "scheduler", Name: "delay"},
 			},
 		},
 		validate: func(CModContext) error {
-			if server.types == nil {
+			if inst.types == nil {
 				return errors.New("generated type registry is required")
 			}
-			if err := server.config.Runtime.DelayTask.validate(); err != nil {
+			if err := inst.config.Runtime.DelayTask.validate(); err != nil {
 				return err
 			}
-			if err := server.config.Runtime.Scheduler.validate(); err != nil {
+			if err := inst.config.Runtime.Scheduler.validate(); err != nil {
 				return err
 			}
-			return server.config.Runtime.Fusion.Validate(server.types)
+			return inst.config.Runtime.Fusion.Validate(inst.types)
 		},
 		start: func(c CModContext) error {
-			store := server.runtime.storage
+			store := inst.storage
 			if store == nil {
 				return errors.New("storage runtime is not configured")
 			}
-			if err := store.StartFusion(c.Tasks(), server.config.Runtime.storageOptions(), server.types); err != nil {
+			if err := store.StartFusion(c.Tasks(), inst.config.Runtime.storageOptions(), inst.types); err != nil {
 				return err
 			}
 			if err := store.StartDelayTaskDispatcher(c.Tasks()); err != nil {
 				return err
 			}
-			if err := store.PrepareDelayScheduler(server.config.Runtime.storageOptions()); err != nil {
+			if err := store.PrepareDelayScheduler(inst.config.Runtime.storageOptions()); err != nil {
 				return err
 			}
 			if err := store.StartDelayScheduler(c.Tasks()); err != nil {
@@ -58,12 +57,12 @@ func (server *Server) fusionCMod() CMod {
 			return nil
 		},
 		drain: func(ctx context.Context) error {
-			if server.runtime == nil || server.runtime.storage == nil {
+			if inst.storage == nil {
 				return nil
 			}
-			drainCtx, cancel := context.WithTimeout(ctx, effectiveDrainTimeout(server.config.Runtime.Lifecycle.DrainTimeout))
+			drainCtx, cancel := context.WithTimeout(ctx, effectiveDrainTimeout(inst.config.Runtime.Lifecycle.DrainTimeout))
 			defer cancel()
-			return server.runtime.storage.DrainDelayTaskDispatcher(drainCtx)
+			return inst.storage.DrainDelayTaskDispatcher(drainCtx)
 		},
 	}
 }

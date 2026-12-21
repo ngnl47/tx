@@ -3,116 +3,219 @@ package framework
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
+	"github.com/ngnl47/tx/lifecycle"
 	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/modules/control"
+	"github.com/ngnl47/tx/modules/discovery"
 )
 
 var errDrainNotStarted = errors.New("framework: drain has not started")
 
 const defaultDrainTimeout = 5 * time.Minute
 
-type hostDrainer interface {
-	Drain(context.Context) error
-}
-
-// drainCoordinator 将项目服务入口和 discovery 适配到通用运维控制面。
-// 它刻意不持有生命周期取消、最终存储刷盘或 Procedure 准入权限。
-type drainCoordinator struct {
-	host    hostDrainer
-	timeout time.Duration
-
-	mu      sync.Mutex
-	status  control.Status
-	attempt *drainAttempt
-}
-
-type drainAttempt struct {
+// 每次尝试只有一个执行者。关闭 done 后结果固定，旧观察者不跟随显式重试。
+type shutdownAttempt struct {
 	done chan struct{}
 	err  error
 }
 
-func newDrainCoordinator(host hostDrainer, timeout time.Duration) *drainCoordinator {
-	return &drainCoordinator{
-		host:    host,
-		status:  control.Status{State: control.StateRunning},
-		timeout: effectiveDrainTimeout(timeout),
+// 主动排水可先于完整关闭。等待接续的关闭者绑定本轮首次收尾结果，
+// 即使某个等待者晚于下一轮重试才被调度，也不会读到新结果。
+type drainAttempt struct {
+	shutdownAttempt
+	deadline time.Time
+	// 下列字段由 Server.mu 保护。
+	waiters      int
+	continuation *shutdownAttempt
+}
+
+// 交接刚成功、原等待者尚未取得关闭权时，新到的 Stop 也必须沿用这一轮。
+func (a *drainAttempt) needsJoin() bool {
+	if a == nil || a.continuation != nil {
+		return false
+	}
+	if !a.completed() {
+		return true
+	}
+	return a.err == nil && a.waiters != 0
+}
+
+func (a *shutdownAttempt) finish(err error) {
+	a.err = err
+	close(a.done)
+}
+
+func (a *shutdownAttempt) completed() bool {
+	select {
+	case <-a.done:
+		return true
+	default:
+		return false
 	}
 }
 
-// BeginDrain 异步启动本地封口、路由摘除与入口排水；失败后可重新发起。
-// 控制 RPC 可以在已接受工作完成前返回，调用方通过 WaitDrained 等待最终状态。
-func (c *drainCoordinator) BeginDrain(context.Context) error {
-	if c == nil || c.host == nil {
-		return errors.New("framework: drain host is not configured")
-	}
-	c.mu.Lock()
-	if c.attempt != nil && c.status.State != control.StateFailed {
-		c.mu.Unlock()
-		return nil
-	}
-	c.status = control.Status{State: control.StateDraining}
-	c.attempt = &drainAttempt{done: make(chan struct{})}
-	c.mu.Unlock()
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
-		defer cancel()
-		err := c.host.Drain(ctx)
-		if err != nil {
-			txlog.Error("server drain failed", "timeout", c.timeout, "err", err)
-		}
-		c.finish(err)
-	}()
-	return nil
-}
-
-// WaitDrained 等待此前启动的排水请求完成。
-func (c *drainCoordinator) WaitDrained(ctx context.Context) error {
-	if c == nil {
-		return errDrainNotStarted
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	c.mu.Lock()
-	attempt := c.attempt
-	c.mu.Unlock()
-	if attempt == nil {
-		return errDrainNotStarted
+func (a *shutdownAttempt) wait(ctx context.Context) error {
+	if a.completed() {
+		return a.err
 	}
 	select {
-	case <-attempt.done:
-		return attempt.err
+	case <-a.done:
+		return a.err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (c *drainCoordinator) Status() control.Status {
-	if c == nil {
-		return control.Status{State: control.StateFailed, Error: "drain coordinator is not configured"}
+// 与完整关闭在同一把锁下登记。尚未就绪时的失败不能占用正式运行的排水机会。
+func (server *Server) reserveDrainLocked(ctx context.Context) (*drainAttempt, bool) {
+	current := server.drainAttempt
+	if server.stopping || server.finalizing || current != nil && (!current.completed() || current.err == nil) {
+		return current, false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.status
+	if !server.starting && !server.started {
+		return nil, false
+	}
+	deadline, _ := ctx.Deadline()
+	current = &drainAttempt{shutdownAttempt: shutdownAttempt{done: make(chan struct{})}, deadline: deadline}
+	server.drainAttempt = current
+	if server.starting {
+		current.finish(lifecycle.ErrNotReady)
+		return current, false
+	}
+	return current, true
 }
 
-func (c *drainCoordinator) finish(err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.attempt == nil || c.status.State == control.StateDrained || c.status.State == control.StateFailed {
-		return
+func (server *Server) drainTimeout() time.Duration {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return effectiveDrainTimeout(server.config.Runtime.Lifecycle.DrainTimeout)
+}
+
+// BeginDrain 只接受运维命令。控制请求返回或断开不取消已接受的排水。
+func (server *Server) BeginDrain(context.Context) error {
+	timeout := server.drainTimeout()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	server.mu.Lock()
+	attempt, owner := server.reserveDrainLocked(ctx)
+	server.mu.Unlock()
+	if !owner {
+		cancel()
+		return nil
 	}
-	c.attempt.err = err
-	if err != nil {
-		c.status = control.Status{State: control.StateFailed, Error: err.Error()}
-	} else {
-		c.status = control.Status{State: control.StateDrained}
+	go func() {
+		defer cancel()
+		if err := server.runDrain(ctx, attempt); err != nil {
+			txlog.Error("server drain failed", "timeout", timeout, "err", err)
+		}
+	}()
+	return nil
+}
+
+// Drain 同步执行业务排水和交接。已有执行者时，调用方只能限制自己等待的时间。
+func (server *Server) Drain(ctx context.Context) error {
+	if server == nil {
+		return nil
 	}
-	close(c.attempt.done)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, server.drainTimeout())
+	defer cancel()
+	server.mu.Lock()
+	attempt, owner := server.reserveDrainLocked(ctx)
+	server.mu.Unlock()
+	if attempt == nil {
+		return nil
+	}
+	if !owner {
+		return attempt.wait(ctx)
+	}
+	return server.runDrain(ctx, attempt)
+}
+
+func (server *Server) runDrain(ctx context.Context, attempt *drainAttempt) error {
+	err := server.handoff(ctx)
+	// 发布结果与致命失效在同一把锁下定序。已经完成的交接不受物理清理结果影响。
+	server.mu.Lock()
+	if err == nil {
+		err = server.handoffErrorLocked(ctx)
+	}
+	attempt.finish(err)
+	server.mu.Unlock()
+	return err
+}
+
+// 发现层先结束本地身份，监听任务稍后才报告致命错误。交接不能依赖这段调度顺序。
+func (server *Server) handoffErrorLocked(ctx context.Context) error {
+	if server.discovery != nil {
+		if err := server.discovery.Err(); errors.Is(err, discovery.ErrRuntimeIdentityLost) {
+			return err
+		}
+	}
+	return errors.Join(ctx.Err(), server.fatalErr)
+}
+
+// handoff 在 Control 和进程根仍有效时完成业务责任。只有当前排水执行者能推进交接。
+func (server *Server) handoff(ctx context.Context) error {
+	var ingressErr error
+	if !server.ingressDone {
+		ingressErr = server.drainIngress(ctx)
+		server.ingressDone = ingressErr == nil
+	}
+	if err := server.finishWork(ctx, ingressErr); err != nil {
+		return err
+	}
+	check := func() error {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		return server.handoffErrorLocked(ctx)
+	}
+	if server.cmodHost != nil {
+		if err := server.cmodHost.handoff(ctx, check); err != nil {
+			return err
+		}
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if server.discovery != nil {
+		// 撤销成员租约。借用的客户端和控制口留给物理关闭。
+		return server.discovery.Runtime.Close(ctx)
+	}
+	return nil
+}
+
+// WaitDrained 只等待进入本方法时的交接尝试，不取得执行权。
+func (server *Server) WaitDrained(ctx context.Context) error {
+	server.mu.Lock()
+	attempt := server.drainAttempt
+	server.mu.Unlock()
+	if attempt == nil {
+		return errDrainNotStarted
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return attempt.wait(ctx)
+}
+
+// Status 反映各入口共用的排水进度，交接完成后仍可查询，物理释放由 Stop 负责。
+func (server *Server) Status() control.Status {
+	server.mu.Lock()
+	attempt := server.drainAttempt
+	server.mu.Unlock()
+	switch {
+	case attempt == nil:
+		return control.Status{State: control.StateRunning}
+	case !attempt.completed():
+		return control.Status{State: control.StateDraining}
+	case attempt.err != nil:
+		return control.Status{State: control.StateFailed, Error: attempt.err.Error()}
+	default:
+		return control.Status{State: control.StateDrained}
+	}
 }
 
 func effectiveDrainTimeout(timeout time.Duration) time.Duration {

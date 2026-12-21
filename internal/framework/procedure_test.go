@@ -32,12 +32,12 @@ func TestProcedureFusionSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := &Server{runtime: &runtime{selectedCMods: map[CModID]struct{}{CModProcedure: {}, CModFusionStorage: {}}}}
-	host := newCModContext(server)
+	host := fixtureContext(server)
 	validate := syncMod.(CModValidator).Validate
 	if err := validate(host); err == nil {
 		t.Fatal("缺少 Dirty 命名空间仍允许同步提交")
 	}
-	server.config.Runtime.Fusion.DirtyNamespace = "tx:procedure"
+	host.scope.config.Runtime.Fusion.DirtyNamespace = "tx:procedure"
 	if err := validate(host); err != nil {
 		t.Fatal(err)
 	}
@@ -51,25 +51,37 @@ func TestProcedureOrdersOnlySelectedStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, storage := range []CModID{"", CModRedisStorage, CModMongoStorage, CModFusionStorage} {
-		t.Run(string(storage), func(t *testing.T) {
-			requires := []CModID{CModProcedure}
-			want := []CModID{CModProcedure}
-			if storage != "" {
-				requires = append(requires, storage)
-				want = []CModID{storage, CModProcedure}
-			}
-			graph, err := resolveCModGraph([]CMod{
-				mod,
-				cmodGraphFake{id: CModRedisStorage},
-				cmodGraphFake{id: CModMongoStorage},
-				cmodGraphFake{id: CModFusionStorage},
-			}, []Service{cmodServiceFake{spec: Spec{Name: "game", Requires: requires}}})
+	for _, tt := range []struct {
+		name      string
+		procedure CMod
+		late      []CModID
+		stores    []CModID
+	}{
+		{name: "无存储", procedure: mod},
+		{name: "晚选Redis", procedure: mod, late: []CModID{CModRedisStorage}, stores: []CModID{CModRedisStorage}},
+		{name: "晚选Mongo", procedure: mod, late: []CModID{CModMongoStorage}, stores: []CModID{CModMongoStorage}},
+		{name: "晚选Fusion", procedure: mod, late: []CModID{CModFusionStorage}, stores: []CModID{CModRedisStorage, CModMongoStorage, CModFusionStorage}},
+		{name: "同步提交", procedure: NewFusionProcedure(), stores: []CModID{CModRedisStorage, CModMongoStorage, CModFusionStorage}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			service := &assemblyService{spec: Spec{Name: "game", Direct: []CModID{CModProcedure}}, mods: []CMod{
+				tt.procedure, &builtInCMod{spec: CModSpec{ID: "game/consumer"}},
+			}}
+			plan, err := (&Server{}).assemble(t.Context(), RunOptions{}, []Service{
+				service, testService{spec: Spec{Name: "world", Direct: tt.late}},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(graph.IDs(), want) {
-				t.Fatalf("启动顺序 = %v，期望 %v", graph.IDs(), want)
+			want := append(tt.stores, CModProcedure, "game/consumer")
+			if len(tt.late) > 0 {
+				want = append([]CModID{CModProcedure, "game/consumer"}, tt.stores...)
+			}
+			if len(tt.late) > 0 && plan.instances[0].selection.HasCMod(tt.late[0]) {
+				t.Fatal("跨服务取得存储")
+			}
+			if got := plan.logicalOrder(); !slices.Equal(got, want) {
+				t.Fatalf("启动顺序 = %v，期望 %v", got, want)
 			}
 		})
 	}
@@ -84,10 +96,10 @@ func TestProcedureDrainWaitsBeforeFinalWriteBack(t *testing.T) {
 	root := lifecycle.NewWaitGroupContext(t.Context())
 	t.Cleanup(func() { root.Cancel(); root.Wait() })
 	server := &Server{runtime: &runtime{lifecycle: root, selectedCMods: map[CModID]struct{}{CModProcedure: {}}}}
-	if err := mod.Start(newCModContext(server)); err != nil {
+	if err := mod.Start(fixtureContext(server)); err != nil {
 		t.Fatal(err)
 	}
-	ctx := txruntime.Bind(t.Context(), newRuntimeAccess(server.runtime, Spec{Name: "game", Requires: []CModID{CModProcedure}}))
+	ctx := txruntime.Bind(t.Context(), fixtureInstance(server.runtime).access(Spec{Name: "game", Direct: []CModID{CModProcedure}}))
 	entered, proceed, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
 		finished <- txruntime.Call(ctx, lifecycleProcedure(func(tx *txn.Tx) error {
@@ -251,7 +263,7 @@ func TestProcedureOwnsTransactionAndWriteBackLifecycle(t *testing.T) {
 			CModProcedure: {},
 		},
 	}}
-	ctx := newCModContext(server)
+	ctx := fixtureContext(server)
 
 	if err := mod.(CModValidator).Validate(ctx); err != nil {
 		t.Fatalf("Validate returned error: %v", err)
@@ -259,7 +271,7 @@ func TestProcedureOwnsTransactionAndWriteBackLifecycle(t *testing.T) {
 	if err := mod.Start(ctx); err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}
-	if server.runtime.transaction == nil {
+	if fixtureInstance(server.runtime).transaction == nil {
 		t.Fatal("transaction runtime was not installed")
 	}
 	if err := mod.(CModDrainer).Drain(context.Background()); err != nil {
@@ -315,13 +327,13 @@ func TestSubmitDrainWaitsBeforeFinalWriteBack(t *testing.T) {
 	root := lifecycle.NewWaitGroupContext(t.Context())
 	t.Cleanup(func() { root.Cancel(); root.Wait() })
 	server := &Server{runtime: &runtime{lifecycle: root, selectedCMods: map[CModID]struct{}{CModProcedure: {}}}}
-	if err := mod.Start(newCModContext(server)); err != nil {
+	if err := mod.Start(fixtureContext(server)); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.runtime.transaction.ConfigureAsync(txn.AsyncConfig{MaxConcurrent: 1, MaxPending: 2}); err != nil {
+	if err := fixtureInstance(server.runtime).transaction.ConfigureAsync(txn.AsyncConfig{MaxConcurrent: 1, MaxPending: 2}); err != nil {
 		t.Fatal(err)
 	}
-	ctx := txruntime.Bind(t.Context(), newRuntimeAccess(server.runtime, Spec{Name: "game", Requires: []CModID{CModProcedure}}))
+	ctx := txruntime.Bind(t.Context(), fixtureInstance(server.runtime).access(Spec{Name: "game", Direct: []CModID{CModProcedure}}))
 	entered, proceed := make(chan struct{}), make(chan struct{})
 	future, err := txruntime.Submit(ctx, lifecycleProcedure(func(tx *txn.Tx) error {
 		return tx.CallAfterCommit(lifecycleProcedure(func(*txn.Tx) error {
@@ -367,7 +379,8 @@ func TestSubmitInitFailureRetainsResourcesUntilWorkExits(t *testing.T) {
 	root := lifecycle.NewWaitGroupContext(t.Context())
 	defer func() { root.Cancel(); root.Wait() }()
 	executor := txn.NewRuntime()
-	rt := &runtime{lifecycle: root, transaction: executor}
+	rt := &runtime{lifecycle: root}
+	fixtureInstance(rt).transaction = executor
 	rt.config.Runtime.Lifecycle.DrainTimeout = 10 * time.Millisecond
 	entered, finish := make(chan struct{}), make(chan struct{})
 	stopped := false
@@ -394,7 +407,7 @@ func TestSubmitInitFailureRetainsResourcesUntilWorkExits(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := &Server{runtime: rt, host: host}
-	if err := server.finishWork(t.Context(), false); err != nil {
+	if err := server.finishWork(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if !stopped {
@@ -411,12 +424,12 @@ func TestSubmitStartupCleanupWithoutActorsRetainsDependencies(t *testing.T) {
 	root := lifecycle.NewWaitGroupContext(t.Context())
 	defer func() { root.Cancel(); root.Wait() }()
 	server := &Server{runtime: &runtime{lifecycle: root}}
-	server.cmodHost = newCModHost(context.Background(), newCModContext(server), cmodGraph{ordered: []CMod{mod}})
-	if err := server.cmodHost.start(); err != nil {
+	server.cmodHost = newCModHost(server, []CMod{mod})
+	if err := server.cmodHost.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	finish := make(chan struct{})
-	future, err := server.runtime.transaction.Submit(t.Context(), lifecycleProcedure(func(*txn.Tx) error { <-finish; return nil }))
+	future, err := fixtureInstance(server.runtime).transaction.Submit(t.Context(), lifecycleProcedure(func(*txn.Tx) error { <-finish; return nil }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,8 +463,8 @@ func TestStopWaitsForSubmitBeforeServiceFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	flushed := false
-	app, err := New(Config{AppID: "submit-before-flush"}, WithCMod(mod), WithService(flushTestService{
-		testService: testService{spec: Spec{Name: "world", Requires: []CModID{CModProcedure}}},
+	app, err := New(Config{AppID: "submit-before-flush"}, WithService(flushTestService{
+		testService: testService{spec: Spec{Name: "world", Direct: []CModID{CModProcedure}}, mods: []CMod{mod}},
 		flush:       func(context.Context) error { flushed = true; return nil },
 	}))
 	if err != nil {
@@ -461,7 +474,7 @@ func TestStopWaitsForSubmitBeforeServiceFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	entered, release := make(chan struct{}), make(chan struct{})
-	future, err := app.runtime.transaction.Submit(t.Context(), lifecycleProcedure(func(*txn.Tx) error { close(entered); <-release; return nil }))
+	future, err := app.runtime.serviceAccess["world"].scope.transaction.Submit(t.Context(), lifecycleProcedure(func(*txn.Tx) error { close(entered); <-release; return nil }))
 	if err != nil {
 		t.Fatal(err)
 	}

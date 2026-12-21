@@ -91,15 +91,12 @@ func (r *EtcdRegistry) Register(ctx context.Context, appID string, descriptor In
 	if err != nil {
 		return nil, errors.Join(err, lease.Revoke(context.WithoutCancel(ctx)))
 	}
-	registration := &EtcdRegistration{
+	return &EtcdRegistration{
 		registry: r,
 		identity: identity,
 		instance: cloneInstance(descriptor),
 		lease:    lease,
-		done:     make(chan struct{}),
-	}
-	go registration.keepAlive()
-	return registration, nil
+	}, nil
 }
 
 // Watch 持续用 etcd 快照更新目录，直到 ctx 取消或 etcd 返回错误。
@@ -173,23 +170,21 @@ type EtcdRegistration struct {
 	mu       sync.Mutex
 	identity RuntimeIdentity
 	instance Instance
-	doneErr  error
-
-	doneOnce sync.Once
-	done     chan struct{}
-
-	close    sync.Once
-	closeErr error
 }
 
 func (r *EtcdRegistration) Done() <-chan struct{} {
-	return r.done
+	return r.lease.Done()
 }
 
 func (r *EtcdRegistration) Err() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.doneErr
+	err := r.lease.Err()
+	if errors.Is(err, txetcd.ErrLeaseStopped) {
+		return ErrRegistrationDone
+	}
+	if errors.Is(err, txetcd.ErrLeaseLost) {
+		return ErrEtcdLeaseLost
+	}
+	return err
 }
 
 // Identity 返回当前注册持有的运行身份。
@@ -212,52 +207,40 @@ func (r *EtcdRegistration) SetStatus(ctx context.Context, status Status) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.doneErr != nil {
+	if r.Err() != nil {
 		return ErrRegistrationDone
 	}
-	r.instance.Status = status
-	if err := r.write(ctx); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (r *EtcdRegistration) Close(ctx context.Context) error {
-	r.close.Do(func() {
-		r.finish(ErrRegistrationDone)
-		r.mu.Lock()
-		instanceID := r.instance.ID
-		r.mu.Unlock()
-		deleteErr := r.registry.client.Delete(ctx, r.registry.instanceKey(instanceID))
-		r.closeErr = errors.Join(deleteErr, r.lease.Revoke(ctx))
-	})
-	return r.closeErr
-}
-
-func (r *EtcdRegistration) keepAlive() {
-	<-r.lease.Done()
-	if errors.Is(r.lease.Err(), txetcd.ErrLeaseLost) {
-		r.finish(ErrEtcdLeaseLost)
-		return
-	}
-	r.finish(ErrRegistrationDone)
-}
-
-func (r *EtcdRegistration) finish(err error) {
-	r.doneOnce.Do(func() {
-		r.mu.Lock()
-		r.doneErr = err
-		r.mu.Unlock()
-		close(r.done)
-	})
-}
-
-func (r *EtcdRegistration) write(ctx context.Context) error {
-	payload, err := json.Marshal(r.instance)
+	// 状态更新不抢回已换租约的成员键。按读到的修订有条件写入，保留原租约。
+	key := r.registry.instanceKey(r.instance.ID)
+	current, found, err := r.registry.client.Get(ctx, key)
 	if err != nil {
 		return err
 	}
-	return r.lease.Put(ctx, r.registry.instanceKey(r.instance.ID), payload)
+	if !found || current.LeaseID != r.lease.ID() {
+		return ErrRuntimeIdentityLost
+	}
+	next := r.instance
+	next.Status = status
+	payload, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	updated, err := r.registry.client.CompareAndSwap(ctx, key, current.ModRevision, payload)
+	if err != nil {
+		return err
+	}
+	if !updated {
+		return fmt.Errorf("discovery: instance %q changed during status update", next.ID)
+	}
+	r.instance = next
+	return nil
+}
+
+// Close 只撤销本次登记的独立租约。直接沿用租约的完成原因，不能覆盖先前的失租。
+func (r *EtcdRegistration) Close(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lease.Revoke(ctx)
 }
 
 func (r *EtcdRegistry) instanceKey(id string) string {

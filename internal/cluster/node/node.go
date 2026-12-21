@@ -33,7 +33,7 @@ var (
 	ErrUnregisterRoute  = errors.New("node: route not registered")
 )
 
-// Options 由服务装配方提供。Registry、Locator 和定向 Mesh 客户端由进程借出。
+// Options 由服务装配方提供。Registry、Locator 和定向 Mesh 客户端由所属服务的 Cluster 借出。
 // Codec 只处理通信包头，正文由应用的 Unmarshal 解码。
 type Options struct {
 	ID, Name             string
@@ -47,6 +47,8 @@ type Options struct {
 	Release              bool
 	Failure              func(string)
 	PostRoute            RouteHandler
+	// BindContext 使用接收方能力，独立运行的内核可不装配。
+	BindContext func(context.Context) context.Context
 }
 
 // Node 只启动一次。启动前在同一协程完成装配，启动后只读路由和方法表。
@@ -65,6 +67,8 @@ type Node struct {
 	served  chan error
 	members []registry.ServiceInstance
 
+	// 单向消息没有父请求，复用本实例只读的起始上下文。
+	inbound    context.Context
 	pool       sync.Pool
 	queue      chan *request
 	triggers   chan *request
@@ -73,6 +77,7 @@ type Node struct {
 
 	life        sync.Mutex
 	sealed      bool
+	published   atomic.Bool // 首次登记整批成功后才允许本地持久绑定。
 	state       atomic.Uint32
 	waitMu      sync.Mutex
 	pending     int
@@ -84,8 +89,21 @@ type Node struct {
 
 func New(opts Options) *Node {
 	n := &Node{opts: opts, kinds: make(map[string]*ActorKind), routes: make(map[int32]*routeEntry), events: make(map[drpc.Event]RouteHandler), done: make(chan struct{})}
+	n.inbound = n.bindContext(context.Background())
 	n.pool.New = func() any { return &request{node: n} }
 	return n
+}
+
+func (n *Node) bindContext(ctx context.Context) context.Context {
+	if n.opts.BindContext != nil {
+		return n.opts.BindContext(ctx)
+	}
+	return ctx
+}
+
+// BindContext 在冷激活核验前切换到目标实例，调用者仍持有原上下文。
+func BindContext(v *View, ctx context.Context) context.Context {
+	return v.n.bindContext(ctx)
 }
 
 func (n *Node) State() drpc.State { return drpc.State(n.state.Load()) }
@@ -171,24 +189,20 @@ func (n *Node) Quiesce() error {
 	case drpc.Hang:
 		return n.closeErr
 	}
-	n.beginClose(true)
-	return n.closeErr
-}
-
-// 由 life 串行调用。启动回滚直接撤销登记，避免把未登记成功的端点重新公布为 Hang。
-func (n *Node) beginClose(refresh bool) {
+	// 启动回滚要等本地工作和关闭钩子，但不能将未公布的成员登记为 Hang。
 	n.waitMu.Lock()
 	n.pending++
 	n.state.Store(uint32(drpc.Hang))
 	n.waitMu.Unlock()
 	n.stopActors()
-	if refresh {
+	if n.published.Load() {
 		n.closeErr = n.publish(context.Background(), drpc.Hang)
 	}
 	for _, hook := range n.hooks {
 		_ = n.Task(hook)
 	}
 	n.adjust(-1)
+	return n.closeErr
 }
 
 // ReleaseNodeBindings 只解除本地退出等待。保留已接纳工作需要的位置缓存及远端绑定。
@@ -208,6 +222,14 @@ func (n *Node) Close() error {
 	err := n.Quiesce()
 	<-n.done
 	return err
+}
+
+// DrainResponses 等待已接受的 Mesh 调用完成响应发送。Actor 执行完毕时响应可能还在编码。
+func (n *Node) DrainResponses(ctx context.Context) error {
+	if n.mesh == nil {
+		return nil
+	}
+	return n.mesh.Drain(ctx)
 }
 
 // Destroy 由宿主在最终写回后调用。启动回滚也走同一条等待路径，不代替正常退出确认。

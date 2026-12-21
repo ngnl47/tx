@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/server"
 	"google.golang.org/grpc/health"
@@ -48,12 +49,11 @@ func TestNodeDeploymentRestart(t *testing.T) {
 	run := func(node, mesh string) {
 		cfg := fmt.Sprintf("[cluster.node]\naddr = '%s:0'\n[transport.grpc.server]\naddr = '%s:0'\n", node, mesh)
 		check(os.WriteFile(filepath.Join(dir, "etc.toml"), []byte(cfg), 0600))
-		app, err := server.New(server.Config{AppID: "node-address", Cluster: observer.config}).Services(server.ServiceRegistration{
-			Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode}},
-			Factory: func(c server.Context) (server.Service, error) {
-				return initService{}, c.CModNode().RegisterService(&healthpb.Health_ServiceDesc, health.NewServer())
+		app, err := server.New(server.Config{AppID: "node-address", Cluster: observer.config}).Services(nodeRegistration("game", &nodeFixture{
+			init: func(n *actor.Node, _ server.Context) error {
+				return n.RegisterService(&healthpb.Health_ServiceDesc, health.NewServer())
 			},
-		}).Build()
+		})).Build()
 		check(err)
 		check(app.Start(ctx, server.RunOptions{Services: []string{"game"}}))
 		defer func() {

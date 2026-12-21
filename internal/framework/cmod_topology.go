@@ -2,18 +2,18 @@ package framework
 
 import "strings"
 
-func cmodTopology(mods []CMod, services ServiceSelection) []string {
+func cmodTopology(mods []*plannedOwner, services ServiceSelection) []string {
 	topology := make([]string, 0, len(mods))
-	for _, mod := range mods {
-		if mod == nil {
-			continue
+	for _, owner := range mods {
+		selected := services
+		if owner.scope != nil {
+			selected = owner.scope.selection.services
 		}
-		spec := mod.Spec()
-		components := activeComponentTopology(spec.Components, services)
+		components := activeComponentTopology(owner.mod.Spec().Components, selected)
 		if len(components) == 0 {
 			continue
 		}
-		topology = append(topology, string(spec.ID)+"("+strings.Join(components, ",")+")")
+		topology = append(topology, string(owner.id)+"("+strings.Join(components, ",")+")")
 	}
 	return topology
 }

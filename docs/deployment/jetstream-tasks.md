@@ -1,6 +1,6 @@
 # JetStream 任务资源与容量边界
 
-适用当前 `modules/tasks` 和 `internal/taskqueue`。资源由部署侧提前创建，框架只绑定已有资源，不自动修改共享流。下表是单机演示的配置起点，不是生产容量或 SLA；生产必须按任务大小、峰值发布率和最长处置窗口重新预算。
+[项目任务模组](../api-reference.md#task-cmods)只绑定部署侧提前创建的资源，不自动修改共享流。仅发布的服务通过 `task-stream` 连接源流，无需配置消费者。启用 `task-consumer` 的服务另需已有的消费与死信资源，有限 MaxDeliver 还需配置耗尽通知流和恢复消费者。下表供单机演示，生产容量须按任务大小、峰值发布率和最长处置窗口重新预算。
 
 ## 三条流与两个消费者
 
@@ -16,7 +16,7 @@
 | MaxBytes | 256 MiB | 64 MiB | 16 MiB |
 | Replicas | 1 | 1 | 1 |
 
-名称与主题对应 README 的 `tasks.Config` 示例。主题保持精确匹配，不能把源流订阅扩大为 `game.tasks.>` 而覆盖死信主题。先创建三条流和恢复消费者，再创建任务消费者，最后启动业务发布和消费；不能等首次耗尽后才创建通知流。
+`taskqueue.StreamOptions` 的 Stream 与 Subject 分别填写 `GAME_TASKS` 和 `game.tasks`。`taskqueue.ConsumerOptions` 的 Consumer 与 DeadLetter 分别填写 `game-workers` 和 `game.tasks.dead`，RecoveryStream 与 RecoveryConsumer 分别填写 `GAME_TASK_EVENTS` 和 `task-recovery`。不能把源流订阅扩大为 `game.tasks.>` 而覆盖死信主题。先创建三条流和恢复消费者，再创建任务消费者，最后启动业务发布和消费，避免错过首次耗尽通知。
 
 `MaxAge=0` 不按年龄淘汰；条数或字节任一先达到上限即拒绝新写入。它不是永久保存保证：磁盘故障、人工删除及配置变更仍可使数据丢失。若设置非零 MaxAge，到期删除仍会生效，DiscardNew 不阻止过期。源任务和通知的保留窗口必须覆盖处理停机、重试及人工处置时间，不能仅按正常业务耗时设置。
 
@@ -142,14 +142,8 @@ TX_TASKQUEUE_RESTART_IMAGE='sha256:<本地镜像ID>' \
 
 四个隔离依赖、两套任务资源清单、配置副本生成与正式示例启动步骤见 [task-demo](../../deploy/task-demo/README.md)。`cmd/task-resources` 仅作部署预创建，不修改框架启动职责；普通测试夹具与 demo 配置分别维护重试/容量参数，不能把单条在途测试参数当生产建议。
 
-## 任务身份编码
+## 任务信封与业务执行
 
-当前任务 JSON 的 `Delivery.Identity.Claims` 使用标准 Base64，承载业务定义的任意字节。此转换由 tx 的任务信封完成，业务继续使用原有 string 接口，不自行编码。无会话身份的任务不受影响。
-
-发布者与消费者须使用相同任务信封版本。旧版本把 Claims 当作 JSON 文本，不能与当前 Base64 格式混跑；升级前应处理旧格式积压，或由部署侧按明确的旧版本来源转换，不能凭内容猜测编码。已经被旧 JSON 编码替换的非法 UTF-8 字节不可逆，不能靠重新解码恢复。
-
-### N2 原生 Actor 接线
-
-`CModTaskQueue` 不再隐式装配旧 Actor 宿主。纯发布进程只持有 Publisher；消费配置必须提供 `tasks.Handler`，服务初始化后由它定位实体并等待原生 Call。信封为 `tasks.Message{UID, Name, Payload}`；返回 nil 后确认，`tasks.ErrRejected` 则先转存死信再确认。普通 RPC 仍不重投，可靠任务重投由 JetStream 和业务幂等承接。
+发布者与消费者使用同一份 [`tasks.Message{UID, Name, Payload}`](../../modules/tasks/tasks.go)。任务不带会话身份。队列在业务就绪后调用 `taskqueue.ConsumerOptions.Handle`。若任务需调用 Actor，由项目定位实体并等待业务结果。消费期限内成功返回后尝试 ACK，`tasks.ErrRejected` 先持久转存死信再尝试 ACK，普通错误和超时不确认。重投由 JetStream 和业务幂等承接。
 
 旧 `Identity/Delivery` 信封没有兼容层。部署切换前处置旧队列积压，或为新格式预建独立流和 durable；不要将新消费者直接接到有旧信封积压的队列。

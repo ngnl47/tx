@@ -95,7 +95,7 @@ Save → Scheduler 按空位领取到期任务 → Mongo 回写 → 条件清脏
 
 ## 5. 可观测性和验证
 
-[现有指标](../metrics/fusion.go)中，`tx_fusion_save_publish_pending` 保持为已接纳且尚未移除的记录数，`tx_fusion_save_publish_errors_total` 按实际失败请求计数，`tx_fusion_save_publish_deferred_total` 仍只统计满额或停收导致的拒收。新增无标签计数器 `tx_fusion_save_publish_expired_total`，统计已接纳后因本地窗口或重投截止时间耗尽而退出的条目，每次实际移除计一次。它不能证明 Save 缺任务或 Mongo 未落盘。关闭时主动放弃的剩余提示仍用排水汇总日志记录，避免重复计数。
+[进程指标](api-reference.md#fusion-save-metrics)中，`tx_fusion_save_publish_pending` 汇总各实例已接纳且尚未移除的本地提示数，每个分发器独立去重，4096 的上限分别生效。`tx_fusion_save_publish_errors_total` 按实际失败请求计数，`tx_fusion_save_publish_deferred_total` 仍只统计满额或停收导致的拒收。新增无标签计数器 `tx_fusion_save_publish_expired_total`，统计已接纳后因本地窗口或重投截止时间耗尽而退出的条目，每次实际移除计一次。它不能证明 Save 缺任务或 Mongo 未落盘。关闭时主动放弃的剩余提示仍用排水汇总日志记录，避免重复计数。
 
 按 [M7-C3 的故障取证契约](api-reference.md#fusion-failure-logs)，索引发布器在每个失败批次记录一次当前原因。退避后实际投递且整批成功才记录恢复。无索引模式可由新登记唤醒，记录进入退避的状态变化，恢复时附带连续失败批次数。提示窗口耗尽只累计移除条数，排水时仍汇总遗留项。Save 消费者确认热数据整组过期时逐条取证。外部依赖可用性、告警条件和通知由部署侧负责。
 

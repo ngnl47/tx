@@ -5,13 +5,105 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/storage/redis/goredis"
 	redis "github.com/redis/go-redis/v9"
 )
+
+type cancelSessionCommand struct {
+	SessionRedisClient
+	script, key string
+	entered     chan struct{}
+	once        sync.Once
+}
+
+func (c *cancelSessionCommand) Eval(ctx context.Context, script string, keys []string, args ...any) (string, error) {
+	if script == c.script && keys[0] == c.key {
+		c.once.Do(func() {
+			close(c.entered)
+			<-ctx.Done()
+		})
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return c.SessionRedisClient.Eval(ctx, script, keys, args...)
+}
+
+// 只挂起一个已定位的命令。模拟接入或服务任务取消，再以独立关闭期限查询真实 Redis。
+func TestStopRetainsKnownBindingsAcrossTaskCancellation(t *testing.T) {
+	endpoint := os.Getenv("TX_REDIS_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("需要 TX_REDIS_ENDPOINT 指定独立 Redis")
+	}
+	raw := redis.NewClient(&redis.Options{Addr: endpoint})
+	defer raw.Close()
+	for _, phase := range []string{"Unbind", "ReleaseRole", "RefreshRole"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			pause := &cancelSessionCommand{SessionRedisClient: goredis.NewClient(raw), entered: make(chan struct{})}
+			store, err := NewRedisSessionStore(pause, SessionRedisOptions{Prefix: fmt.Sprintf("tx:test:cancel-gate:%d", time.Now().UnixNano()), TTL: time.Minute})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Del(context.Background(), store.roleKey(47), store.sessionKey(11))
+			pause.script, pause.key = unbindSessionScript, store.roleKey(47)
+			switch phase {
+			case "Unbind":
+				pause.key = store.sessionKey(11)
+			case "RefreshRole":
+				pause.script = refreshSessionScript
+			}
+			box, err := NewServer(ServerOptions{InstanceID: "old", Store: store, MaxBacklogMessages: 4,
+				OfflineTimeout: time.Millisecond, TerminateDeadSessionInterval: time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tasks := lifecycle.NewWaitGroupContext(ctx)
+			defer tasks.Cancel()
+			req := InitRequest{Header: SessionHeader{RoleID: 47, SessionID: 11, ConnectionID: 1}}
+			result := make(chan error, 1)
+			if phase == "RefreshRole" {
+				go func() { result <- box.Init(tasks, req) }()
+			} else {
+				if err := box.Init(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+				if err := box.Start(tasks); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case <-pause.entered:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if err := tasks.CancelAndWait(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if phase == "RefreshRole" {
+				if err := <-result; !errors.Is(err, context.Canceled) || box.roleCurrent(47, time.Now()) {
+					t.Fatalf("取消的首次续期错误或误授予资格: %v", err)
+				}
+			}
+			if err := box.Stop(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, err := store.Find(ctx, 11); err != nil || found {
+				t.Errorf("Stop 后 SID 仍有归属: %v, %v", found, err)
+			}
+			if _, found, err := store.FindRole(ctx, 47); err != nil || found {
+				t.Errorf("Stop 后角色仍有归属: %v, %v", found, err)
+			}
+		})
+	}
+}
 
 func TestRoleMailboxRedisOwnershipLifecycle(t *testing.T) {
 	endpoint := os.Getenv("TX_REDIS_ENDPOINT")

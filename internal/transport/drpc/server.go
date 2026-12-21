@@ -34,10 +34,16 @@ type Server struct {
 	gate     GateProvider
 	ctx      context.Context
 	cancel   context.CancelFunc
+	start    sync.Once
 	done     chan struct{}
 	err      error
 	mu       sync.Mutex
 	replies  map[peer]*retained
+}
+
+// PrepareNode 由宿主保留监听端口。公布成功才接收请求，启动失败直接 Close。
+func PrepareNode(address string, opts QueueOptions, p NodeProvider) (*Server, error) {
+	return prepare(address, opts, p, nil)
 }
 
 func ListenNode(address string, opts QueueOptions, p NodeProvider) (*Server, error) {
@@ -49,6 +55,14 @@ func ListenGate(address string, opts QueueOptions, p GateProvider) (*Server, err
 }
 
 func listen(address string, opts QueueOptions, node NodeProvider, gate GateProvider) (*Server, error) {
+	s, err := prepare(address, opts, node, gate)
+	if err == nil {
+		s.Start()
+	}
+	return s, err
+}
+
+func prepare(address string, opts QueueOptions, node NodeProvider, gate GateProvider) (*Server, error) {
 	if node == nil && gate == nil {
 		return nil, transport.ErrInvalidArgument
 	}
@@ -58,9 +72,14 @@ func listen(address string, opts QueueOptions, node NodeProvider, gate GateProvi
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{ln: ln, endpoint: ep, opts: opts, ctx: ctx, cancel: cancel, done: make(chan struct{}), node: node, gate: gate, replies: make(map[peer]*retained)}
-	go s.serve()
 	return s, nil
 }
+
+// Start 只启动一次接收循环。已回滚的监听不会重新开放。
+func (s *Server) Start() {
+	s.start.Do(func() { go s.serve() })
+}
+
 func (s *Server) Endpoint() string { return s.endpoint }
 func (s *Server) Addr() string     { return s.ln.Addr().String() }
 func (s *Server) Wait() error      { <-s.done; return s.err }
@@ -69,6 +88,7 @@ func (s *Server) Wait() error      { <-s.done; return s.err }
 func (s *Server) Close() error {
 	s.cancel()
 	_ = s.ln.Close()
+	s.start.Do(func() { close(s.done) })
 	return s.Wait()
 }
 

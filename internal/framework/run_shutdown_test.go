@@ -18,8 +18,8 @@ func TestRunWaitsForExpiredFlush(t *testing.T) {
 	var flushes, stops atomic.Int32
 	store := &cleanupTestCMod{id: "storage", stop: func(context.Context) error { stops.Add(1); return nil }}
 	cfg := Config{AppID: "flush-deadline", Runtime: RuntimeConfig{Lifecycle: LifecycleConfig{DrainTimeout: 100 * time.Millisecond}}}
-	app, err := New(cfg, WithCMod(store), WithService(flushTestService{
-		testService: testService{spec: Spec{Name: "world", Requires: []CModID{"storage"}}},
+	app, err := New(cfg, WithService(flushTestService{
+		testService: testService{spec: Spec{Name: "world"}, mods: []CMod{store}},
 		flush: func(ctx context.Context) error {
 			if flushes.Add(1) > 1 {
 				return nil
@@ -113,7 +113,7 @@ func TestStopSharesOneDeadlineAcrossStages(t *testing.T) {
 		return nil
 	}
 	mod := &cleanupTestCMod{id: "store", drain: record, stop: record}
-	app, err := New(Config{AppID: "one-deadline"}, WithCMod(mod), WithService(flushTestService{testService: testService{spec: Spec{Name: "world", Requires: []CModID{"store"}}, stop: record}, flush: record}))
+	app, err := New(Config{AppID: "one-deadline"}, WithService(flushTestService{testService: testService{spec: Spec{Name: "world"}, mods: []CMod{mod}, stop: record}, flush: record}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,7 @@
 package metrics
 
 import (
-	"sync/atomic"
+	"sync"
 
 	"github.com/ngnl47/tx/storage/task"
 	"github.com/prometheus/client_golang/prometheus"
@@ -9,7 +9,7 @@ import (
 
 var (
 	fusionSource         = prometheus.NewDesc("tx_fusion_source_available", "本进程是否已接入索引式 Fusion。", nil, nil)
-	savePending          = prometheus.NewDesc("tx_fusion_save_publish_pending", "本地去重待发提示数，含正在发布的提示。", nil, nil)
+	savePending          = prometheus.NewDesc("tx_fusion_save_publish_pending", "各实例本地去重后的待发提示数之和，含正在发布的提示。", nil, nil)
 	saveDeferred         = prometheus.NewDesc("tx_fusion_save_publish_deferred_total", "因满额或停收未接纳的提示次数。", nil, nil)
 	savePublishExpired   = prometheus.NewDesc("tx_fusion_save_publish_expired_total", "已接纳但超出本地发布窗口或原定重投期限的提示数。", nil, nil)
 	savePublishErrors    = prometheus.NewDesc("tx_fusion_save_publish_errors_total", "本地提示发布失败次数，包含重试。", nil, nil)
@@ -19,7 +19,7 @@ var (
 	saveHandlerErrors    = prometheus.NewDesc("tx_fusion_save_handler_errors_total", "回写处理失败次数，含重试，不含正常续排及停服取消。", nil, nil)
 	savePollErrors       = prometheus.NewDesc("tx_fusion_save_poll_errors_total", "轮询返回错误的次数，含部分领取。", nil, nil)
 	saveInflight         = prometheus.NewDesc("tx_fusion_save_inflight", "正在处理或结算的任务数。", nil, nil)
-	savePollSuccess      = prometheus.NewDesc("tx_fusion_save_poll_last_success_timestamp_seconds", "最近一次无错误轮询的 Unix 秒，含空轮询，尚未成功时为零。", nil, nil)
+	savePollSuccess      = prometheus.NewDesc("tx_fusion_save_poll_last_success_timestamp_seconds", "各活跃实例最近一次无错误轮询的最早 Unix 秒，含空轮询，任一实例尚未成功时为零。", nil, nil)
 	saveSettlements      = prometheus.NewDesc("tx_fusion_save_settlements_total", "Save 租约结算结果次数。", []string{"result"}, nil)
 	saveConfirm          = prometheus.NewDesc("tx_fusion_save_confirm_total", "Mongo 写入后 Redis 返回的修订确认结果次数。", []string{"result"}, nil)
 	saveMissing          = prometheus.NewDesc("tx_fusion_save_missing_payload_total", "领取时发现缺失载荷的条次。", nil, nil)
@@ -28,18 +28,108 @@ var (
 	dirtyCandidates      = prometheus.NewDesc("tx_fusion_dirty_candidates_total", "按首次应回写时间计算的 Dirty 候选条次，允许重复发现。", []string{"age"}, nil)
 	dirtyRepair          = prometheus.NewDesc("tx_fusion_dirty_repair_total", "按实际结果统计的 Dirty 补漏尝试次数。", []string{"result"}, nil)
 	dirtyExpired         = prometheus.NewDesc("tx_fusion_dirty_expired_total", "消费时发现整组热键已消失且超期的次数。", nil, nil)
-	dirtyLastExpired     = prometheus.NewDesc("tx_fusion_dirty_last_expired_timestamp_seconds", "消费时最近发现整组热键已消失且超期的 Unix 秒，尚未发现时为零。", nil, nil)
+	dirtyLastExpired     = prometheus.NewDesc("tx_fusion_dirty_last_expired_timestamp_seconds", "活跃实例最近发现整组热键已消失且超期的 Unix 秒，尚未发现时为零。", nil, nil)
 )
 
-type fusionRegistration struct{ *task.SaveStats }
+// 同一张表用于抓取和注销时的累计，避免为两条路径分别维护指标映射。
+// SaveStats 含原子字段，始终通过指针读取，不复制整个统计对象。
+var fusionCounters = [...]struct {
+	desc  *prometheus.Desc
+	label string
+	read  func(*task.SaveStats) uint64
+}{
+	{saveDeferred, "", func(s *task.SaveStats) uint64 { return s.PublishDeferred.Load() }},
+	{savePublishExpired, "", func(s *task.SaveStats) uint64 { return s.PublishExpired.Load() }},
+	{savePublishErrors, "", func(s *task.SaveStats) uint64 { return s.PublishErrors.Load() }},
+	{saveClaimed, "", func(s *task.SaveStats) uint64 { return s.Claimed.Load() }},
+	{savePollErrors, "", func(s *task.SaveStats) uint64 { return s.PollErrors.Load() }},
+	{saveHandlerErrors, "", func(s *task.SaveStats) uint64 { return s.HandlerErrors.Load() }},
+	{saveConflicts, "lock_timeout", func(s *task.SaveStats) uint64 { return s.LockTimeouts.Load() }},
+	{saveConflicts, "version", func(s *task.SaveStats) uint64 { return s.VersionConflicts.Load() }},
+	{saveSettlements, "complete", func(s *task.SaveStats) uint64 { return s.Completed.Load() }},
+	{saveSettlements, "retry", func(s *task.SaveStats) uint64 { return s.Retried.Load() }},
+	{saveSettlements, "lease_lost", func(s *task.SaveStats) uint64 { return s.LeaseLost.Load() }},
+	{saveSettlements, "error", func(s *task.SaveStats) uint64 { return s.SettleErrors.Load() }},
+	{saveSettlementErrors, "complete", func(s *task.SaveStats) uint64 { return s.CompleteErrors.Load() }},
+	{saveSettlementErrors, "followup", func(s *task.SaveStats) uint64 { return s.FollowupErrors.Load() }},
+	{saveSettlementErrors, "retry", func(s *task.SaveStats) uint64 { return s.RetryErrors.Load() }},
+	{saveConfirm, "confirmed", func(s *task.SaveStats) uint64 { return s.Confirmed.Load() }},
+	{saveConfirm, "revision_changed", func(s *task.SaveStats) uint64 { return s.RevisionChanged.Load() }},
+	{saveMissing, "", func(s *task.SaveStats) uint64 { return s.MissingPayload.Load() }},
+	{dirtyPages, "ok", func(s *task.SaveStats) uint64 { return s.PagesOK.Load() }},
+	{dirtyPages, "error", func(s *task.SaveStats) uint64 { return s.PageErrors.Load() }},
+	{dirtySlots, "", func(s *task.SaveStats) uint64 { return s.SlotsCompleted.Load() }},
+	{dirtyCandidates, "20m_to_24h", func(s *task.SaveStats) uint64 { return s.CandidatesRecent.Load() }},
+	{dirtyCandidates, "ge_24h", func(s *task.SaveStats) uint64 { return s.CandidatesDay.Load() }},
+	{dirtyRepair, "scheduled", func(s *task.SaveStats) uint64 { return s.RepairScheduled.Load() }},
+	{dirtyRepair, "payload_restored", func(s *task.SaveStats) uint64 { return s.RepairRestored.Load() }},
+	{dirtyRepair, "unchanged", func(s *task.SaveStats) uint64 { return s.RepairUnchanged.Load() }},
+	{dirtyRepair, "error", func(s *task.SaveStats) uint64 { return s.RepairErrors.Load() }},
+	{dirtyExpired, "", func(s *task.SaveStats) uint64 { return s.Expired.Load() }},
+}
 
-var fusionStats atomic.Pointer[fusionRegistration]
+type fusionCounts [len(fusionCounters)]uint64
 
-// RegisterFusionStats 登记本进程唯一的 Fusion 统计来源。旧登记的注销不影响新来源。
+func (counts *fusionCounts) add(s *task.SaveStats) {
+	for i, c := range fusionCounters {
+		counts[i] += c.read(s)
+	}
+}
+
+var (
+	fusionMu            sync.Mutex
+	fusionStats         = make(map[*task.SaveStats]int)
+	retiredFusionCounts fusionCounts
+)
+
+// RegisterFusionStats 登记索引式 Fusion 运行时的读数。同一来源并存的登记只计一次。
+// 所有者应在后台工作结束后注销，新运行时使用新的 SaveStats。最后一个来源退出后清空累计。
 func RegisterFusionStats(stats *task.SaveStats) func() {
-	source := &fusionRegistration{stats}
-	fusionStats.Store(source)
-	return func() { fusionStats.CompareAndSwap(source, nil) }
+	if stats == nil {
+		return func() {}
+	}
+	fusionMu.Lock()
+	fusionStats[stats]++
+	fusionMu.Unlock()
+	return sync.OnceFunc(func() {
+		fusionMu.Lock()
+		defer fusionMu.Unlock()
+		fusionStats[stats]--
+		if fusionStats[stats] != 0 {
+			return
+		}
+		delete(fusionStats, stats)
+		if len(fusionStats) == 0 {
+			retiredFusionCounts = fusionCounts{}
+			return
+		}
+		// 进程指标仍在输出，保留注销时的累计值，避免部分实例退出导致计数器回退。
+		retiredFusionCounts.add(stats)
+	})
+}
+
+type fusionSnapshot struct {
+	counts                           fusionCounts
+	pending, inflight, poll, expired int64
+}
+
+// 抓取与注销在同一把锁下交接计数。只读本地原子字段，发送指标前已解锁。
+func snapshotFusion() (fusionSnapshot, bool) {
+	fusionMu.Lock()
+	defer fusionMu.Unlock()
+	v := fusionSnapshot{counts: retiredFusionCounts}
+	first := true
+	for s := range fusionStats {
+		v.counts.add(s)
+		v.pending += s.PublishPending.Load()
+		v.inflight += s.Inflight.Load()
+		v.expired = max(v.expired, s.LastExpired.Load())
+		if t := s.LastPollSuccess.Load(); first || t < v.poll {
+			v.poll = t
+		}
+		first = false
+	}
+	return v, !first
 }
 
 type fusionCollector struct{}
@@ -55,49 +145,24 @@ func (fusionCollector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (fusionCollector) Collect(ch chan<- prometheus.Metric) {
-	s := fusionStats.Load()
-	if s == nil || s.SaveStats == nil {
-		ch <- prometheus.MustNewConstMetric(fusionSource, prometheus.GaugeValue, 0)
-		return
-	}
-	// 一次抓取固定一个运行时，不持有队列、连接或任务引用。
 	gauge := func(desc *prometheus.Desc, value int64) {
 		ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, float64(value))
 	}
-	counter := func(desc *prometheus.Desc, value uint64, labels ...string) {
-		ch <- prometheus.MustNewConstMetric(desc, prometheus.CounterValue, float64(value), labels...)
+	v, ok := snapshotFusion()
+	if !ok {
+		gauge(fusionSource, 0)
+		return
 	}
 	gauge(fusionSource, 1)
-	gauge(savePending, s.PublishPending.Load())
-	counter(saveDeferred, s.PublishDeferred.Load())
-	counter(savePublishExpired, s.PublishExpired.Load())
-	counter(savePublishErrors, s.PublishErrors.Load())
-	counter(saveClaimed, s.Claimed.Load())
-	counter(savePollErrors, s.PollErrors.Load())
-	counter(saveHandlerErrors, s.HandlerErrors.Load())
-	counter(saveConflicts, s.LockTimeouts.Load(), "lock_timeout")
-	counter(saveConflicts, s.VersionConflicts.Load(), "version")
-	gauge(saveInflight, s.Inflight.Load())
-	gauge(savePollSuccess, s.LastPollSuccess.Load())
-	counter(saveSettlements, s.Completed.Load(), "complete")
-	counter(saveSettlements, s.Retried.Load(), "retry")
-	counter(saveSettlements, s.LeaseLost.Load(), "lease_lost")
-	counter(saveSettlements, s.SettleErrors.Load(), "error")
-	counter(saveSettlementErrors, s.CompleteErrors.Load(), "complete")
-	counter(saveSettlementErrors, s.FollowupErrors.Load(), "followup")
-	counter(saveSettlementErrors, s.RetryErrors.Load(), "retry")
-	counter(saveConfirm, s.Confirmed.Load(), "confirmed")
-	counter(saveConfirm, s.RevisionChanged.Load(), "revision_changed")
-	counter(saveMissing, s.MissingPayload.Load())
-	counter(dirtyPages, s.PagesOK.Load(), "ok")
-	counter(dirtyPages, s.PageErrors.Load(), "error")
-	counter(dirtySlots, s.SlotsCompleted.Load())
-	counter(dirtyCandidates, s.CandidatesRecent.Load(), "20m_to_24h")
-	counter(dirtyCandidates, s.CandidatesDay.Load(), "ge_24h")
-	counter(dirtyRepair, s.RepairScheduled.Load(), "scheduled")
-	counter(dirtyRepair, s.RepairRestored.Load(), "payload_restored")
-	counter(dirtyRepair, s.RepairUnchanged.Load(), "unchanged")
-	counter(dirtyRepair, s.RepairErrors.Load(), "error")
-	counter(dirtyExpired, s.Expired.Load())
-	gauge(dirtyLastExpired, s.LastExpired.Load())
+	gauge(savePending, v.pending)
+	gauge(saveInflight, v.inflight)
+	gauge(savePollSuccess, v.poll)
+	gauge(dirtyLastExpired, v.expired)
+	for i, c := range fusionCounters {
+		var labels []string
+		if c.label != "" {
+			labels = []string{c.label}
+		}
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.CounterValue, float64(v.counts[i]), labels...)
+	}
 }

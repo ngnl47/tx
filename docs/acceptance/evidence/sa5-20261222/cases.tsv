@@ -1,0 +1,15 @@
+basic	tests/test_combined_services.py::test_split_services[split-services]	14.172
+basic	tests/test_sched.py::test_finite_sched[sched]	18.759
+basic	tests/test_combined_services.py::test_combined_services[pvp-game-order1]	21.267
+basic	tests/test_room_lifecycle.py::test_room_lifecycle[cluster0]	82.625
+basic	tests/test_dual_gate.py::test_dual_gate[dual-gate]	21.598
+basic	tests/test_account_creation.py::test_new_account_allocations[lobby]	20.880
+basic	tests/test_account_creation.py::test_cross_game_creation_and_gate_takeover[account]	21.197
+basic	tests/test_gate_restart.py::test_gate_restart[lobby]	19.785
+basic	tests/test_battle_resume.py::test_battle_resume[battle]	23.671
+basic	tests/test_lobby_control.py::test_lobby_control[lobby]	18.434
+basic	tests/test_room_leave.py::test_room_leave[cluster0]	77.980
+basic	tests/test_ownership.py::test_owner_recovery[cluster0]	16.544
+basic	tests/test_dual_gate.py::test_login_replacement_and_gate_restart[replacement]	16.410
+fusion	tests/test_combined_services.py::test_fusion_handoff[account]	617.734
+combined	tests/test_combined_services.py::test_combined_services[game-pvp-order0]	616.100

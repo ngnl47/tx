@@ -153,6 +153,11 @@ func TestMeshUnaryAndGracefulStop(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
+			wait, leave := context.WithTimeout(ctx, 20*time.Millisecond)
+			defer leave()
+			if err := s.Drain(wait); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("调用仍在执行，排水却已返回 %v", err)
+			}
 			stopped := make(chan error, 1)
 			go func() { stopped <- s.Close() }()
 			// 监听器已关闭后，已执行的调用仍由 GracefulStop 等待。

@@ -31,7 +31,7 @@ func TestShutdownCallbackDeadlineAndRetry(t *testing.T) {
 				return ctx.Err()
 			}
 			mod := &cleanupTestCMod{id: "dependency", stop: func(context.Context) error { dependencyStops++; return nil }}
-			service := flushTestService{testService: testService{spec: Spec{Name: "game", Requires: []CModID{"dependency"}}}, flush: func(context.Context) error { return nil }}
+			service := flushTestService{testService: testService{spec: Spec{Name: "game"}, mods: []CMod{mod}}, flush: func(context.Context) error { return nil }}
 			switch phase {
 			case "service-flush":
 				service.flush = callback
@@ -41,7 +41,7 @@ func TestShutdownCallbackDeadlineAndRetry(t *testing.T) {
 				service.stop = callback
 			}
 			app, err := New(Config{AppID: "shutdown-deadline", Runtime: RuntimeConfig{Lifecycle: LifecycleConfig{DrainTimeout: 20 * time.Millisecond}}},
-				WithCMod(mod), WithService(service, testService{spec: Spec{Name: "stable"}, stop: func(context.Context) error { stableStops++; return nil }}))
+				WithService(service, testService{spec: Spec{Name: "stable"}, stop: func(context.Context) error { stableStops++; return nil }}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,9 +70,9 @@ func TestShutdownCallbackDeadlineAndRetry(t *testing.T) {
 // 已完成关闭的期限错误不表示工作仍在运行，不能无限保留依赖。
 func TestServiceStopFinalErrorReleasesDependencies(t *testing.T) {
 	var stopped bool
+	dependency := &cleanupTestCMod{id: "dependency", stop: func(context.Context) error { stopped = true; return nil }}
 	app, err := New(Config{AppID: "stop-final-error"},
-		WithCMod(&cleanupTestCMod{id: "dependency", stop: func(context.Context) error { stopped = true; return nil }}),
-		WithService(testService{spec: Spec{Name: "game", Requires: []CModID{"dependency"}}, stop: func(context.Context) error { return context.DeadlineExceeded }}))
+		WithService(testService{spec: Spec{Name: "game"}, mods: []CMod{dependency}, stop: func(context.Context) error { return context.DeadlineExceeded }}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -156,7 +156,7 @@ func (a *Actor) Submit(ctx context.Context, uid int64, route int32, input any, c
 	}
 	n := a.kind.node
 	r := n.request()
-	r.ctx, r.nid, r.uid, r.route = ctx, n.opts.ID, uid, route
+	r.ctx, r.nid, r.uid, r.route = n.bindContext(ctx), n.opts.ID, uid, route
 	r.method, r.input, r.complete = m, input, complete
 	if err := a.send(r, true); err != nil {
 		r.release()

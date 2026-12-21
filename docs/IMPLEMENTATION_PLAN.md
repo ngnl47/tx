@@ -1,8 +1,10 @@
 # 当前基线与后续验收计划
 
-**主线顺序**　[DA6 独立验收通过](#da6) → [U1～U5 目标模型与分批计划完成](#ubiquitous-language) → [SA 服务装配](#service-assembly) → [GD 集群通信](#communication-cutover) → [GW 标准玩家接入](#gateway-cutover)。
+**主线顺序**　[DA6 独立验收通过](#da6) → [U1～U5 目标模型与分批计划完成](#ubiquitous-language) → [SA 服务装配完成](#service-assembly) → [GD 集群通信](#communication-cutover) → [GW 标准玩家接入](#gateway-cutover)。
 
-`feature/domain-model` 已完成术语、目标模型、架构图和分批计划的文档收口。现行接入仍以 [DA6](#da6) 为准。下一步从 [SA1 装配契约](#service-assembly)开始，三个重构阶段均未实施。GD 指 Go net 单向投递、符合条件的静态直接准入与 gRPC Unary 组合，GW 指可复用的 Gateway 能力。
+`feature/service-assembly` 已按 [ADR 0006](adr/0006-service-assembly.md) 完成[声明式装配](#service-assembly)。[装配内核](#sa1-g)及 [SA2-A 服务声明](#sa-cutover)已接入[五服务和宿主夹具](design.md#cmod-lifecycle)。[SA2-B 实例资源与 SA2-C 入口绑定](#sa-cutover)已联合验收。[SA3-A 公开契约](#sa3-a)和 [SA3-B 任务模组迁移](#sa3-b)已完成。[SA4-A 启动准入](#sa4-a)、[SA4-B 统一关闭进度](#sa4-b)、[SA4-C 数据与交接](#sa4-c)与 [SA4-D 物理释放与直接终止](#sa4-d)已完成。[SA5 五服务正式制品联合验收](#sa5)已通过，分支交付复核完成。
+
+GD 指 Go net 单向投递、符合条件的静态直接准入与 gRPC Unary 组合，GW 指可复用的 Gateway 能力。
 
 2026-12-20 · **[DA6 无旧仓独立验收通过](acceptance/due-absorption-da6-20261220.md)**。五模块无旧依赖，271 项空目录生成及二次生成一致。普通 test 制品完成跨进程接入、退出与 600 秒跨 Game 自然回写。同步修正 txe2e 取证，普通和 race 各 1,214 项逐项相同。
 
@@ -288,7 +290,7 @@ ST0 为静态评审。ST1～ST5 先验证框架、存储与生成入口，ST6 �
 <a id="st6-local"></a>
 ### ST6 本机切换与回退（2026-12-14）
 
-- [应用装配](../../txgame/server/services/registration.go)使用 `NewCModFusionProcedure`。Role、Legion、存储探针分域，根内复用、跨请求重新加载。建角仍条件写 Mongo 并读回确认。debug/test/release 沿用延迟任务前缀隔离 Dirty。两次生成的 `server/gen/cmd`、`server/gen/data` 全部 173 个文件逐项同摘要，含 169 个 Go 文件、三份清单与一个占位文件。服务端全包编译通过。
+- [Game 声明](../../txgame/server/services/game/registration.go)按名称选取同步 Procedure。Role、Legion、存储探针分域，根内复用、跨请求重新加载。建角仍条件写 Mongo 并读回确认。debug/test/release 沿用延迟任务前缀隔离 Dirty。两次生成的 `server/gen/cmd`、`server/gen/data` 全部 173 个文件逐项同摘要，含 169 个 Go 文件、三份清单与一个占位文件。服务端全包编译通过。
 - [普通包实测](../../txe2e/evidence/st6-fusion-handoff-darwin-amd64.json)使用 [darwin/amd64 制品](../../txe2e/manifests/st6-base-darwin-amd64.json)。同角色换 Gate、换 Game 时 Mongo 仍为空背包、等级 0。新 Game 读回原奖励，以等级 1 升到 2，修订加一。等待 601.24 秒后在线核对 Mongo，停机复读一致，Dirty 为 0。六次进程启动均正常退出，四个隔离容器已回收。证据保留两次观察失败与对应构建。
 - [Go 专项](../../txgame/docs/acceptance/README.md#st6)覆盖建角、背包、升级、榜单、Submit 与真实 Actor 关闭。首次可靠任务验收等待 Ack 超时，发现探针在事务外直接保存。改用同步根后，重复请求不重复创建，真实 JetStream 与内部 RPC 分别核对 Redis 和 Mongo。
 - [切换与回退](../tests/fusion_indexed_test.go)在隔离 Redis、Mongo 上用同一条带子键的记录先跑无索引写入、排空和读回，再用索引模式修改，故意不发布首次 Save。空队列不改变 Mongo，Dirty 仍有一条。推进补漏游标和调度时间，核对写回、清脏和空队列，再切回无索引路径读、写并核对 Mongo。另验发布失败、进程退出补漏与写回期间新修改。该演练覆盖存储接口，没有混跑新旧写者。
@@ -1061,7 +1063,7 @@ go test -race -tags=tx_l2a -count=1 -timeout=150s -run "$cases" ./services/gate 
 
 | 验证项 | 本轮证据与处理 |
 | --- | --- |
-| 启动就绪 | [服务级 Node 测试](../server/node_test.go)观察到 Service.Start 内 Node 已登记 Work，`Admission.Enter` 仍返回 `ErrNotReady`。启动完成后允许进入，Drain 后拒绝。保留 Start 可使用 Node 的原契约。工作节点快照只能提名候选 |
+| 启动就绪 | L2 隔离验证时，Service.Start 内 Node 已登记 Work，`Admission.Enter` 仍返回 `ErrNotReady`。[SA4-A](#sa4-a) 已分开本地准备和对外公布。工作节点快照仍只用于提名候选 |
 | 存量访问 | 修正前 Busy 宿主在 Existing 和 PrepareGame 均被拒绝。专项版本的 `Authority` 沿用同服务 Work / Busy 宿主。Hang、Shut 和服务名不匹配均拒绝且保留原归属。Due 本地视图仍只检查端点可达性 |
 | 本地激活 | 快照中的 `TestEntitiesBusyKeepsOnlyActiveActors` 先复现无激活仍查询一次归属。专项版本在查询前和返回后用同一方法判断资格。Busy 可复用激活，冷准备直接拒绝。恢复 Work 后重新核对归属 |
 | 分组与新增 | 修正前默认组为空也会选中灰度节点，建房路径同样发生一次越组绑定尝试。专项版本共用 `Fleet.Pick`。仅匹配同服务、指定 `tx.fleet` 和 Work，空组无候选时不降级。组别不参与归属键 |
@@ -1094,7 +1096,7 @@ go test -race -tags=tx_l2a -count=1 -timeout=150s -run "$cases" ./services/gate 
 - 在 Redis 已写入、尚未激活时取消请求，夹具仅让已开始的绑定和最小激活在独立期限内收尾。两种方案均保留归属并激活一次，原业务执行 0 次，后续 Busy 存量访问成功。该结论限定在投递前的受控窗口，超时或结果未知不授权重投、改派或解绑。
 - 独立调用的落败方已经返回获胜 NID 时，获胜节点仍可处于 1 个在途、0 次激活。业务 Call 到达获胜者后仍经本地准备。L2-D 只恢复执行环境时，须由真实宿主确认指定 Role 可执行，不能凭返回地址更新 Gate 的准备记录。
 
-**验证边界。** 单进程、回环 gRPC、真实 Redis DB 13 与 etcd，随机前缀。使用生成的业务 RPC 和取证 Handler，启动窗口由 Admission 夹具控制。tx 的 `TestServiceNodeWorkBeforeAdmission` 普通与 race 单独通过。txgame 的 L2-C 普通 5 轮、race 3 轮和定向 vet 通过。与 L2-A、Gate、routing、建房及 duegame 关键用例联合普通及 race 各 1 轮通过，无标签普通对照通过。旧候选基线仍能复现。未切正式接线，未验证真实登录、任务消费、房间业务、跨进程发布或性能。
+**验证边界。** 单进程、回环 gRPC、真实 Redis DB 13 与 etcd，随机前缀。使用生成的业务 RPC 和取证 Handler，启动窗口由 Admission 夹具控制。当时的 `TestServiceNodeWorkBeforeAdmission` 普通与 race 单独通过。现行启动契约见 [TestServiceNodeWorkAfterAdmission](../server/node_test.go)。txgame 的 L2-C 普通 5 轮、race 3 轮和定向 vet 通过。与 L2-A、Gate、routing、建房及 duegame 关键用例联合普通及 race 各 1 轮通过，无标签普通对照通过。旧候选基线仍能复现。未切正式接线，未验证真实登录、任务消费、房间业务、跨进程发布或性能。
 
 在快照的 `txgame/server` 下复验隔离对照。
 
@@ -1428,19 +1430,176 @@ GW 标准玩家接入 如何按项目策略建立、恢复和结束会话
 - **范围。** 按 [EC-10](engineering-conventions.md#ec-10)判断交付阻塞。[L2](#l2) 的新增分配、摘流与原连接透明切换及[生命周期专项](#node-lifecycle)的故障退出策略继续暂停。[Actor 回收](#actor-residency)、[业务序列化](#protocol-serialization)和[云端容量](client-protocol-txbot-plan.md#lobby-capacity)独立排期。
 
 <a id="service-assembly"></a>
-## SA · 服务装配重构 · 下一阶段
+## SA · 服务装配重构
 
-**交付边界。** 以[实例独立装配](design.md#instance-assembly)替换[当前装配](adr/0005-due-absorption.md#assembly)。tx 管理生命周期，txgame 选择能力、传入项目策略。一个进程仍只有一套信号、Control RPC、观测出口和关闭协调，不能给每个子服务各跑一个完整 Server。
+**交付边界。** 以[实例独立装配](design.md#instance-assembly)替换[吸收阶段的装配](adr/0005-due-absorption.md#assembly)。tx 管理生命周期，txgame 选择能力、传入项目策略。一个进程仍只有一套信号、Control RPC、观测出口和关闭协调，不能给每个子服务各跑一个完整 Server。
+
+### SA1 首版实施与回归基线
+
+首版采用 A + O。A 指实例内显式强类型构造，O 指冻结选择后按依赖在前的顺序登记所有者。保留 [Host](../component/host.go) 的有序执行、回滚及释放能力和已有回归用例。下列记录保留当时的回归证据。首版公开装配方式已由 [SA2-A](#sa-cutover) 替换，现行接口见[公开装配](api-reference.md#public-cmod)。
+
+- [宿主回归](../component/host_test.go)覆盖启动前与回调期间取消、末项取消、回滚独立预算、逆序释放和超时续等。[公开接入](../server/cmod_owner_test.go)覆盖纯预检、仅实现 Start、部分取得资源后失败和未选中能力。[存储回归](../internal/framework/cmod_storage_lifecycle_test.go)要求工作实际退出后才能关闭连接。
+- 首批普通与 race 各通过 202 个顶层测试，子用例另计且清单一致。tx 覆盖 `component`、`lifecycle`、`internal/framework`、`server/...`，txgame 覆盖服务配置选择、Gate 注销失败和[进程写回](../../txgame/server/internal/writeback/process_shutdown_test.go)。使用专用 etcd、Redis 和 NATS JetStream。仅供父测试启动的 `TestJetStreamConsumerProcess` 不单独计入。五个 Go 模块完成测试编译，未重跑 DA6 集群验收。
+- [实例装配](../server/assembly.go)只构造选中的服务，选择能力同时取得强类型借用函数。项目资源在所属实例内按构造顺序登记，名称只用于判重和诊断。[宿主](../internal/framework/cmod_assembly.go)收齐选择后登记资源，移除 `Requires`、`After`、`component.Resolve` 和按名查找项目能力的入口。`ComponentSpec` 只描述所有者内部组件，不承担排序。
+- [顺序与授权](../server/assembly_test.go)覆盖未选 RPC、登记实际监听地址、间接依赖及跨服务借权。[WriteBack](../internal/framework/procedure_access_test.go)只覆盖同一执行器使用者直接选择的存储，晚选的存储仍先启动。生成操作的存储模式到执行时才确定，[运行时](../internal/framework/runtime_access_dynamic_test.go)按实例核验授权与关闭状态。进程 Setup 仍有全局视图。
+- [五服务接线](../../txgame/server/internal/app/registration_test.go)和 txgen 的宿主夹具已迁移。Gate 在自己的装配中转换邮箱配置，Login 和 Game 预检目录快照。复现并修复错误 TTL 被服务发现错误掩盖、缺少快照触发空指针的问题。
+- 本批针对性普通与 race 各通过 357 个顶层测试、185 个子用例，清单一致。专用 etcd、Redis、MongoDB 与 NATS JetStream 覆盖可选 RPC、单启和组合顺序、任务确认、排水与生成包的双 Game 存储连续性。正式服务及集成夹具用临时 Go overlay 替换测试依赖地址和库号。子进程入口 `TestNetworkCrashChild`、`TestJetStreamConsumerProcess` 不单独计入。五个 Go 模块测试编译通过，未重跑 DA6 集群验收。
+
+### SA1-A～F3 · 设计与隔离验证已完成
+
+首版要求项目逐项构造、登记并转交依赖。经开发者写法复核，改用[服务声明与实例依赖图](adr/0006-service-assembly.md)。项目定义可用模组，服务声明所需能力，宿主负责装配。保留以下隔离证据，并在对应正式批次转为回归。
+
+- **F1 声明与授权。** 外部工程验证强类型参数、依赖排序、同包私有视图、直接授权和实例隔离。存储与任务源使用探针。生成数据访问的动态授权归 SA1-G3、SA2，真实队列归 SA3。
+- **F2 启动与收尾。** 复现了 Service 尚未开放时本地 Actor 已能执行，以及任务回调超时后 Handler 仍在工作的窗口。候选宿主在真实 Redis、etcd、MongoDB 和 Control RPC 下验证了交接后强制终止。仅写退出凭证时，接管仍要等旧登记的租约到期。仅撤销登记时，缺少退出凭证会阻止改派。Fusion 以推进逻辑时间验证补漏与回写。Gate 角色释放失败用受控存储验证。以上均未覆盖五服务正式制品。
+- **F3 实施顺序。** 实例资源与原 SA4 的入口授权、全局回退和业务目录同批切换，避免资源已拆分却仍跨服务借权。SA4 集中验证启动、排水及交接。F3 评估时 [Control 的 Drained](../modules/control/lifecycle.go) 仅表示已接纳工作排空，后由 [SA4-C](#sa4-c) 扩展到业务交接完成。
+
+<a id="sa1-g"></a>
+### SA1-G · 声明式装配内核
 
 | 批次 | 工作 | 通过条件 |
 | --- | --- | --- |
-| SA1 声明与授权 | 以一个内置能力和一个项目自定义能力核对强类型构造与直接借用。由装配框架登记所有者，内部 Component 由父级管理 | 只校验选中实例所需配置，整体预检前不打开外部资源。重复登记、缺失直接依赖和越权借用可识别。仅在构造关系与阶段约束覆盖原语义后，移除重复的 Spec、Requires、After 与拓扑描述 |
-| SA2 资源作用域 | 各实例持有存储、Procedure、任务及业务状态，取消跨服务共享 EntityCache。需要旧 Cluster 的实例各自调用现有 [Config.Open](../modules/cluster/resources.go)，保留服务级 Node 及现行传输 | 验证部分启动失败的[逆序回滚](../internal/framework/cmod_host_test.go)、并发 Stop、后台任务实际退出与依赖最后释放。多实例的[健康读数](../metrics/health.go)不能相互覆盖，进程出口只初始化一次 |
-| SA3 自定义能力与消费入口 | 用审核 SDK、异步上报的小型夹具和真实 [TaskQueue](../internal/framework/cmod_tasks.go)检验同一生命周期。消费按需参与 Input 阶段，发布者无需消费者 | 业务就绪后才领任务，停领后等已领取的本地工作再关 Actor。复现[回调超时早于 Handler 退出](../internal/taskqueue/worker.go)的交错，验证依赖仍有效。上报在生产者结束后排空。保留 [JetStream 确认语义](deployment/jetstream-tasks.md)，消除宿主专用消费接线 |
-| SA4 实例接线 | 接收入口绑定目标实例的 Provider，移除[应用全局回退](../../txgame/server/internal/operation/process.go)和[共享业务目录](../../txgame/server/services/directory.go)，分开 Locator 配置与 Gate 私有配置 | 本地、远端、后台入口只取得本实例授权，期限、Trace、事务边界不丢失。Login、Game 分别拥有目录缓存，读取同一权威数据。连续启动不同配置无旧引用、错误订阅或重复关闭 |
-| SA5 五服务验收 | 按 [EC-02](engineering-conventions.md#ec-02)固定功能配置，补齐 Login、Gate、Game、Pvp、Sched 单启与组合的装配对照。系统场景复用 [Game 与 Pvp 合启](../../txe2e/tests/test_combined_services.py)和[有限调度](../../txe2e/tests/test_sched.py) | 依赖、授权与调用路径一致。移除必要依赖后，两种部署均能暴露错误，交换声明顺序不改变结果。Login 无 Actor 依赖，Gate 无隐藏 Node。核对已开工任务、Procedure、Flush、受控写回失败和跨 Game 持久化连续性 |
+| SA1-G1 公共契约与项目清单（已完成） | 在 [tx/cmod](../cmod/cmod.go) 定义内置与项目模组共用的公开契约。[server.Project.CMods](../server/builder.go) 保存可用定义，强类型 Options 直接交给 Factory | 项目可只用公开包定义、登记模组及绑定实例方法。清单可复用，登记不取得资源，不启动模组。保留现行服务启动路径 |
+| SA1-G2 实例依赖图（内核已完成） | 以选中服务为根，按 `Requires` 展开依赖，再应用 `Before`、`After`。区分显式参数、实例 Defaults 和框架缺省 | 仅解析所选实例需要的配置。未登记、重复、循环及参数冲突在取得资源前定位。排序和默认参数不启用模组、不授予访问权。启动日志可读出有效顺序、依赖及参数来源，隐藏配置值 |
+| SA1-G3 能力交付（内核已完成） | 同一份直接依赖生成 `CMods` 字段注入计划和 Provider 的动态权限，复用 Host 执行。只需启用模组时无需声明字段 | 字段必须有唯一、类型匹配且可用的导出。私有视图和关闭权不得泄露。移除 Game 对 Fusion 的直接授权后，即使 Procedure 间接启用 Fusion，生成代码也不能直接访问 Fusion |
 
-**SA 退出时的过渡边界。** [进程发现与发号所依赖的身份](../internal/framework/assembly.go)、[旧 RPC 监听与公布地址](../internal/framework/cmod_rpc.go)仍按现行部署接线。只向实例借出所需视图，保留现有 GID、NID、租约、绑定等待与退出确认，不扩充共享能力。此时只确认装配和业务资源隔离。对外登记及通信资源独占随 GD 一起验收。
+**2026-12-21 · SA1-G1 验证。** Go 1.27.0 下，`cmod`、`internal/assembly`、`component`、`lifecycle` 与 `server`、`internal/framework` 相关用例普通和 race 各 33 个顶层用例（含一个可执行示例）、17 个子用例，清单相同。六包通过 `go vet`。[定义测试](../internal/assembly/definition_test.go)验证参数与回调、独立构造、错误保留、定义快照及导出类型。[项目清单测试](../server/project_test.go)验证清单冲突和现行服务启动、关闭时不构造未选中模组。
+
+外部 Go 模块仅用公开 API 验证项目清单、实例回调和并发构建，普通 3 项、race 20 轮共 60 次通过。6 组编译反例分别覆盖参数和所有者缺少契约方法、导出接收者不匹配、回调签名错误、越界导入内部包及显式转换其他模组的导出。最后一项先复现误通过，改为保留接收者类型直至定义收录后再验证拒绝。仓内保留[公开示例](../cmod/example_test.go)。本批未切换正式服务、未验证按图注入或安全终止。
+
+**2026-12-21 · SA1-G2 验证。** [实例解析器](../internal/assembly/graph.go)只检查传入的服务声明，不构造所有者。[回归用例](../internal/assembly/graph_test.go)覆盖共享依赖的后到参数、仅生效层判重、并发实例隔离、稳定顺序和直接授权。未登记的排序目标报错，已登记但未启用的目标跳过。复现并修正了反向 Before 环诊断遗漏实际节点的问题。六包针对性普通与 race 各 43 个顶层用例（含一个可执行示例）、40 个子用例，清单一致。`go vet` 与 tx 全模块构建通过。
+
+另用临时 Go overlay 穷举四个模组全部启用时的 4,096 种无自环有向图，每条边轮换用 Requires、Before、After 表达。逐图枚举 24 种排列独立判断。普通与 race 每轮 12,288 次解析均符合预期，1,629 次有解、10,659 次拒绝环，26,064 项模组直接授权核对一致。该组数据不计入仓内用例数。
+
+另以临时用例从 `server.Project.New(...).Build()` 保存的清单并发解析 Game、Pvp、Login、Sched 四个实例声明，普通和 race 均通过。验证了清单快照、参数来源与授权隔离，未启动真实服务。[图输出验证](../internal/framework/cmod_graph_log_test.go)将同一计划交给现行控制台和 JSON 处理器，解码后均为一份[纯文本依赖图](design.md#assembly-graph)。SA1-G3 使用相同直接依赖匹配字段和生成运行时授权，SA2-A 接入所选实例的实际启动计划。
+
+**2026-12-21 · SA1-G3 验证。** [同一份直接依赖](design.md#assembly-delivery)约束服务字段和实例 Provider。模组按自己的直接依赖取得能力。[预检与启动](../internal/assembly/inject_test.go)覆盖同名导出按类型匹配、仅启用、同名实例隔离、工厂失败定位实际参数来源、空导出和逆序回滚。[所有权用例](../internal/assembly/ownership_test.go)验证同包模组按私有原类型借用，拒绝服务和跨包取得私有视图。复现并修正了 gRPC、Control 和 KCP 服务器经窄接口泄露停止权的问题。
+
+[联合测试](../internal/framework/runtime_access_plan_test.go)保留 Procedure 对 Fusion 的依赖，增删 Game 对 Fusion 的直接声明，核对静态字段与动态读写授权。另用临时 Go overlay 和独立 modfile 调用 txgame [生成的 GDRole](../../txgame/server/gen/data/gd_role_store.go)。无直接授权时 Snapshot、Find 和 Delete 均在访问存储前被拒绝。恢复授权后，事务外 Find 按既有语义返回 `txn.ErrProcedureRequired`。该项普通和 race 各通过一次，不计入仓内用例。
+
+Go 1.27.0 下六包针对性普通与 race 各通过 64 个顶层用例（含一个可执行示例）、80 个子用例，清单一致。新增装配与授权用例乱序 race 另跑 20 轮。六包 `go vet` 及 tx 全模块构建通过。验证未连接真实存储，未切换五服务启动和入口绑定。
+
+<a id="sa-cutover"></a>
+### SA2～SA5 · 正式切换与联合验收
+
+各批保留现有关闭与持久化保证。新接线通过对应验收后再移除旧路径，避免同一资源被重复启动或关闭。
+
+| 批次 | 工作 | 通过条件 |
+| --- | --- | --- |
+| SA2-A 服务声明（已完成） | 切换五服务和 txgen 宿主夹具，移除逐项装配闭包、ServiceFactory 和硬编码依赖。Build 只列服务，运行时选定实例后装配 | 未选服务的配置错误不影响单启。全部预检后再打开资源。启动日志逐实例输出实际使用的图，不重复解析。保留可选 RPC 地址公布、同步 Procedure 与独立 WriteBack 的不同依赖 |
+| SA2-B 实例资源（已与 SA2-C 联合验收） | 实例独占 Redis、Mongo、Fusion、Procedure、任务和业务状态，不跨服务共享 EntityCache。按需各自 [打开 Cluster](../modules/cluster/resources.go)，拆分 Locator 和 Gate 私有配置 | 验证[逆序回滚](../internal/framework/cmod_host_test.go)、并发关闭、依赖最后释放。各实例的[健康读数](../metrics/health.go)互不覆盖，进程出口只初始化一次 |
+| SA2-C 入口绑定（已完成） | [接收入口](design.md#instance-provider)绑定目标实例的 Provider。[操作入口](../../txgame/server/internal/operation/operation.go)移除进程能力回退，榜单在构造时传入[实例目录](../../txgame/server/services/directory.go) | 本地、远端和后台调用保留期限、Trace 与事务边界。Login、Game 独立缓存同一权威目录。更换配置连续启动后旧引用失效，无错误订阅或重复关闭 |
+| [SA3-A 自定义模组与主动输入](#sa3-a)（已完成） | 审核、上报和真实 JetStream 通过公开模组契约接入。验证 TaskStream、TaskPublisher 和 TaskConsumer 分开装配。消费和补漏由同一输入阶段管理 | 未直接声明不能借用。业务就绪后才领取，先停领再等待本地 Handler，随后排空 Actor、完成写回和上报。覆盖部分开放失败与超时续做 |
+| [SA3-B 任务接线切换与清理](#sa3-b)（已完成） | txgame 的[项目清单](../../txgame/server/internal/projectcmod/project.go)登记三个模组。Game 和发布示例独立声明，移除宿主专用接线、配置回填与取用接口。保持现有 YAML、信封及部署语义 | 未选服务不解析任务配置。验证仅发布、仅消费、组合部署及业务实例授权，复核真实 Role Call、Fusion、重交、死信、耗尽补漏与 [JetStream 确认](deployment/jetstream-tasks.md)。移除旧声明后重复 SA3-A 的退出与回滚验收 |
+| [SA4-A 启动准入](#sa4-a)（已完成） | [准备监听与本地执行](../internal/cluster/node/server.go)，放行业务后准备输入，整批公布 Work 后才主动领取 | 远端首次绑定、部分启动回滚、输入提交、两种 Gate 声明顺序及积压任务首投验证通过。移除 Gate 人工前移 |
+| [SA4-B 统一关闭](#sa4-b)（已完成） | Control、Run 与 Stop 共用关闭进度，区分运行信号、宿主根、关闭总期限和观察者的等待 | 先停领再等在途工作和任务实际结束。保留 Actor 关闭回调、Procedure 内部嵌套与已接纳 Submit。超时不释放依赖，已完成阶段不重复执行 |
+| [SA4-C 数据与交接](#sa4-c)（已完成） | 等待 Procedure 后完成 Service.Flush、模组排水、Gate 角色及 SID 退役、在途业务响应交付、正常退出证明及业务登记撤销。框架校验必需的收尾接线 | 写回失败、启动回滚、致命错误或部分实例交接均不得发布进程 Drained。核对失败注销后的权威登记和迟到解绑，控制口仍可应答 |
+| [SA4-D 物理释放](#sa4-d)（已完成） | 将可跳过的资源释放留给 Stop。验证正常关闭与收到 Drained 后直接终止两个分支 | 外部收到 Drained 后立即终止进程，独立客户端能接管、读回数据并恢复待写任务。正常 Stop 逆序释放，清理错误可追溯 |
+| [SA5 五服务验收](#sa5)（已通过） | 按 [EC-02](engineering-conventions.md#ec-02)固定配置，对照 Login、Gate、Game、Pvp、Sched 单启和组合。复用 [Game 与 Pvp 合启](../../txe2e/tests/test_combined_services.py)和[有限调度](../../txe2e/tests/test_sched.py) | 交换声明顺序不改变授权和调用路径，缺失必要依赖时两种部署均报错。Login 无 Actor 依赖，Gate 无隐藏 Node。同版制品复验真实接入、任务、关闭与交接，按[共用交付判断](#cutover-evidence)核对生成一致性和跨 Game 自然回写 |
+
+**2026-12-21 · SA2-A 验证。** [项目清单](../../txgame/server/internal/app/registrations.go)、[五服务选择](../../txgame/server/internal/app/registration_test.go)、[Actor 夹具](../../txgen/tests/fixture/cmd/host_test.go)和[双 Game 存储夹具](../../txgen/tests/testdata/fusion/procedure_test.go)已切换 `Spec.Requires + Instance`。未改协议、生成模板或正式生成产物。
+
+- [预检](../internal/assembly/prepare.go)仅处理选中实例，检查声明、工厂、服务参数和注入关系，所选模组都通过校验后才能启动。复现并修复未选 RPC、Pvp 的 KCP 超时阻断其他服务，以及 Gate 邮箱容量和水位错误被底层配置错误掩盖的问题。YAML 结构、公共业务快照及运营时区仍是项目构建条件。Locator 继续借用 Gate 邮箱 Redis 路由。
+- [宿主验证](../server/declared_test.go)复现并修复项目模组的 `Before` 未先于 RPC 监听、物理名泄露给配置选择、模组传入 WriteBack 被误判及写回缺少存储授权。组合部署合并有效顺序约束，冲突在资源启动前报告。同步 Procedure 连带启用 Fusion，独立 WriteBack 只借用[同一事务使用者](../internal/framework/procedure_access_test.go)直接声明的存储。静态注入和执行期授权共用实例计划。
+- Go 1.27.0 定向普通与 race 各通过 tx 295 个顶层用例和 175 个子项、txgame 127 个顶层用例和 79 个子项、txgen 8 个外层及 9 个临时生成包用例。同一仓库两轮清单一致。仅供父测试拉起的 `TestJetStreamConsumerProcess` 不作为独立用例计入。五个 Go 模块完成测试编译。
+- 使用独占 etcd、两份 Redis、MongoDB 和 JetStream。txgame 实网用例以临时 Go overlay 替换配置路径与探针地址，txgen 普通组用临时 overlay 消除嵌套命令固定的 race 参数。覆盖[监听与公布](../server/assembly_test.go)、[服务隔离和启动回滚](../../txgame/server/tests/integration/server_runtime_test.go)、Pvp 合启与分进程、[写回失败与重试](../../txgame/server/internal/writeback/process_shutdown_test.go)、[事务与最终写回顺序](../tests/kernel_shutdown_test.go)。未重跑 600 秒自然回写或正式制品验收。
+- 仍按进程持有部分内置资源，保留进程 Setup、业务入口回退及任务处理器接线。SA2-B 与 SA2-C 继续切分资源与入口，SA3 和 SA4 分别处理任务生命周期与安全终止。本次验证不能用于判定收到 Drained 后可直接结束进程。
+
+**2026-12-21 · SA2-B 验证。** [实例资源与进程协调](design.md#runtime-ownership)已分开。保持服务声明、项目模组清单和直接授权写法。配置回调每次只收到一个已选实例及其依赖闭包。
+
+- [整批预检](../server/instance_resources_test.go)覆盖配置串用、同一 WriteBack 被不同登记包装、共享进程参数冲突和后选实例参数错误。Procedure 异步参数或 Cluster 定位地址非法时，先选模组的启动次数从 1 降为 0。需要访问外部服务才能判断的失败仍走启动回滚。
+- [同址双服务](../tests/kernel_instances_test.go)各自打开 Cluster、Redis、Mongo、Fusion、Procedure 和 EntityCache。第二个服务 Init 或 Start 失败，在启动返回时检查两份资源均已回收。组合部署仅合并进程能力的顺序约束。Discovery、SessionID 和旧 RPC 监听按需共用，进程 Setup 不持有实例存储权限。
+- [排水](../server/service_node_shutdown_test.go)等待所有实例已接纳的事务，再做首个服务的最终 Flush。两份 WriteBack 各排空及释放一次，等待超时保留依赖。[JetStream](../modules/taskqueue/jetstream_tasks_test.go)验证发布与消费实例各自建连、发布方不领任务、已领取工作退出前不释放依赖。[健康和 Fusion 指标](api-reference.md#runtime-health-metrics)按进程汇总，不相互覆盖。
+- txgame 的 [Locator 选路](../../txgame/server/internal/config/framework.go)独立于 Gate 邮箱。自定义环境将 `runtime.cmods.cluster.locator.redisRoute` 指向原定位 Redis 的地址和库号。Login、Game 分别打开区服目录，读取同一权威数据。Mongo 路由表、生成元数据仍由项目提供，同一可写记录只归一个业务所有者。
+- Go 1.27.0 定向普通与 race 按包名和测试名去重，各通过 tx 400 个顶层用例和 197 个子项、txgame 146 个顶层用例和 104 个子项、txgen 8 个外层及 9 个临时生成包用例。两轮清单一致。子进程专用的 `TestJetStreamConsumerProcess` 不计入独立用例。五个 Go 模块完成测试编译。
+- 使用本轮独占的 etcd、两份 Redis、MongoDB 和 JetStream。txgame 实网组以临时 Go overlay 替换配置路径和探针地址，txgen 普通组以临时 overlay 去除嵌套命令固定的 race 参数。未重跑正式制品或 600 秒自然回写。Game 仍为旧入口登记本实例 Provider 和榜单目录，SA2-C 验证接收端绑定后再联合交付。此处不证明 Drained 后可立即结束进程。
+
+**2026-12-21 · SA2-B 与 SA2-C 联合验收。**
+
+- 先复现[本地冷激活、Mesh 和单向投递](../server/actor_provider_test.go)未取得目标实例授权、[共享 Unary RPC](../internal/framework/rpc_client_test.go)缺少登记方 Provider、[队列消费](../modules/taskqueue/jetstream_tasks_test.go)缺少消费方 Provider。修复后，单向入口从所属 Node 取得授权，远端在方法登记处绑定，本地在冷激活核验和执行前绑定。处理期限与 Trace 沿用各路径原有传播规则。
+- [本地调用](../internal/framework/runtime_access_test.go)复现了只换 Provider 仍能借用来源事务和缓存的问题。同实例沿用当前事务，跨实例隔离事务、显式缓存与对象使用期。框架不转移来源的锁、提交或释放责任。
+- [Game 操作入口](../../txgame/server/internal/operation/operation_test.go)不再向进程索取授权。[榜单](../../txgame/server/services/game/modules/rank_access_test.go)改为构造时接收目录。复现旧引用在重启后命中新目录，修复后验证独立查询、旧目录失效后的读写拒绝、资料订阅及重复关闭。
+- Go 1.27.0 定向普通和 race 按包名与测试名去重，两轮通过清单一致。tx 各 447 个顶层用例和 214 个子项，txgame 各 207 个顶层用例和 147 个子项，txgen 各 8 个外层和 9 个临时生成包用例。只供子进程执行的 `TestJetStreamConsumerProcess` 不单计。五个 Go 模块通过测试编译，tx 相关包和 txgame/server 通过 `go vet`。
+- 独占 etcd、两份 Redis、MongoDB 与 JetStream，验证组合部署、启动失败回滚、登录恢复、远端 Role 与队列写入 Fusion、Actor 排水及写回关闭。两项需指定镜像的 JetStream 恢复用例单独在临时容器补跑。txgame 实网组使用临时 Go overlay 指向隔离地址与配置，txgen 普通组用 overlay 移除嵌套命令固定的 race 参数。未重跑正式制品或 600 秒自然回写。任务拆分留给 SA3，`Drained` 后可直接退出的保证留给 SA4。
+
+<a id="sa3-a"></a>
+
+**2026-12-21 · SA3-A 自定义模组与主动输入。**
+
+- [ContentReview 和 Analytics](../tests/assembly_extensions_test.go) 使用本地规则与内存接收端代替外部 SDK 和上报平台。真实装配验证了强类型参数、直接依赖、按需注入、受管任务、Service.Flush 后排空和依赖逆序释放。去掉服务对 Analytics 的直接声明时，预检拒绝借用间接能力。
+- 先复现[未调度项目输入、关错阶段](../server/declared_input_test.go)、[开放后回滚时最终写回过早](../internal/framework/service_flush_test.go)和[消费回调超时后漏等 Handler](../internal/taskqueue/worker_test.go)。[宿主](../internal/framework/cmod_input.go)复用 `cmod.Input`，只按阶段协调，不再按任务类型启停。部分开放失败也要停领并收尾，等待失败保留 Actor 和依赖。独立用例实测仍可激活 Actor 并获得执行结果。
+- SA3-A 期间，[三模组声明](../modules/taskqueue/catalog.go)与当时的宿主入口共用同一份任务实现。SA3-B 已移除过渡入口。[真实发布与消费](../tests/assembly_tasks_test.go)使用不同服务实例。就绪前无拉取，正常完成才确认，超时后返回成功的任务保留待确认。普通消费、补漏、确认和连接管理留在任务适配器。项目回调若需要动态能力，由服务在自身入口绑定 Provider，不向所有输入交付服务权限。详见[阶段图](design.md#project-input)。
+- Go 1.27.0 定向普通和 race 按包名与用例名去重，各通过 tx 323 个顶层用例和 183 个子项，txgame 4 个顶层用例，两轮清单一致。仅供子进程执行的 `TestJetStreamConsumerProcess` 不单计。把两份项目接入测试复制到独立 Go 模块后，两轮各连续通过 3 次。tx 相关包通过 `go vet`。
+- 本轮独占 etcd、Redis、MongoDB 和 JetStream。补跑 Broker 重启及同机三副本主节点故障。txgame 通过临时 Go overlay 重定向隔离测试配置，验证现有声明的远端 Role 与任务写入 Fusion。未切换 txgame 正式声明，不代表 SA4 安全终止或 SA5 制品验收。
+
+<a id="sa3-b"></a>
+
+**2026-12-21 · SA3-B 任务接线切换与清理。**
+
+- [项目清单](../../txgame/server/internal/projectcmod/project.go)登记三个[任务模组](../modules/taskqueue/catalog.go)。[Game](../../txgame/server/services/game/registration.go)按已有 YAML 选择关闭、仅发布或仅消费，[发布示例](../../txgame/server/examples/task-demo/main.go)始终只声明发布。两者通过 `Defaults` 传递任务流参数。`ConsumerOptions.Timeout` 只保留时长字符串，选中消费后由[工厂](../modules/taskqueue/source.go)解析一次，普通消费与耗尽补漏共用正的 `time.Duration`。
+- 移除宿主内置任务模组、配置回填、专用取用接口和回调转接。Game 直接绑定处理器，核验任务、解码并发起 Role Call，由目标 Actor 绑定执行授权。宿主只协调通用[输入阶段](../internal/framework/cmod_input.go)。核对 `server` 的正式依赖闭包，不再引入任务包或 NATS 客户端。
+- [JetStream 闭环](../modules/taskqueue/jetstream_tasks_test.go)和[准备失败](../modules/taskqueue/task_startup_test.go)迁至公开装配入口。覆盖未就绪不领、临时错误重交、永久拒绝转死信、耗尽补漏、关闭超时保留连接、真实 Handler 退出与替代消费者续领。[双消费实例](../../txgame/server/services/tests/duegame/native_command_test.go)和[跨进程存储回读](../../txgame/server/services/tests/tasks/task_storage_test.go)分别验证生成 Role Call 的业务结果、任务确认和 Redis、MongoDB 数据。
+- 运行发布示例时复现重复添加 `storageProbe` 路由，修正[准备脚本](../../txgame/server/examples/task-demo/prepare.py)并补[回归](../../txgame/server/examples/task-demo/test_prepare.py)。使用同一份临时 debug 配置和独占依赖，先运行 task-demo 发布，再启动 Game 消费。MongoDB 回读 930002 的 `sa3b-final`，Game 收到 SIGTERM 后退出码为 0。
+- Go 1.27.0 定向普通与 race 各通过 tx 324 个顶层用例和 183 个子项、txgame/server 52 个顶层用例和 80 个子项。两轮清单一致。两仓全包测试编译、相关包 go vet 与脚本测试通过。真实 JetStream 覆盖 Broker 重启和同机三副本主节点故障。未验收跨物理机容灾、Drained 后直接终止、SA5 制品或 600 秒自然回写。
+
+<a id="sa4-a"></a>
+
+**2026-12-21 · SA4-A 启动准入。**
+
+- [启动回滚](../server/node_startup_test.go)先复现后续 Service.Start 或输入准备失败时，独立 Gate 定位方已在 Redis 建立首次归属，替代 Game 无法接管。现在 [Node](../internal/cluster/node/server.go) 先占用端口并准备本地执行，阻止提前 BindLocal。回滚释放两类监听，不登记 Hang 或正常退出证明，替代实例可直接取得同一 UID。
+- [宿主](../internal/framework/server.go)在全部服务启动、发号和业务准入开放、输入资源及进程登记准备完成后，用[一次 etcd 事务](../internal/cluster/registry/publication.go)公布同批 Node 与 Mesh。各实例保留独立租约和注销权。[实测](../internal/cluster/registry/publication_test.go)覆盖末项冲突、丢失成功回执和本机 Watch 滞后。提交后到达的取消走运行期关闭。自定义输入启动时同步 panic，先按运行期排水，只有安全收尾成功才确认退出，随后重抛。
+- [主动输入](../cmod/cmod.go)分为 `OpenInput(ctx) error` 打开资源和 `StartInput()` 启动领取。仅推迟 Work 会导致 [Game 积压任务](../../txgame/server/services/tests/tasks/task_storage_test.go)首投找不到宿主，靠第二次投递成功。改用 [Messages 和 Next](../internal/taskqueue/worker.go) 后，六轮跨进程复验每轮只投递一次，核对 ACK、远端 Role Call、Redis 与 MongoDB。[MaxDeliver=1](../modules/taskqueue/task_startup_test.go) 在准备和回滚后均保留待领任务。
+- txgame [按声明顺序启动](../../txgame/server/internal/app/selection_test.go)。[两种组合顺序](../../txgame/server/tests/integration/server_runtime_test.go)中末个服务启动期间首次建箱均被拒绝，就绪后同一请求成功。跨 Node Tell 先核对发送方的 Link 已发现目标，再一次投递，保留顺序与 Provider 检查。进程发现 Running、Node Work 和远端 Watch 到达各有时点。
+- Go 1.27.0 定向普通与 race 各通过 tx 315 个顶层用例、195 个子项，txgame 31 个顶层用例、75 个子项。按包名和测试名合并独立 Broker 故障用例并去重，两轮清单一致。六组关键启动与收尾用例另跑 race 各八轮。两仓全包测试编译、相关包 go vet 和差异检查通过。
+- 隔离 etcd、Redis、Redis Save、MongoDB 和 JetStream。使用临时配置副本验证 Login、建角、Gate 首次接入、原 SID 恢复、Game 和 Pvp 组合与分离运行。另验 Broker 重启和同机三副本失主恢复。
+
+**边界。** 组合部署的本批 Node 与 Mesh 须属于同一 etcd 集群。未验证提交回执与独立核验同时失联、跨物理机容灾或运行中迭代器的无损切换。服务发现变化后的目标侧分配资格留给生命周期专项。本批未验收 Drained 后直接终止、正式制品或 600 秒自然回写。
+
+<a id="sa4-b"></a>
+
+**2026-12-21 · SA4-B 统一关闭进度与期限。**
+
+- 复现 Control 先发时同一入口关闭准入三次，Stop 先发时控制口仍显示 Running，原排水回调尚未返回时 Run 已经释放依赖。[Server 统一登记排水](../internal/framework/drain.go)，移除独立控制面协调器及服务、输入各自的并发排水协调。保留[入口完成和完整关闭](design.md#shutdown-progress)两个结果。控制 RPC 与公开服务接口不变。
+- [运行信号、根、工作期限与等待](../internal/framework/shutdown_progress_test.go)分开验证。加入在途入口排水的完整关闭继承剩余预算。等待超时不取消原执行者。迟到的成功写回保留进度，下一轮再释放。外部 Stop 已取消根但未等完根任务时，Run 返回原错误，显式 Stop 才续做。八个并发关闭者共用首次写回失败，紧随其后的重试成功不覆盖旧结果。
+- [模组停领、等待、服务排水与退出确认](../internal/framework/stage_progress_test.go)逐项记录成功进度。[组件之间的取消](../component/host_test.go)暂停后续工作。保留 [Node 关闭回调和嵌套事务](../server/service_node_shutdown_test.go)、[已接纳 Submit、Fusion 写回与退出确认](../tests/kernel_shutdown_test.go)和 [JetStream 在途任务](../modules/taskqueue/jetstream_tasks_test.go)的既有顺序。
+- 注销检查曾与测试 Gate 共用 Watch。仅在临时测试副本中暂停 Watch，八组声明与选择顺序均读到旧快照，独立直读 etcd 均为零。[隔离测试 Gate 的登记客户端](../server/node_network_test.go)后，相同条件下 race 全部通过。未改变生产发现路径或放宽立即注销断言。
+- Go 1.27.0 定向普通与 race 每轮通过 tx 335 个顶层用例、183 个子项，txgame/server 11 个顶层用例、7 个子项。按包名和测试名核对两轮清单一致。九个新增关键用例另跑 race 各十二轮。使用独占 etcd、Redis、Redis Save、MongoDB 与 JetStream，验证[跨进程 Role 调用与任务写入](../../txgame/server/services/tests/tasks/task_storage_test.go)和[进程写回收尾](../../txgame/server/internal/writeback/process_shutdown_test.go)。两仓全包测试编译、相关包 go vet 与差异检查通过。
+
+**当时的边界。** SA4-B 的 Drained 只确认入口排水，业务交接、响应交付和正常退出证明由 [SA4-C](#sa4-c) 接续验证。本批未做 Broker 故障演练、SA5 制品验收或 600 秒自然回写。
+
+<a id="sa4-c"></a>
+
+**2026-12-21 · SA4-C 数据与业务交接。**
+
+- [先复现误报](../internal/framework/handoff_test.go)。只调用控制口 Drain 和 WaitDrained，最终写回执行零次就收到 DRAINED。并发 Stop 还会提前取消根，让正在返回的 WaitDrained 收到 EOF。[宿主](../internal/framework/drain.go)现将[业务收尾](../internal/framework/shutdown.go)移到发布前，按[统一关闭进度](design.md#shutdown-progress)继续未完成的工作。控制口保留至 Stop，等在途控制响应结束后才取消根。启动回滚也先关闭已启动的监听，回滚和致命退出不确认正常交接。
+- [真实 Fusion 收尾](../tests/kernel_shutdown_test.go)等待已开工 Actor 及已接纳 Submit，另验[排水期间的嵌套事务](../server/actor_call_test.go)。最终快照遇到 Redis WRONGTYPE 时保留原连接、登记及归属，不写退出证明。修复后只用 Drain 即可从独立连接核对快照、正常退出和成员撤销，正文修订不变，Dirty 和待执行 Save 各一条。Stop 后执行该任务，MongoDB 读回成功并清脏。Drained 不要求提前执行所有延迟回写。
+- [Gate](../../txgame/server/services/gate/registration.go)先关接入，再于 Flush 中[按代退役 SID 和角色](../modules/msgq/stop_test.go)、等在途解绑并[按剩余期限补做未完成的注销](../internal/cluster/gate/gate_test.go)。真实 WS 和 Redis 验证重启、换代与迟到清理。[Game](../../txgame/server/services/game/modules/internal/rank/profile_updates_test.go)停止订阅并排空已接纳更新。[Login HTTP](../../txgame/server/services/login/close_test.go)、[业务 RPC](../internal/framework/rpc_client_test.go)和 Mesh 等待在途响应交给传输层，不扩展客户端确认或普通 Tell 的语义。
+- [装配期核验](../internal/framework/cmod_assembly.go)必需的交接职责。[逐实例确认与注销](../internal/framework/cmod_host.go)分别记录成功进度，最后撤销进程业务登记。[部分交接失败](../internal/framework/stage_progress_test.go)不得发布进程 Drained。真实 etcd 验证[成员](../internal/cluster/registry/registry_test.go)与[进程身份](../modules/discovery/identity_integration_test.go)的条件注销、失败续做及新代保护。接管仍要求旧宿主缺席和正常退出证明同时成立。
+- Go 1.27.0 定向普通与 race 每轮通过 tx 486 个顶层用例、222 个子项，txgame/server 140 个顶层用例、110 个子项（含宿主 15 个和组合部署 5 个顶层用例）。Gate 崩溃子进程夹具由父用例启动，不单列。九个宿主关键用例及 Gate 注销续做另跑 race 各六轮。使用专用 etcd、Redis、Redis Save、MongoDB 和 JetStream，临时测试覆盖文件和配置副本仅用于隔离依赖。两仓全包测试编译、相关包 go vet 与差异检查通过。
+
+**验收边界。** 本批核对完整交接前后的外部状态与正常 Stop。[SA4-D](#sa4-d) 接续验证收到 Drained 后直接终止与跨进程接管。未做集群故障演练、SA5 五服务制品验收或 600 秒自然回写。
+
+<a id="sa4-d"></a>
+
+**2026-12-21 · SA4-D 物理释放与独立进程接管。**
+
+- [独立控制客户端与两代 Game](../tests/kernel_handoff_test.go)共用同一份测试制品，各自独立运行。父进程通过真实 gRPC 调用 Drain、WaitDrained。收到 DRAINED 后，一组立即向自己的旧子进程发送 SIGKILL 并核对终止信号，另一组通知它执行正常 Stop。两组均能从独立连接读到旧代最终快照、正常退出证明和原 UID 归属。进程及 Node 登记均已撤销，只有正常组执行了 Service.Stop。
+- [接管路径](../modules/actor/location/location.go)由新进程从原绑定出发，核对旧成员缺席与退出证明，按旧 NID 条件解绑并竞争首次绑定。新 Role Actor 从快照和 Fusion 读到旧 NID。新进程启动前 MongoDB 无该记录，Dirty 和 Save 各一条。测试类型的回写间隔为 3 秒，新宿主调度器自行领取原 Save。独立客户端从 MongoDB 读回旧 NID，热记录修订不变，Dirty 和 Save 状态清零。未改排期、加速时钟或由观察者执行任务。[缺失 Save 的补漏](../tests/fusion_indexed_test.go)沿用单独的运行时回归，区分两类证据。
+- [物理释放](../internal/framework/shutdown.go)复现服务关闭返回最终错误、后续 Setup 清理被取消时，下一轮重复汇总同一服务错误。全部服务结束后只移交一次结果。[正常 Stop 与续做](../internal/framework/lifecycle_retry_test.go)按服务逆序、[控制响应](../internal/framework/handoff_test.go)、根任务退出、Setup 逆序、模组逆序核对。暂缓项可重试，服务及模组最终错误各保留一次，不撤销 Drained。
+- Go 1.27.0 定向普通及 race 每轮通过 tx 490 个顶层用例、227 个子项，txgame/server 5 个顶层用例、5 个子项。两轮用例清单一致，跨进程对照另跑 race 两轮。使用专用 etcd、Redis、Redis Save、MongoDB 和 JetStream，覆盖[任务确认](../../txgame/server/services/tests/duegame/native_command_test.go)、[远端 Role 与 Fusion](../../txgame/server/services/tests/tasks/task_storage_test.go)和[写回失败后的退出结果](../../txgame/server/internal/writeback/process_shutdown_test.go)。两仓全包测试编译、相关包 go vet 及差异检查通过。
+
+**验收边界。** [框架宿主对照](design.md#shutdown-progress)证明上述路径收到 Drained 后可跳过剩余物理清理。只发出 Drain、超时或失联均不授予接管资格。正常发布仍保留 Stop 的清理结果。未覆盖宿主掉电、外部集群故障、五服务正式制品或 600 秒自然回写，后两项按 SA5 验收。
+
+<a id="sa5"></a>
+
+**2026-12-22 · [SA5 五服务正式制品联合验收通过](acceptance/service-assembly-sa5-20261222.md)。**
+
+- 五模块只读解析、编译和依赖整理检查通过。清理 txgen 不再使用的三项 NATS 间接依赖及对应校验和。271 项生成产物空目录导出和二次生成一致。
+- 同版普通 test 制品通过 15 项系统场景，覆盖五类服务单启、Game 与 Pvp 双序组合、真实接入、有限调度、房间与显式排水。独立启用 TaskQueue，正式 Game 首投即完成积压任务，分别核对确认与读回。补充测试宿主的五服双序合启和 15 个缺少直接依赖的反例。
+- 同一角色跨 Gate 与 Game 读回背包和等级，修订加一且保留原 600 秒排期。到期前保持 MongoDB 建角基线，自然回写后结算一次、清脏，停服后读数一致。普通和 race 各通过 604 个顶层用例，含子项各 975 项，逐项相同。
+
+**分支交付复核。** 已核对旧装配入口、五仓依赖和生成产物，未发现交付阻塞项。验收后仅修订文档与注释，对齐[启动与排水顺序、端点和发号权限](api-reference.md#服务发现)、[服务实例资源归属](../../txgame/docs/runtime.md#应用内部包职责)及[直接终止与正常关闭的证据边界](adr/0006-service-assembly.md#drained)。
+
+**SA 退出时的过渡边界。** [进程发现与发号所依赖的身份](../internal/framework/assembly.go)、[旧 RPC 监听与公布地址](../internal/framework/cmod_rpc.go)仍按现行部署接线。只向实例借出所需视图，保留现有 GID、NID、租约、绑定等待与退出确认。SA 验收现行通信下的装配、业务资源隔离与安全交接。对外登记模型和通信资源独占随 GD 验收，标准接入随 GW 验收。
 
 <a id="communication-cutover"></a>
 ## GD · 集群通信正式重构 · SA 验收后
@@ -1494,11 +1653,12 @@ GW 标准玩家接入 如何按项目策略建立、恢复和结束会话
 <a id="protocol-serialization"></a>
 ## 后续架构研判待办 · 跨语言通信协议与序列化
 
-**后续新开独立 feature 研判，暂未排期。** 评估是否替换 BON，Protobuf 为候选。此前 `feature/protobuf-client` 的[已保存进度](client-protocol-txbot-plan.md#目标基线与顺序)仅供参考。[GD](#communication-cutover) 可调整内部通信头与调用生成接线，业务正文序列化和客户端协议沿用现状。
+**后续新开独立 feature 研判，暂未排期。** 现阶段保留 BON，以其为现状基线。替代方案仅优先深入评估 MessagePack，是否替换由验证结果决定。CBOR、TDR、Avro、FlatBuffers 暂缓。[GD](#communication-cutover) 可调整内部通信头与调用生成接线，客户端协议与业务正文沿用现状。按 [ADR 0004](adr/0004-cluster-communication.md#wire) 分别判断客户端与集群内部正文的选择，业务正文字段不进入单向通信头。
 
-- **跨语言互通。** 从现有 TypeScript、Go 服务端、Go 客户端三套导出出发，评估 BON 的跨平台限制、各端生成与维护成本，以及未来 Node.js 节点参与集群通信的接入需求。
-- **Protobuf 字段编号。** 明确稳定编号由谁分配、在哪里保存、如何校验。比较显式声明与生成器管理的成本，用字段新增、重排、改名和删除验证编号稳定性、废弃编号防复用及新旧版本互通。
-- **决策依据。** 用同一组业务消息比较跨端编解码、协议演进与迁移成本，分别判断客户端协议和集群内部正文是否需要调整。遵循 [ADR 0004 的分层契约](adr/0004-cluster-communication.md#wire)，业务正文字段不进入单向通信头。
+- **历史对照。** 沿用 `feature/protobuf-client` 的[已保存进度](client-protocol-txbot-plan.md#目标基线与顺序)。P1 提供 Go ↔ TS 互通与 GD 转换开销证据，P2 覆盖客户端链路与 SID 回放。两者仅供历史对照，当前性能与集群内部协议须另行验证。
+- **声明与演进。** 保留 Go GD/Cmd 单一声明和 txgen 生成，避免另写 IDL、重复维护通信 DTO 或要求业务手工分配字段编号。跨格式比较字符串键、短键、数组位置与生成器管理的稳定映射。数组位置也是隐式编号。核对字段身份如何分配、保存与校验，验证新增、重排、改名、删除、废弃身份防复用及新旧端互通，不预设引入编号清单。
+- **实现与互通。** 将字段布局与 Go 反射、静态生成两种 MessagePack 接入方式分开评价。覆盖 Go 服务端与客户端、TypeScript、Node.js，后续纳入 C#/Unity。双向验证 int64 精度、数字 Map 键、空值、匿名字段、客户端私有字段隔离与缓冲所有权，明确各端可复用的库和仍需自研的适配。
+- **达标与择优。** 先核对各链路的互通与容量要求，再以减少自研编解码和跨端长期维护为主要收益，比较迁移、工具链及升级负担。用同一组 Pong、背包、排行榜等真实消息衡量 CPU、分配与 GC、完整下行字节，按相同流量和计费口径估算公网费用。BON 可复用字符串，普通 MessagePack 重复字段名可能放大集合消息，须实测完整帧并单列估算依据。
 
 <a id="actor-residency"></a>
 ## 后续架构研判待办 · Actor 自动回收与单节点容量管理

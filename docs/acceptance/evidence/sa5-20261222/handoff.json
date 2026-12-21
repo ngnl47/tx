@@ -1,0 +1,90 @@
+{
+  "dueAtMs": 1797869748782,
+  "firstRevision": "1971764320410252741",
+  "secondRevision": "1971764320410252742",
+  "cleanRevision": "1971764320410252742",
+  "handoff": [
+    {
+      "roleID": 100000000001,
+      "originServerID": 1001,
+      "level": 0,
+      "items": {}
+    }
+  ],
+  "lastReadBeforeDue": {
+    "startedAtMs": 1797869746281,
+    "readAtMs": 1797869747014,
+    "roles": [
+      {
+        "roleID": 100000000001,
+        "originServerID": 1001,
+        "level": 0,
+        "items": {}
+      }
+    ]
+  },
+  "readStartedAtMs": 1797869756426,
+  "readAtMs": 1797869757129,
+  "beforeStop": [
+    {
+      "roleID": 100000000001,
+      "originServerID": 1001,
+      "level": 2,
+      "items": {
+        "1": {
+          "itemId": 1,
+          "quantity": 1
+        }
+      }
+    }
+  ],
+  "afterStop": [
+    {
+      "roleID": 100000000001,
+      "originServerID": 1001,
+      "level": 2,
+      "items": {
+        "1": {
+          "itemId": 1,
+          "quantity": 1
+        }
+      }
+    }
+  ],
+  "dirtyAfterStop": 0,
+  "consumer": {
+    "dirty_candidates_total{age=\"20m_to_24h\"}": 0.0,
+    "dirty_candidates_total{age=\"ge_24h\"}": 0.0,
+    "dirty_expired_total": 0.0,
+    "dirty_last_expired_timestamp_seconds": 0.0,
+    "dirty_pages_total{result=\"error\"}": 0.0,
+    "dirty_pages_total{result=\"ok\"}": 2699.0,
+    "dirty_repair_total{result=\"error\"}": 0.0,
+    "dirty_repair_total{result=\"payload_restored\"}": 0.0,
+    "dirty_repair_total{result=\"scheduled\"}": 0.0,
+    "dirty_repair_total{result=\"unchanged\"}": 0.0,
+    "dirty_slots_completed_total": 2699.0,
+    "save_claimed_total": 1.0,
+    "save_confirm_total{result=\"confirmed\"}": 1.0,
+    "save_confirm_total{result=\"revision_changed\"}": 0.0,
+    "save_conflicts_total{reason=\"lock_timeout\"}": 0.0,
+    "save_conflicts_total{reason=\"version\"}": 0.0,
+    "save_handler_errors_total": 0.0,
+    "save_inflight": 0.0,
+    "save_missing_payload_total": 0.0,
+    "save_poll_errors_total": 0.0,
+    "save_poll_last_success_timestamp_seconds": 1797869756.0,
+    "save_publish_deferred_total": 0.0,
+    "save_publish_errors_total": 0.0,
+    "save_publish_expired_total": 0.0,
+    "save_publish_pending": 0.0,
+    "save_settlement_errors_total{stage=\"complete\"}": 0.0,
+    "save_settlement_errors_total{stage=\"followup\"}": 0.0,
+    "save_settlement_errors_total{stage=\"retry\"}": 0.0,
+    "save_settlements_total{result=\"complete\"}": 1.0,
+    "save_settlements_total{result=\"error\"}": 0.0,
+    "save_settlements_total{result=\"lease_lost\"}": 0.0,
+    "save_settlements_total{result=\"retry\"}": 0.0,
+    "source_available": 1.0
+  }
+}

@@ -166,9 +166,24 @@ type BroadcastResult struct {
 	Overflowed int
 }
 
+// ValidateLimits 检查邮箱容量及回收参数，不需要实例身份、租约或已打开的存储。
+func (options ServerOptions) ValidateLimits() error {
+	switch {
+	case options.MaxBacklogMessages <= 0:
+		return errors.New("maxBacklogMessages 必须为正数")
+	case options.MaxBacklogBytes < 0 || options.MaxTotalBacklogBytes < 0:
+		return errors.New("maxBacklogBytes 和 maxTotalBacklogBytes 不能为负数")
+	case options.OfflineTimeout < 0 || options.TerminateDeadSessionInterval < 0:
+		return errors.New("邮箱过期时间和回收间隔不能为负数")
+	case options.ReplayReclaimWatermark != 0 && (options.ReplayReclaimWatermark < 0 || options.ReplayReclaimWatermark >= options.MaxTotalBacklogBytes):
+		return errors.New("replayReclaimWatermark 必须为零或小于 maxTotalBacklogBytes 的正数")
+	}
+	return nil
+}
+
 // NewServer 创建一个有界的进程内会话邮箱。
 func NewServer(options ServerOptions) (*Server, error) {
-	if !validValue(options.InstanceID) || options.Store == nil || options.MaxBacklogMessages <= 0 || options.OfflineTimeout < 0 || options.TerminateDeadSessionInterval < 0 {
+	if !validValue(options.InstanceID) || options.Store == nil || options.ValidateLimits() != nil {
 		return nil, ErrInvalidServer
 	}
 	if options.OfflineTimeout == 0 {
@@ -176,9 +191,6 @@ func NewServer(options ServerOptions) (*Server, error) {
 	}
 	if options.MaxBacklogBytes == 0 {
 		options.MaxBacklogBytes = defaultMaxBacklogBytes
-	}
-	if options.MaxBacklogBytes < 0 || options.MaxTotalBacklogBytes < 0 {
-		return nil, ErrInvalidServer
 	}
 	if options.TerminateDeadSessionInterval == 0 {
 		options.TerminateDeadSessionInterval = defaultTerminateDeadSessionInterval
@@ -191,10 +203,7 @@ func NewServer(options ServerOptions) (*Server, error) {
 		leaseRefreshInterval = provider.leaseRefreshInterval()
 	}
 	var wake chan struct{}
-	if watermark := options.ReplayReclaimWatermark; watermark != 0 {
-		if watermark < 0 || watermark >= options.MaxTotalBacklogBytes {
-			return nil, ErrInvalidServer
-		}
+	if options.ReplayReclaimWatermark != 0 {
 		wake = make(chan struct{}, 1)
 	}
 	return &Server{
@@ -724,7 +733,7 @@ func (s *Server) BacklogSnapshot() (sessions, messages, bytes int) {
 }
 
 // TerminateDeadSessions 终止超过 OfflineTimeout 未产生客户端会话活动的本地 Session。
-// 即使 Redis 条件解绑失败，失活会话也会从本机移除，Redis TTL 会兜底清理旧 owner。
+// 常规解绑失败仍按原过期语义移除。维护被取消时，未确认的 SID 留给下一轮或 Stop 处理。
 func (s *Server) TerminateDeadSessions(ctx context.Context, now time.Time) (int, error) {
 	if s == nil {
 		return 0, ErrServerNil
@@ -739,6 +748,9 @@ func (s *Server) TerminateDeadSessions(ctx context.Context, now time.Time) (int,
 	removed := 0
 	var errs []error
 	for _, session := range sessions {
+		if err := ctx.Err(); err != nil {
+			return removed, errors.Join(errors.Join(errs...), err)
+		}
 		session.mu.Lock()
 		activityExpired := now.Sub(session.lastActivity) >= s.offlineTimeout
 		backlogExpired := session.downMsgs.expired(now, s.offlineTimeout)
@@ -753,7 +765,12 @@ func (s *Server) TerminateDeadSessions(ctx context.Context, now time.Time) (int,
 			ConnectionID: session.connectionID,
 			InstanceID:   s.instanceID,
 		}
-		_, err := s.terminateSessionLocked(ctx, session, binding)
+		_, err := s.store.Unbind(ctx, binding)
+		if err != nil && ctx.Err() != nil {
+			session.mu.Unlock()
+			return removed, errors.Join(errors.Join(errs...), err)
+		}
+		s.removeLocked(session)
 		session.mu.Unlock()
 		removed++
 		txlog.DebugContext(ctx, "msgq dead session terminated",

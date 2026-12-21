@@ -6,9 +6,9 @@
 
 - 生成接口统一显式 `ctx`，使用 `data.FindGD*(ctx, ...)` 和 `data.SnapshotGD*(ctx, ...)`，不增加第二套 db.FindGD*、Access 或可选 ctx 包装。
 - txgame 和生成器缺省均为 `data.entityCache: false`。关闭缓存时仍可按 `@transaction` 的 `domain` 声明[同步 Fusion 根](api-reference.md#fusion-procedure)。只有显式启用共享缓存才需要按 `@noEntityCache` 排除独占根。
-- tx 按私有实体描述与完整 RecordKey 管理唯一对象。键包含类型、存储归属和完整记录身份，不等同于 Actor ID；不同应用/后端不能错误共享对象。
+- tx 在服务实例内按私有实体描述与完整 RecordKey 管理唯一对象。键包含类型、存储归属和完整记录身份，不等同于 Actor ID；不同应用/后端不能错误共享对象。
 - 受管持久根必须声明现有事务锁能力，生成时检查。内嵌对象跟随根对象；排除缓存不改变其存储模式，也不强制独占数据使用 Procedure。
-- 同一存储身份不能因为多个子服务组合启动而出现两份受管对象。EntityCache 不负责跨进程 Actor 归属或分布式唯一性。
+- 每个服务实例独占缓存。项目为同一可写记录指定唯一所有者，其他服务通过该服务的接口访问。组合部署不能借用另一份缓存或接管待写数据。EntityCache 不负责跨实例归属。
 
 ## 访问路径
 

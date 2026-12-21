@@ -1,6 +1,6 @@
 # tx 目标模型与框架术语表
 
-本页是 [U4](IMPLEMENTATION_PLAN.md#ubiquitous-language) 的统一语言来源。先确定上下文，再用名称指明对象、谁负责它、它何时失效。图解见[服务装配与运行](design.md#model-evolution)，现行用法见 [API 参考](api-reference.md)。**目标模型尚未切换到运行时。** 表中的英文名用于描述职责，不要求逐个增加 Go 类型、CMod 或目录。
+本页是 [U4](IMPLEMENTATION_PLAN.md#ubiquitous-language) 的统一语言来源。先确定上下文，再用名称指明对象、谁负责它、它何时失效。图解见[服务装配与运行](design.md#model-evolution)，现行用法见 [API 参考](api-reference.md)。[声明式装配](adr/0006-service-assembly.md)和[实例授权](design.md#assembly-delivery)已接入正式服务。物理资源作用域与业务入口绑定仍按[分批计划](IMPLEMENTATION_PLAN.md#sa-cutover)切换。表中的英文名用于描述职责，不要求逐个增加 Go 类型、CMod 或目录。
 
 | 要回答的问题 | 查阅 |
 | --- | --- |
@@ -38,7 +38,7 @@
 
 **先判断谁需要协调生命周期。** 只在一个模块内使用的审核 SDK 可作为内部组件。若项目需要宿主统一管理 SDK 初始化与关闭，或异步上报器需要等生产者结束再排空，就可提供自定义 CMod。任务队列可同时提供发布能力和消费入口。宿主只协调通用阶段，重试、续期、死信和确认由[任务适配器](deployment/jetstream-tasks.md)处理。
 
-**按构造关系授权。** 使用者显式接收直接依赖的强类型视图。构造计划（讨论中的 `Plan`）只收集所选能力及其依赖，不打开外部资源，也不供业务在运行时查找对象。优先让构造参数表达依赖，保留必要的标识、重复登记检查与阶段约束。例如只借用 Fusion 的模块不能直接取得底层 Redis 客户端。参见[装配和收尾顺序](design.md#instance-lifetime)。
+**按直接依赖授权。** [现行装配](../server/assembly.go)使用[同一个实例计划](adr/0006-service-assembly.md#graph)，由服务的直接依赖同时决定强类型字段注入和执行期 Provider 权限。例如只借用 Fusion 的模块不能直接取得底层 Redis 客户端。模组定义可复用。项目模组各自构造，内置资源仍有进程共享范围。参见[装配和收尾顺序](design.md#instance-lifetime)。
 
 <a id="communication"></a>
 ## 发现、归属与通信
@@ -88,14 +88,14 @@
 <a id="names"></a>
 ## 旧称对照与命名
 
-同一概念沿用上表名称。离开所属上下文时写全限定词，如“服务实例”“Actor 实例”“业务房间”“玩家连接”“集群连接”。讨论拓扑时可口称“Game 节点”，正式模型写“Game 服务实例”。下表帮助阅读[迁入来源](due-fork-retention.md)及[当前装配](adr/0005-due-absorption.md#assembly)，不要求逐词替换旧代码。
+同一概念沿用上表名称。离开所属上下文时写全限定词，如“服务实例”“Actor 实例”“业务房间”“玩家连接”“集群连接”。讨论拓扑时可口称“Game 节点”，正式模型写“Game 服务实例”。下表帮助阅读[迁入来源](due-fork-retention.md)及[当前装配](design.md#runtime-ownership)，不要求逐词替换旧代码。
 
 | 现行名称或历史用法 | 在目标模型中如何理解 |
 | --- | --- |
-| [ServiceRegistration、ServiceSpec、server.Service](../server/service.go) | 前两者描述本地服务及工厂，后者承接实例的业务生命周期。发现记录才称 Registration |
-| [CModSpec、Requires、After、ComponentSpec](../server/cmod.go) | 当前用规格表达身份、直接依赖、顺序和内部拓扑。Requires 启用依赖，After 仅排序。构造关系能表达的依赖无需再维护公开依赖图，启动阶段约束仍须保留 |
-| [cmodHost](../internal/framework/cmod_host.go)、[CModContext](../server/cmod.go) | 前者驱动受管能力的生命周期，后者向能力提供装配视图。二者都属于装配机制，不形成一层管理其他 CMod 的基础 CMod |
-| [component.Component](../component/spec.go) | 现行 Host 调用的生命周期接口。与 CMod 内部具体组件分开理解，无需让每个内部对象向宿主注册 |
+| [ServiceRegistration、server.Service](../server/service.go) | 前者登记服务声明和本次运行的业务对象，后者承接实例的业务生命周期。发现记录才称 Registration |
+| [装配入口](../server/assembly.go)、[内部 CModSpec](../internal/framework/cmod.go) | 实例计划决定直接授权与注入，宿主据此登记资源所有者。内部规格只记录身份及组件诊断信息 |
+| [cmodHost](../internal/framework/cmod_host.go)、[cmod.Context](../cmod/cmod.go) | 前者协调生命周期，后者只向项目所有者提供启动上下文和自己的任务入口。两者都属于装配机制 |
+| [cmod.Module](../cmod/cmod.go)、[component.Starter](../component/spec.go) | 前者为项目模组启动契约，后者由资源宿主执行。只需父级管理的内部 Component 无需单独登记 |
 | [Node 运行时](../internal/cluster/node/node.go)、[CModNode](../server/cmod_node.go)、[actor.Node](../modules/actor/node.go) | 依次为现行内核、装配单元、借用视图。拓扑中的 Node 对应服务实例。身份、通信、Actor 执行和退出协调分别归所属对象，不能将三者整体改名为 ServiceInstance |
 | [discovery.Instance](../modules/discovery/directory.go)、[registry.ServiceInstance](../internal/cluster/registry/registry.go) | 前者描述当前进程，后者是成员登记。现行 InstanceID、GID、NID 分别标识进程、Gate、服务级 Node。txgame 当前用进程 InstanceID 作为 GID，二者职责仍然不同 |
 | [Cluster](../modules/cluster/resources.go)、[Link](../internal/cluster/link/)、[Mesh](../internal/cluster/mesh.go) | 当前资源集合、目标访问与 RPC 实现。目标由发现、定位、Messaging 和 RPC 承接各自职责。业务与生成契约无需感知独立 Mesh 分类、`mesh` 登记或 `direct://` 寻址 |

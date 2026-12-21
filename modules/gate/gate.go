@@ -3,9 +3,11 @@ package gate
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	"github.com/ngnl47/tx/component"
 	core "github.com/ngnl47/tx/internal/cluster"
 	native "github.com/ngnl47/tx/internal/cluster/gate"
 	"github.com/ngnl47/tx/internal/transport"
@@ -105,8 +107,23 @@ func New(o Options) (*Gate, error) {
 
 func (g *Gate) Start(ctx context.Context) error { return g.gate.Start(ctx) }
 func (g *Gate) Addr() string                    { return g.server.Addr() }
-func (g *Gate) Close() error                    { return g.gate.Close() }
-func (g *Gate) ConnectionCount() int64          { return g.gate.ConnectionCount() }
+
+// Close 使用 Gate 自身的登记超时关闭接入。
+func (g *Gate) Close() error {
+	return g.Shutdown(context.Background())
+}
+
+// Shutdown 将登记操作限制在宿主的剩余期限内，仍等待物理接入实际退出。
+// 返回 component.ErrStopDeferred 时需保留 Registry，后续调用只续做未完成的注销。
+func (g *Gate) Shutdown(ctx context.Context) error {
+	err := g.gate.Shutdown(ctx)
+	if errors.Is(err, native.ErrDeregistrationPending) {
+		return errors.Join(component.ErrStopDeferred, err)
+	}
+	return err
+}
+
+func (g *Gate) ConnectionCount() int64 { return g.gate.ConnectionCount() }
 
 // HasNode 表示本 Gate 当前可见该节点，不保证节点接纳后续业务。
 func (g *Gate) HasNode(id string) bool { return g.gate.HasNode(id) }

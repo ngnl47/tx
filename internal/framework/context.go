@@ -3,7 +3,6 @@ package framework
 import (
 	"context"
 	"errors"
-	"github.com/ngnl47/tx/modules/tasks"
 
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/meta"
@@ -38,7 +37,7 @@ type Storage interface {
 }
 
 // ModeStorage 是绑定到单一持久化模式的窄能力视图。
-// Reader 和 ChangeWriter 都拒绝跨模式访问，避免 L4 Service 越过 Requires 声明使用其他存储。
+// 读取固定走已授权的后端，通用变更写入另需核对类型的存储模式。
 type ModeStorage interface {
 	txmongo.DatabaseProvider
 	txstorage.VersionedDocumentReplacer
@@ -64,10 +63,8 @@ type Advanced interface {
 // Context 是传递给选中服务的稳定能力视图，并隔离资源所有权。
 // 它可以执行业务工作，但返回的模块契约均不包含进程启动或停止权限。
 type Context interface {
-	// RuntimeAccess 返回启动绑定使用的能力视图；nil 表示进程已启用能力，空切片表示未声明能力。
-	RuntimeAccess(string, []CModID) txruntime.Provider
-	// TaskQueue 返回持久任务发布入口，未启用时为 nil。
-	TaskQueue() tasks.Publisher
+	// RuntimeAccess 返回启动装配时为当前服务冻结的直接授权视图。
+	RuntimeAccess() txruntime.Provider
 	// AppID 返回当前应用的稳定集群标识。
 	AppID() string
 	// Instance 返回当前进程已经注册的实例快照。
@@ -78,7 +75,7 @@ type Context interface {
 	ReportFatal(error)
 	// Admission 返回当前进程的外部工作准入状态。
 	Admission() lifecycle.Admission
-	// Storage 返回框架管理的存储能力；服务未声明存储依赖时可能为 nil。
+	// Storage 供内置模组取得本实例已装配的存储能力。服务通过 StorageFor 选择直接取得的模式。
 	Storage() Storage
 	// StorageFor 返回绑定到单一持久化模式的窄存储能力；未装配时返回 nil。
 	StorageFor(meta.StorageMode) ModeStorage
@@ -91,13 +88,14 @@ type Context interface {
 	Transaction() txn.Executor
 	// SessionIDs 返回绑定当前 Discovery 运行身份的 SessionID 分配器；未启用时返回 nil。
 	SessionIDs() sessionid.Allocator
-	// HasCMod 判断能力模组是否进入本次启动闭包。
+	// HasCMod 判断服务是否直接取得能力，宿主按本次启动选择判断。
 	HasCMod(CModID) bool
 	// Advanced 返回受支持的专家级扩展面。
 	Advanced() Advanced
 }
 
 type serviceContext struct {
+	scope     *instanceRuntime
 	service   string
 	runtime   *runtime
 	admission lifecycle.Admission
@@ -106,25 +104,11 @@ type serviceContext struct {
 
 type cmodContext struct {
 	*serviceContext
-	server *Server
-	tasks  lifecycle.Tasks
+	tasks lifecycle.Tasks
 }
 
-func newCModContextWithTasks(server *Server, tasks lifecycle.Tasks) CModContext {
-	context := newCModContext(server).(*cmodContext)
-	context.tasks = tasks
-	return context
-}
-
-func (context *cmodContext) Tasks() lifecycle.Tasks {
-	if context != nil && context.tasks != nil {
-		return context.tasks
-	}
-	if context == nil || context.serviceContext == nil {
-		return nil
-	}
-	return context.serviceContext.Tasks()
-}
+// 预检没有所有者子任务，不能回退到整个进程的根任务。
+func (current *cmodContext) Tasks() lifecycle.Tasks { return current.tasks }
 
 func newServiceContext(runtime *runtime, admission lifecycle.Admission) Context {
 	return &serviceContext{runtime: runtime, admission: admission}
@@ -134,24 +118,23 @@ func newServiceContextWithTasks(runtime *runtime, admission lifecycle.Admission,
 	return &serviceContext{runtime: runtime, admission: admission, tasks: tasks}
 }
 
-func newCModContext(server *Server) CModContext {
+func newCModContext(server *Server) *cmodContext {
 	if server == nil {
 		return &cmodContext{}
 	}
 	return &cmodContext{
 		serviceContext: &serviceContext{runtime: server.runtime},
-		server:         server,
 	}
 }
 
 func (context *cmodContext) BindTransactionCommitParticipant(participant txn.CommitParticipant) error {
-	if context == nil || context.runtime == nil || context.runtime.transaction == nil {
+	if context == nil || context.scope == nil || context.scope.transaction == nil {
 		return errors.New("framework: transaction runtime is not configured")
 	}
-	if err := context.runtime.transaction.BindCommitParticipant(participant); err != nil {
+	if err := context.scope.transaction.BindCommitParticipant(participant); err != nil {
 		return err
 	}
-	context.runtime.commitParticipant = participant
+	context.scope.commitParticipant = participant
 	return nil
 }
 
@@ -187,24 +170,28 @@ func (service *serviceContext) Admission() lifecycle.Admission {
 }
 
 func (service *serviceContext) Storage() Storage {
-	if service == nil || service.runtime == nil || service.runtime.storage == nil {
+	if service == nil || service.service != "" || service.runtime == nil || service.runtime.accessClosed.Load() || service.scope == nil || service.scope.storage == nil {
 		return nil
 	}
-	return storageAccess{storage: service.runtime.storage}
+	return storageAccess{access: &runtimeAccess{runtime: service.runtime, scope: service.scope, direct: service.scope.selection.cmods.ids}}
 }
 
 func (service *serviceContext) StorageFor(mode meta.StorageMode) ModeStorage {
-	if service == nil || service.runtime == nil || service.runtime.storage == nil {
+	if service == nil || service.runtime == nil || service.scope == nil || service.scope.storage == nil || !service.HasCMod(storageCMod(mode)) {
 		return nil
 	}
-	return modeStorageAccess{storage: service.runtime.storage, mode: mode}
+	return modeStorageAccess{runtime: service.scope, mode: mode}
 }
 
 func (service *serviceContext) RPC() txrpc.Registrar {
 	if service == nil || service.runtime == nil || service.runtime.rpc == nil {
 		return nil
 	}
-	return rpcAccess{runtime: service.runtime}
+	access := rpcAccess{runtime: service.runtime}
+	if service.scope != nil {
+		access.provider = service.scope.provider
+	}
+	return access
 }
 
 func (service *serviceContext) Directory() discovery.Directory {
@@ -215,10 +202,10 @@ func (service *serviceContext) Directory() discovery.Directory {
 }
 
 func (service *serviceContext) Transaction() txn.Executor {
-	if service == nil || service.runtime == nil || service.runtime.transaction == nil {
+	if service == nil || service.runtime == nil || service.scope == nil || service.scope.transaction == nil {
 		return nil
 	}
-	return transactionAccess{runtime: service.runtime.transaction}
+	return transactionAccess{runtime: service.scope}
 }
 
 func (service *serviceContext) SessionIDs() sessionid.Allocator {
@@ -229,21 +216,28 @@ func (service *serviceContext) SessionIDs() sessionid.Allocator {
 }
 
 func (service *serviceContext) HasCMod(id CModID) bool {
-	return service != nil && service.runtime != nil && service.runtime.hasCMod(id)
+	if service == nil || service.runtime == nil || service.runtime.accessClosed.Load() {
+		return false
+	}
+	if service.service == "" {
+		if service.scope != nil {
+			return service.scope.selection.HasCMod(id)
+		}
+		return service.runtime.hasCMod(id)
+	}
+	p := service.runtime.serviceAccess[service.service]
+	if p == nil {
+		return false
+	}
+	_, ok := p.direct[id]
+	return ok
 }
 
 func (service *serviceContext) Advanced() Advanced {
 	if service == nil {
 		return nil
 	}
-	return advancedAccess{runtime: service.runtime}
-}
-
-func (service *serviceContext) TaskQueue() tasks.Publisher {
-	if service == nil || service.runtime == nil || service.runtime.taskQueue == nil {
-		return nil
-	}
-	return service.runtime.taskQueue
+	return advancedAccess{runtime: service.scope}
 }
 
 func (service *serviceContext) ReportFatal(err error) {

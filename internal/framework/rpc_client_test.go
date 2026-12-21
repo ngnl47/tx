@@ -2,17 +2,41 @@ package framework
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/ngnl47/tx/modules/discovery"
+	txruntime "github.com/ngnl47/tx/runtime"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
+
+type instanceHealth struct {
+	*health.Server
+	expected         txruntime.Provider
+	entered, release chan struct{}
+}
+
+func (s *instanceHealth) Check(ctx context.Context, req *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
+	if txruntime.ProviderFrom(ctx) != s.expected {
+		return nil, fmt.Errorf("共享 RPC 未使用登记服务的 Provider")
+	}
+	if req.Service == "blocked" {
+		close(s.entered)
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		req = &healthpb.HealthCheckRequest{}
+	}
+	return s.Server.Check(ctx, req)
+}
 
 // 进程级协议只需 RPC 和 Discovery，不借用 Actor 初始化或业务存储。
 func TestRegisteredControlEndpointWithoutActor(t *testing.T) {
@@ -22,11 +46,12 @@ func TestRegisteredControlEndpointWithoutActor(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
 	service := testService{
-		spec: Spec{Name: "query", Requires: []CModID{CModRPC, CModDiscovery}},
+		spec: Spec{Name: "query", Direct: []CModID{CModRPC, CModDiscovery}},
 		start: func(runtime Context) error {
 			return runtime.RPC().Register(func(registrar grpc.ServiceRegistrar) error {
-				healthpb.RegisterHealthServer(registrar, health.NewServer())
+				healthpb.RegisterHealthServer(registrar, &instanceHealth{Server: health.NewServer(), expected: runtime.RuntimeAccess(), entered: entered, release: release})
 				return nil
 			})
 		},
@@ -68,6 +93,37 @@ func TestRegisteredControlEndpointWithoutActor(t *testing.T) {
 	if _, err := client.Check(ctx, &healthpb.HealthCheckRequest{}); err != nil {
 		t.Fatal(err)
 	}
+	// 让请求跨越排水边界，直接读取 etcd，不使用本地 Watch 作为交接证明。
+	key := app.config.Discovery.Etcd.Prefix + "/instances/" + instance.ID
+	checkMember := func(want bool) {
+		t.Helper()
+		if _, found, err := app.discovery.client.Get(ctx, key); err != nil || found != want {
+			t.Fatalf("进程业务登记 found=%v want=%v err=%v", found, want, err)
+		}
+	}
+	checkMember(true)
+	done := make(chan error, 1)
+	go func() { _, e := client.Check(ctx, &healthpb.HealthCheckRequest{Service: "blocked"}); done <- e }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	short, leave := context.WithTimeout(ctx, 100*time.Millisecond)
+	err = app.Drain(short)
+	leave()
+	close(release)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("在途请求未结束就完成交接 %v", err)
+	}
+	if err = <-done; err != nil {
+		t.Fatalf("排水打断已接纳的响应 %v", err)
+	}
+	checkMember(true)
+	if err = app.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkMember(false)
 	if err := app.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -378,12 +378,7 @@ func (s *Server) terminateLogicalSession(ctx context.Context, roleID, sessionID 
 	if old.SessionID != sessionID {
 		return nil
 	}
-	next := old
-	next.SessionID = 0
-	next.Header = SessionHeader{}
-	next.Ready = false
-	next.Attached = false
-	if err := s.saveAdmission(ctx, roleID, old, next); err != nil {
+	if err := s.retireAdmission(ctx, roleID, old); err != nil {
 		return err
 	}
 	// 已确认旧连接关门，及时交还空角色；其他 Gate 可在本次退出返回后接入。
@@ -401,6 +396,11 @@ func (s *Server) terminateLogicalSession(ctx context.Context, roleID, sessionID 
 		s.retireRole(lease)
 	}
 	return nil
+}
+
+// 逻辑退出和正常关服都只撤销已核对的许可，保留票据水位防止重放。
+func (s *Server) retireAdmission(ctx context.Context, roleID int64, old AdmissionRecord) error {
+	return s.saveAdmission(ctx, roleID, old, AdmissionRecord{TicketOrder: old.TicketOrder, ExpiresAt: old.ExpiresAt})
 }
 
 // InspectSession 只读当前许可；不创建角色归属或会话。

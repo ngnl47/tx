@@ -19,9 +19,9 @@ type State uint8
 const (
 	// StateRunning 表示进程正常接收外部工作。
 	StateRunning State = iota + 1
-	// StateDraining 表示入口已封闭，正在等待已接纳工作完成。
+	// StateDraining 表示宿主正在关闭准入、排水或交接。
 	StateDraining
-	// StateDrained 表示已接受工作排空，不代表最终写回成功或可晋升槽位。
+	// StateDrained 表示全部实例已完成必要持久化和业务交接。物理资源由 Stop 释放。
 	StateDrained
 	// StateFailed 表示排水过程失败，Error 保存原因。
 	StateFailed

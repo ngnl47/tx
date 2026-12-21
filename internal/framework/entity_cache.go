@@ -2,16 +2,21 @@ package framework
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/txn"
 	"github.com/ngnl47/tx/modules/writeback"
 )
 
-// EntityCache 按首次生成查询创建，多个子服务 Provider 共用当前应用的对象身份。
+// EntityCache 按首次生成查询创建，对象身份只在当前服务实例内复用。
 func (p *runtimeAccess) EntityCache() (*entitycache.Access, error) {
 	p.requireOpen()
-	r := p.runtime
+	r := p.scope
+	if r == nil {
+		return nil, fmt.Errorf("framework: %s 没有服务实例，不能取得 EntityCache", p.service)
+	}
 	r.entityCacheMu.Lock()
 	defer r.entityCacheMu.Unlock()
 	if r.entityCacheClosed {
@@ -54,7 +59,7 @@ func (p *runtimeAccess) EntityCache() (*entitycache.Access, error) {
 }
 
 // stopEntityCacheManagement 与惰性创建共用状态锁；停止管理不撤销排水中的业务能力。
-func (r *runtime) stopEntityCacheManagement(ctx context.Context, final bool) error {
+func (r *instanceRuntime) stopEntityCacheManagement(ctx context.Context, final bool) error {
 	r.entityCacheMu.Lock()
 	r.entityCacheDraining = true
 	r.entityCacheClosed = r.entityCacheClosed || final
@@ -67,4 +72,14 @@ func (r *runtime) stopEntityCacheManagement(ctx context.Context, final bool) err
 		return cache.CloseManagement(ctx)
 	}
 	return cache.DrainManagement(ctx)
+}
+
+func (r *runtime) stopEntityCacheManagement(ctx context.Context, final bool) error {
+	var errs []error
+	for _, inst := range r.instances {
+		if err := inst.stopEntityCacheManagement(ctx, final); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

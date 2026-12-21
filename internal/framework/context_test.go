@@ -29,13 +29,11 @@ func TestServiceContextExposesCModsWithoutLifecycleOwnership(t *testing.T) {
 	root := lifecycle.NewWaitGroupContext(context.Background())
 	ingress := lifecycle.NewIngress(root)
 	runtime := &runtime{
-		config:      Config{AppID: "context-test"},
-		lifecycle:   root,
-		storage:     &storageRuntime{},
-		rpc:         &txrpc.Host{},
-		transaction: &txn.Runtime{},
-		directory:   discovery.NewServiceDirectory(),
-		instance:    discovery.Instance{ID: "game-1", Services: []string{"game"}, Endpoint: "127.0.0.1:9000", Status: discovery.StatusRunning},
+		config:    Config{AppID: "context-test"},
+		lifecycle: root,
+		rpc:       &txrpc.Host{},
+		directory: discovery.NewServiceDirectory(),
+		instance:  discovery.Instance{ID: "game-1", Services: []string{"game"}, Endpoint: "127.0.0.1:9000", Status: discovery.StatusRunning},
 		selectedCMods: map[CModID]struct{}{
 			CModRedisStorage: {},
 			CModRPC:          {},
@@ -43,7 +41,10 @@ func TestServiceContextExposesCModsWithoutLifecycleOwnership(t *testing.T) {
 			CModProcedure:    {},
 		},
 	}
-	serviceContext := newServiceContext(runtime, ingress)
+	scope := fixtureInstance(runtime)
+	scope.storage = &storageRuntime{}
+	scope.transaction = &txn.Runtime{}
+	serviceContext := &serviceContext{runtime: runtime, scope: scope, admission: ingress}
 
 	if got := serviceContext.AppID(); got != "context-test" {
 		t.Fatalf("AppID() = %q", got)
@@ -77,8 +78,10 @@ func TestServiceContextExposesCModsWithoutLifecycleOwnership(t *testing.T) {
 }
 
 func TestAdvancedContextKeepsSharedResourceOwnershipPrivate(t *testing.T) {
-	runtime := &runtime{storage: &storageRuntime{}}
-	advanced := newServiceContext(runtime, nil).Advanced()
+	r := &runtime{}
+	scope := fixtureInstance(r)
+	scope.storage = &storageRuntime{}
+	advanced := (&serviceContext{runtime: r, scope: scope}).Advanced()
 	if advanced == nil || advanced.Redis() == nil {
 		t.Fatal("Advanced().Redis() = nil")
 	}
@@ -88,7 +91,7 @@ func TestAdvancedContextKeepsSharedResourceOwnershipPrivate(t *testing.T) {
 }
 
 func TestModeStorageRejectsWriterForDifferentMode(t *testing.T) {
-	storage := modeStorageAccess{storage: &storageRuntime{}, mode: meta.StorageModeRedis}
+	storage := modeStorageAccess{runtime: &instanceRuntime{runtime: &runtime{}, storage: &storageRuntime{}}, mode: meta.StorageModeRedis}
 	err := storage.ChangeWriter().ApplyChangesWithOptions(
 		context.Background(),
 		meta.TypeSpec{Storage: meta.StorageSpec{Mode: meta.StorageModeMongo}},
@@ -109,7 +112,7 @@ func TestModeStorageRejectsWriterForDifferentMode(t *testing.T) {
 }
 
 func TestModeStorageKeepsMongoAtomicCapabilitiesInsideMongoMode(t *testing.T) {
-	storage := modeStorageAccess{storage: &storageRuntime{}, mode: meta.StorageModeRedis}
+	storage := modeStorageAccess{runtime: &instanceRuntime{runtime: &runtime{}, storage: &storageRuntime{}}, mode: meta.StorageModeRedis}
 	if _, _, err := storage.FindDocument(context.Background(), meta.TypeSpec{}, int64(1), txmongo.Filter{Field: "accountId", Value: int64(42)}); err == nil {
 		t.Fatal("Mongo query through Redis storage capability succeeded")
 	}
@@ -129,7 +132,8 @@ func TestModeStorageKeepsMongoAtomicCapabilitiesInsideMongoMode(t *testing.T) {
 }
 
 func TestCModContextBindsTransactionCommitParticipantWithoutExposingBusinessContext(t *testing.T) {
-	runtime := &runtime{transaction: txn.NewRuntime()}
+	runtime := &runtime{}
+	fixtureInstance(runtime).transaction = txn.NewRuntime()
 	service := newServiceContext(runtime, nil)
 	if _, ok := any(service).(interface {
 		BindTransactionCommitParticipant(txn.CommitParticipant) error
@@ -137,7 +141,7 @@ func TestCModContextBindsTransactionCommitParticipantWithoutExposingBusinessCont
 		t.Fatal("business Context exposes transaction commit participant binding")
 	}
 
-	mod := newCModContext(&Server{runtime: runtime})
+	mod := fixtureContext(&Server{runtime: runtime})
 	if err := mod.BindTransactionCommitParticipant(contextCommitParticipant{}); err != nil {
 		t.Fatalf("BindTransactionCommitParticipant returned error: %v", err)
 	}

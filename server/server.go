@@ -8,7 +8,7 @@ import (
 	"github.com/ngnl47/tx/lifecycle"
 )
 
-// Server 持有 进程的能力与服务生命周期。
+// Server 持有进程的能力与服务生命周期。
 type Server struct {
 	kernel *framework.Server
 }
@@ -34,7 +34,8 @@ func (server *Server) Run(ctx context.Context, options RunOptions) error {
 }
 
 // Drain 关闭服务外部准入，排空已领取的可靠任务，再关闭 Actor 准入并等待已接纳工作完成。
-// 等待本进程 Actor、服务任务和原 Hook；不执行最终事务排水、写回或资源释放。
+// 等待在途响应、事务、最终写回及业务身份交接。成功时仍保留控制口与物理释放所需资源。
+// 与控制口、Run、Stop 共用业务排水和交接。加入已有排水时，ctx 只限制本次等待。
 // 启动过程中返回 lifecycle.ErrNotReady，启动成功后可重新发起。完整关闭使用 Stop。
 func (server *Server) Drain(ctx context.Context) error {
 	if server == nil || server.kernel == nil {
@@ -43,9 +44,10 @@ func (server *Server) Drain(ctx context.Context) error {
 	return server.kernel.Drain(ctx)
 }
 
-// Stop 执行排水、任务退出、必要写回与资源释放；正常收尾成功后条件释放本实例槽位。
+// Stop 发起或接续业务交接，随后释放服务、控制口、根任务和模组资源。
 // 常规排水、写回或任务退出尚未完成时保留所需资源并返回错误，允许再次调用。
-// 本次调用各阶段共用调用方期限与 DrainTimeout 中较早的期限。
+// 发起关闭时各阶段共用调用方期限与 DrainTimeout 中较早的期限。
+// 接续正在执行的业务排水时沿用剩余预算，加入已有完整关闭只等待该轮结果。
 // ctx 取消不证明后台工作已经退出；进程关闭编排使用 Run。
 func (server *Server) Stop(ctx context.Context) error {
 	if server == nil || server.kernel == nil {

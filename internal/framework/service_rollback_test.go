@@ -19,10 +19,10 @@ func TestServiceRollbackRetainsFinalErrorAcrossDeferredCleanup(t *testing.T) {
 	finishTask := func() { taskOnce.Do(func() { close(releaseTask) }) }
 	var pendingReleased bool
 	var finalStops, pendingStops, dependencyStops int
+	dependency := &cleanupTestCMod{id: "dependency", stop: func(context.Context) error { dependencyStops++; return nil }}
 	app, err := New(Config{AppID: "service-rollback", Runtime: RuntimeConfig{Lifecycle: LifecycleConfig{DrainTimeout: 20 * time.Millisecond}}},
-		WithCMod(&cleanupTestCMod{id: "dependency", stop: func(context.Context) error { dependencyStops++; return nil }}),
 		WithService(
-			testService{spec: Spec{Name: "pending", Requires: []CModID{"dependency"}}, stop: func(context.Context) error {
+			testService{spec: Spec{Name: "pending"}, mods: []CMod{dependency}, stop: func(context.Context) error {
 				pendingStops++
 				if !pendingReleased {
 					return component.ErrStopDeferred

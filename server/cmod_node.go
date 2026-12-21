@@ -13,8 +13,6 @@ import (
 	"github.com/ngnl47/tx/modules/actor"
 )
 
-func nodeCModID(service string) CModID { return CModID(string(CModNode) + ":" + service) }
-
 type nodeCMod struct {
 	service     string
 	cluster     *clusterCMod
@@ -23,16 +21,16 @@ type nodeCMod struct {
 	shutdownErr error
 }
 
-func (mod *nodeCMod) Spec() CModSpec {
-	return CModSpec{ID: nodeCModID(mod.service), Requires: []CModID{CModCluster}}
+func (mod *nodeCMod) Spec() framework.CModSpec {
+	return framework.CModSpec{ID: toFrameworkCModID(CModNode)}
 }
 
-func (mod *nodeCMod) Start(runtime CModContext) error {
+func (mod *nodeCMod) Start(runtime framework.CModContext) error {
 	id := ServiceNodeID(runtime.Instance().ID, mod.service)
 	if runtime.Instance().ID == "" {
 		id = rand.Text()
 	}
-	r := runtime.CModCluster()
+	r := mod.cluster.owner.Resources
 	var failure func(string)
 	if mod.cluster.failures != nil {
 		failure = mod.cluster.failures(mod.service)
@@ -41,7 +39,7 @@ func (mod *nodeCMod) Start(runtime CModContext) error {
 	mod.node = node.New(node.Options{
 		ID: id, Name: mod.service, Address: listen.Node, MeshAddress: listen.Mesh,
 		Registry: core.Registry(r), Locator: core.Locator(r), Mesh: core.ClientMesh(r),
-		ServerOptions: core.ServerOptions(r), Codec: core.Codec(r),
+		ServerOptions: core.ServerOptions(r), Codec: core.Codec(r), BindContext: runtime.BindService,
 		Failure: failure, Unmarshal: mod.cluster.unmarshal, Release: r.IsReleaseMode(),
 	})
 	mod.view = mod.node.View()
@@ -49,7 +47,21 @@ func (mod *nodeCMod) Start(runtime CModContext) error {
 	return nil
 }
 
-func (mod *nodeCMod) Open(ctx context.Context) error { return mod.node.Start(ctx) }
+func (mod *nodeCMod) Open(ctx context.Context) error { return mod.node.Prepare(ctx) }
+
+// 只有选中实例的内置 Node 参加同一批公布。项目模组无需实现额外生命周期。
+func publishNodes(ctx context.Context, selected []framework.Service) error {
+	var nodes []*node.Node
+	for _, svc := range selected {
+		if m := svc.(*serviceAdapter).view.node; m != nil {
+			nodes = append(nodes, m.node)
+		}
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+	return node.Publish(ctx, nodes...)
+}
 
 // Hang 的登记结果通过 ShutdownError 汇总。本地准入已封闭，不能让一次登记失败挡住写回。
 func (mod *nodeCMod) Quiesce(context.Context) error {
@@ -71,11 +83,16 @@ func (mod *nodeCMod) WaitQuiesced(ctx context.Context) error {
 	return ctx.Err()
 }
 
+func (mod *nodeCMod) DrainResponses(ctx context.Context) error {
+	return mod.node.DrainResponses(ctx)
+}
+
 func (mod *nodeCMod) ConfirmExit(ctx context.Context) error {
-	if mod.view == nil {
-		return nil
-	}
 	return mod.cluster.owner.ConfirmExit(ctx, mod.view.ID())
+}
+
+func (mod *nodeCMod) Deregister(ctx context.Context) error {
+	return mod.node.Deregister(ctx)
 }
 
 func (mod *nodeCMod) Stop(ctx context.Context) error {

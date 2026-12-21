@@ -243,8 +243,90 @@ func TestDeregisterReturnsUnconfirmedRemoval(t *testing.T) {
 	readBack(t, ctx, raw, ns, nil)
 }
 
+func TestDeregisterRetriesUnconfirmedRemoval(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ns := fmt.Sprintf("tx-retry-%d", time.Now().UnixNano())
+	raw := client(t)
+	r := backend(t, client(t), ns)
+	m := member("A", "draining")
+	if err := r.Register(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	for i := 1; i <= 2; i++ {
+		err := r.Deregister(stopped, m)
+		readBack(t, ctx, raw, ns, map[string]string{"A": "draining"})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("第 %d 次注销未确认却返回 %v", i, err)
+		}
+	}
+	if err := r.Deregister(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	readBack(t, ctx, raw, ns, nil)
+}
+
+func TestLateDeregisterPreservesNewLease(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ns := fmt.Sprintf("tx-generation-%d", time.Now().UnixNano())
+	raw := client(t)
+	old, next := backend(t, client(t), ns), backend(t, client(t), ns)
+	m := member("A", "draining")
+	if err := old.Register(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Register(ctx, member("A", "running")); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Deregister(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	readBack(t, ctx, raw, ns, map[string]string{"A": "running"})
+}
+
+// Hang 已写入，但回执和当次补偿都失败。注销不能只根据上次确认的 Work 租约宣告完成。
+func TestDeregisterAfterLostUpdateReply(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ns := fmt.Sprintf("tx-lost-update-%d", time.Now().UnixNano())
+	raw := client(t)
+	var blocked atomic.Bool
+	failure := errors.New("测试丢失更新回执并阻断租约撤销")
+	interceptor := grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, call grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		if blocked.Load() && strings.HasSuffix(method, "/LeaseRevoke") {
+			return failure
+		}
+		err := call(ctx, method, req, reply, cc, opts...)
+		if blocked.Load() && err == nil && strings.HasSuffix(method, "/Put") {
+			return failure
+		}
+		return err
+	})
+	r := backend(t, client(t, interceptor), ns)
+	if err := r.Register(ctx, member("A", "work")); err != nil {
+		t.Fatal(err)
+	}
+	blocked.Store(true)
+	m := member("A", "hang")
+	if err := r.Register(ctx, m); !errors.Is(err, failure) {
+		t.Fatalf("未丢失更新回执 %v", err)
+	}
+	readBack(t, ctx, raw, ns, map[string]string{"A": "hang"})
+	if err := r.Deregister(ctx, m); !errors.Is(err, failure) {
+		t.Fatalf("补偿仍失败时不能确认注销 %v", err)
+	}
+	blocked.Store(false)
+	if err := r.Deregister(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	readBack(t, ctx, raw, ns, nil)
+}
+
 func TestDeregisterEitherOperationConfirmsRemoval(t *testing.T) {
-	for _, suffix := range []string{"/DeleteRange", "/LeaseRevoke"} {
+	for _, suffix := range []string{"/Txn", "/LeaseRevoke"} {
 		t.Run(strings.TrimPrefix(suffix, "/"), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()

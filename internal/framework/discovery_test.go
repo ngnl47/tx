@@ -41,8 +41,8 @@ func TestDiscoveryAutomaticIdentityWithEtcd(t *testing.T) {
 		t.Skip("set TX_ETCD_ENDPOINT to run the etcd integration test")
 	}
 	prefix := fmt.Sprintf("/tx/tests/framework-identity-%d", time.Now().UnixNano())
-	first := newDiscoveryIdentityTestServer(t, endpoint, prefix, "127.0.0.1:9101", testService{spec: Spec{Name: "game", Requires: []CModID{CModDiscovery}}})
-	second := newDiscoveryIdentityTestServer(t, endpoint, prefix, "127.0.0.1:9102", testService{spec: Spec{Name: "game", Requires: []CModID{CModDiscovery}}})
+	first := newDiscoveryIdentityTestServer(t, endpoint, prefix, "127.0.0.1:9101", testService{spec: Spec{Name: "game", Direct: []CModID{CModDiscovery}}})
+	second := newDiscoveryIdentityTestServer(t, endpoint, prefix, "127.0.0.1:9102", testService{spec: Spec{Name: "game", Direct: []CModID{CModDiscovery}}})
 	if err := first.Start(t.Context(), RunOptions{Services: []string{"game"}, InstanceEndpoint: "127.0.0.1:9101"}); err != nil {
 		t.Fatalf("start first server: %v", err)
 	}
@@ -84,14 +84,14 @@ func TestDiscoveryAutomaticIdentityIsSharedByServicesWithEtcd(t *testing.T) {
 	var firstID, secondID string
 	server := newDiscoveryIdentityTestServer(t, endpoint, fmt.Sprintf("/tx/tests/framework-shared-identity-%d", time.Now().UnixNano()), "127.0.0.1:9103",
 		testService{
-			spec: Spec{Name: "game", Requires: []CModID{CModDiscovery}},
+			spec: Spec{Name: "game", Direct: []CModID{CModDiscovery}},
 			start: func(ctx Context) error {
 				firstID = ctx.Instance().ID
 				return nil
 			},
 		},
 		testService{
-			spec: Spec{Name: "login", Requires: []CModID{CModDiscovery}},
+			spec: Spec{Name: "login", Direct: []CModID{CModDiscovery}},
 			start: func(ctx Context) error {
 				secondID = ctx.Instance().ID
 				return nil
@@ -129,7 +129,7 @@ func TestDiscoveryObservationFailureRollsBack(t *testing.T) {
 	}
 	failure := errors.New("观测启动失败")
 	server := newDiscoveryIdentityTestServer(t, endpoint, fmt.Sprintf("/tx/tests/framework-observe-%d", time.Now().UnixNano()), "127.0.0.1:9104",
-		testService{spec: Spec{Name: "game", Requires: []CModID{CModDiscovery}}, start: func(Context) error {
+		testService{spec: Spec{Name: "game", Direct: []CModID{CModDiscovery}}, start: func(Context) error {
 			t.Error("观测失败后仍启动服务")
 			return nil
 		}})

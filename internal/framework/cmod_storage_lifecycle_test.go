@@ -88,40 +88,42 @@ func testFusionRollback(t *testing.T, indexed bool) {
 	failure := errors.New("后续模组启动失败")
 	var redisClient redis.Cmdable
 	var mongoClient *mongo.Client
-	graph := cmodGraph{ordered: []CMod{
-		server.redisCMod(), server.mongoCMod(), server.fusionCMod(),
-		&builtInCMod{spec: CModSpec{ID: "failure", Requires: []CModID{CModFusionStorage}}, start: func(CModContext) error {
+	inst := fixtureInstance(server.runtime)
+	mods := []CMod{
+		inst.redisCMod(), inst.mongoCMod(), inst.fusionCMod(),
+		&builtInCMod{spec: CModSpec{ID: "failure"}, start: func(CModContext) error {
 			select {
 			case <-workerEntered:
 			case <-time.After(time.Second):
 				return errors.New("Fusion 未领取既有 Redis 回写任务")
 			}
 			var err error
-			redisClient, err = server.runtime.storage.RedisClient("fusion")
+			redisClient, err = inst.storage.RedisClient("fusion")
 			if err != nil {
 				return err
 			}
-			database, err := server.runtime.storage.MongoDatabase(t.Context(), "fusion", int64(7))
+			database, err := inst.storage.MongoDatabase(t.Context(), "fusion", int64(7))
 			if err != nil {
 				return err
 			}
 			mongoClient = database.Client()
 			return failure
 		}},
-	}}
-	server.runtime.selectedCMods = newCModSelection(graph.IDs()...).ids
-	host := newCModHost(t.Context(), newCModContext(server), graph)
+	}
+	server.runtime.selectedCMods = newCModSelection(CModRedisStorage, CModMongoStorage, CModFusionStorage, "failure").ids
+	inst.selection.cmods.ids = server.runtime.selectedCMods
+	host := newCModHost(server, mods)
 	t.Cleanup(func() {
 		release()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		_ = host.stop(ctx)
+		_ = host.Stop(ctx)
 		if err := root.CancelAndWait(ctx); err != nil {
 			t.Errorf("清理后台任务: %v", err)
 		}
 	})
 
-	err := host.start()
+	err := host.Start(t.Context())
 	if !errors.Is(err, failure) {
 		t.Fatalf("启动错误 = %v，期望后续模组失败", err)
 	}
@@ -142,7 +144,7 @@ func testFusionRollback(t *testing.T, indexed bool) {
 	release()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if err := host.stop(ctx); err != nil {
+	if err := host.Stop(ctx); err != nil {
 		t.Fatalf("worker 退出后重试回滚: %v", err)
 	}
 	checkSource(false)

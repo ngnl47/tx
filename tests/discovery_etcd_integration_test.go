@@ -2,7 +2,6 @@ package tests
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
 	"os"
@@ -11,9 +10,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ngnl47/tx/internal/framework"
-
+	"github.com/ngnl47/tx/cmod"
 	"github.com/ngnl47/tx/modules/discovery"
+	txserver "github.com/ngnl47/tx/server"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
@@ -139,18 +138,19 @@ func TestFrameworkDiscoveryAutomaticIdentityAssignsDistinctInstanceIDs(t *testin
 		t.Skip("set TX_ETCD_ENDPOINT to run the etcd integration test")
 	}
 	prefix := uniqueDiscoveryPrefix(t, "framework-auto-identity")
-	first := newFrameworkDiscoveryServer(t, endpoint, prefix, "127.0.0.1:9101", &frameworkDiscoveryIdentityService{name: "game"})
-	second := newFrameworkDiscoveryServer(t, endpoint, prefix, "127.0.0.1:9102", &frameworkDiscoveryIdentityService{name: "game"})
-	if err := first.Start(t.Context(), framework.RunOptions{Services: []string{"game"}, InstanceEndpoint: "127.0.0.1:9101"}); err != nil {
+	firstGame, secondGame := &frameworkDiscoveryIdentityService{name: "game"}, &frameworkDiscoveryIdentityService{name: "game"}
+	first := newFrameworkDiscoveryServer(t, endpoint, prefix, "127.0.0.1:9101", firstGame)
+	second := newFrameworkDiscoveryServer(t, endpoint, prefix, "127.0.0.1:9102", secondGame)
+	if err := first.Start(t.Context(), txserver.RunOptions{Services: []string{"game"}, InstanceEndpoint: "127.0.0.1:9101"}); err != nil {
 		t.Fatalf("start first framework server: %v", err)
 	}
 	t.Cleanup(func() { _ = first.Stop(context.Background()) })
-	if err := second.Start(t.Context(), framework.RunOptions{Services: []string{"game"}, InstanceEndpoint: "127.0.0.1:9102"}); err != nil {
+	if err := second.Start(t.Context(), txserver.RunOptions{Services: []string{"game"}, InstanceEndpoint: "127.0.0.1:9102"}); err != nil {
 		t.Fatalf("start second framework server: %v", err)
 	}
 	t.Cleanup(func() { _ = second.Stop(context.Background()) })
-	firstID := first.Context().Instance().ID
-	secondID := second.Context().Instance().ID
+	firstID := firstGame.instanceID
+	secondID := secondGame.instanceID
 	assertGeneratedInstanceIDShape(t, firstID, "txgame")
 	assertGeneratedInstanceIDShape(t, secondID, "txgame")
 	if firstID == "" || secondID == "" {
@@ -169,7 +169,7 @@ func TestFrameworkDiscoveryAutomaticIdentityIsSharedAcrossServices(t *testing.T)
 	first := &frameworkDiscoveryIdentityService{name: "game"}
 	second := &frameworkDiscoveryIdentityService{name: "login"}
 	server := newFrameworkDiscoveryServer(t, endpoint, uniqueDiscoveryPrefix(t, "framework-shared-identity"), "127.0.0.1:9103", first, second)
-	if err := server.Start(t.Context(), framework.RunOptions{Services: []string{"game", "login"}, InstanceEndpoint: "127.0.0.1:9103"}); err != nil {
+	if err := server.Start(t.Context(), txserver.RunOptions{Services: []string{"game", "login"}, InstanceEndpoint: "127.0.0.1:9103"}); err != nil {
 		t.Fatalf("start framework server: %v", err)
 	}
 	t.Cleanup(func() { _ = server.Stop(context.Background()) })
@@ -280,29 +280,26 @@ type frameworkDiscoveryIdentityService struct {
 	instanceID string
 }
 
-func (service *frameworkDiscoveryIdentityService) Spec() framework.Spec {
-	return framework.Spec{Name: service.name, Requires: []framework.CModID{framework.CModDiscovery}}
-}
-
-func (service *frameworkDiscoveryIdentityService) Init(ctx framework.Context) error {
-	service.instanceID = ctx.Instance().ID
+func (service *frameworkDiscoveryIdentityService) Init(ctx context.Context) error {
+	service.instanceID = txserver.ServiceContext(ctx).Instance().ID
 	return nil
 }
 
-func newFrameworkDiscoveryServer(t *testing.T, endpoint, prefix, instanceEndpoint string, services ...framework.Service) *framework.Server {
+func newFrameworkDiscoveryServer(t *testing.T, endpoint, prefix, instanceEndpoint string, services ...*frameworkDiscoveryIdentityService) *txserver.Server {
 	t.Helper()
-	server, err := framework.New(
-		framework.Config{
-			AppID: "txgame",
-			Discovery: framework.DiscoveryConfig{Etcd: discovery.EtcdConfig{
-				Endpoints:   []string{endpoint},
-				Prefix:      prefix,
-				LeaseTTL:    2 * time.Second,
-				DialTimeout: time.Second,
-			}},
-		},
-		framework.WithService(services...),
-	)
+	builder := txserver.New(txserver.Config{
+		AppID: "txgame",
+		Discovery: txserver.DiscoveryConfig{Etcd: discovery.EtcdConfig{
+			Endpoints: []string{endpoint}, Prefix: prefix, LeaseTTL: 2 * time.Second, DialTimeout: time.Second,
+		}},
+	})
+	for _, s := range services {
+		builder.Services(txserver.ServiceRegistration{
+			Spec:     txserver.ServiceSpec{Name: s.name, Requires: []cmod.Requirement{cmod.Require("discovery")}},
+			Instance: s,
+		})
+	}
+	server, err := builder.Build()
 	if err != nil {
 		t.Fatalf("new framework server for %s: %v", instanceEndpoint, err)
 	}

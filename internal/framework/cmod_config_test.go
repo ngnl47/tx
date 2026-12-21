@@ -1,44 +1,36 @@
 package framework
 
 import (
-	"context"
+	"errors"
 	"slices"
 	"testing"
 )
 
-func TestCModConfigProviderReceivesResolvedDependencyClosure(t *testing.T) {
-	const (
-		root CModID = "test-root"
-		leaf CModID = "test-leaf"
-	)
+func TestCModConfigProviderReceivesOnlySelectedOwners(t *testing.T) {
 	var selected AssemblySelection
-	app, err := New(
-		Config{AppID: "cmod-config-test"},
-		WithCMod(
-			&builtInCMod{spec: CModSpec{ID: leaf}},
-			&builtInCMod{spec: CModSpec{ID: root, Requires: []CModID{leaf}}},
-		),
+	stop := errors.New("配置预检结束")
+	app, err := New(Config{AppID: "cmod-config-test"},
 		WithCModConfigProvider(func(selection AssemblySelection) (Config, error) {
 			selected = selection
-			return Config{AppID: "cmod-config-test"}, nil
+			return Config{}, stop
 		}),
-		WithService(testService{spec: Spec{Name: "test", Requires: []CModID{root}}}),
+		WithService(testService{spec: Spec{Name: "login", Direct: []CModID{CModSessionID}}},
+			testService{spec: Spec{Name: "game", Direct: []CModID{CModFusionStorage}}}),
 	)
 	if err != nil {
-		t.Fatalf("New returned error: %v", err)
+		t.Fatal(err)
 	}
 	if selected.CModIDs() != nil || selected.ServiceNames() != nil {
-		t.Fatalf("provider ran before Start: %#v", selected)
+		t.Fatalf("启动前已调用配置转换器 %v", selected)
 	}
-	if err := app.Start(context.Background(), RunOptions{Services: []string{"test"}}); err != nil {
-		t.Fatalf("Start returned error: %v", err)
+	if err := app.Start(t.Context(), RunOptions{Services: []string{"login"}}); !errors.Is(err, stop) {
+		t.Fatalf("配置预检错误 = %v", err)
 	}
-	t.Cleanup(func() { _ = app.Stop(context.Background()) })
-	if want := []CModID{leaf, root}; !slices.Equal(selected.CModIDs(), want) {
-		t.Fatalf("selected CMods = %v, want %v", selected.CModIDs(), want)
+	if want := []CModID{CModDiscovery, CModSessionID}; !slices.Equal(selected.CModIDs(), want) {
+		t.Fatalf("能力集合 = %v，期望 %v", selected.CModIDs(), want)
 	}
-	if want := []string{"test"}; !slices.Equal(selected.ServiceNames(), want) {
-		t.Fatalf("selected services = %v, want %v", selected.ServiceNames(), want)
+	if !slices.Equal(selected.ServiceNames(), []string{"login"}) {
+		t.Fatalf("服务集合 = %v", selected.ServiceNames())
 	}
 }
 

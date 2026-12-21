@@ -7,27 +7,17 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/ngnl47/tx/internal/assembly"
 	framework "github.com/ngnl47/tx/internal/framework"
 )
 
-// ServiceSpec 声明可选服务的稳定身份和能力依赖。
-type ServiceSpec struct {
-	// Name 是启动参数和服务发现中使用的稳定 L4 服务名。
-	Name string
-	// Requires 声明服务直接使用的 CMod，构造前由框架递归启用依赖并按拓扑启动。
-	// Context 只允许取得显式声明的能力；间接依赖已启动不代表服务可以直接访问。
-	Requires []CModID
-}
+// ServiceSpec 以服务为根声明直接依赖和本实例的默认参数。
+type ServiceSpec = assembly.ServiceSpec
 
-// ServiceFactory 在依赖 CMod 准备完成后构造服务实例。
-type ServiceFactory func(Context) (Service, error)
-
-// ServiceRegistration 组合服务的静态规格和延迟构造工厂。
+// ServiceRegistration 绑定本次启动的纯业务实例。仅为被选中的服务预检和注入能力。
 type ServiceRegistration struct {
-	// Spec 描述服务身份和直接能力依赖。
-	Spec ServiceSpec
-	// Factory 在所有依赖 CMod 准备完成后构造服务实例。
-	Factory ServiceFactory
+	Spec     ServiceSpec
+	Instance Service
 }
 
 // Service 是由 Server 托管的 L4 运行单元。
@@ -53,74 +43,72 @@ type ServiceStopper interface {
 }
 
 type serviceAdapter struct {
-	cluster      *clusterCMod
-	node         *nodeCMod
 	registration ServiceRegistration
-	instance     Service
+	catalog      assembly.Catalog
+	cluster      *clusterCMod
+	defaults     []assembly.Requirement
+	plan         *assembly.Plan
+	prepared     *assembly.Prepared
+	source, view contextView
 }
 
-func (adapter *serviceAdapter) Spec() framework.Spec {
-	return framework.Spec{
-		Name:     adapter.registration.Spec.Name,
-		Requires: adapter.requirements(),
+func (a *serviceAdapter) Spec() framework.Spec {
+	if a.plan != nil {
+		return framework.ResolvedSpec(a.plan)
 	}
+	return framework.Spec{Name: a.registration.Spec.Name}
 }
 
-// requirements 将公开能力名映射到该服务的资源实例，业务仍声明 CModNode。
-func (adapter *serviceAdapter) requirements() []framework.CModID {
-	ids := toFrameworkCModIDs(adapter.registration.Spec.Requires)
-	for i, id := range ids {
-		if id == framework.CModID(CModNode) {
-			ids[i] = framework.CModID(nodeCModID(adapter.registration.Spec.Name))
-		}
+// BindResources 仅让内置模组的导出方法访问已选资源。业务入口使用独立的直接授权视图。
+func (a *serviceAdapter) BindResources(runtime framework.Context) {
+	a.plan, a.catalog, a.defaults = nil, nil, nil
+	a.source = contextView{kernel: runtime, cluster: a.cluster, node: a.view.node, setup: true, owner: "builtin"}
+}
+
+type serviceContextKey struct{}
+
+// ServiceContext 在 Service.Init 中取得本实例的身份、任务和准入视图。
+// 静态能力由 CMods 字段取得，生成数据操作直接使用 Init 的上下文。
+func ServiceContext(ctx context.Context) Context {
+	runtime, ok := ctx.Value(serviceContextKey{}).(Context)
+	if !ok {
+		panic(framework.CapabilityError{Err: errors.New("server: 需要 Service.Init 的上下文")})
 	}
-	return ids
+	return runtime
 }
 
 func (adapter *serviceAdapter) Init(runtime framework.Context) (err error) {
 	defer framework.RecoverCapability(&err)
-	view := newContextView(runtime, "service "+fmt.Sprintf("%q", adapter.registration.Spec.Name), adapter.registration.Spec.Requires)
-	view.node = adapter.node
-	view.cluster = adapter.cluster
-	instance, err := adapter.registration.Factory(view)
-	if err != nil {
-		return err
-	}
-	if isNil(instance) {
-		return fmt.Errorf("server: service %q factory returned nil", adapter.registration.Spec.Name)
-	}
-	adapter.instance = instance
-	ctx := context.Background()
-	if tasks := runtime.Tasks(); tasks != nil {
-		ctx = tasks
-	}
-	return instance.Init(ctx)
+	adapter.view.kernel = runtime
+	prepared := adapter.prepared
+	adapter.prepared = nil
+	return prepared.Init(context.WithValue(runtime.Tasks(), serviceContextKey{}, &adapter.view))
 }
 
 func (adapter *serviceAdapter) Start(ctx context.Context) (err error) {
 	defer framework.RecoverCapability(&err)
-	if starter, ok := adapter.instance.(ServiceStarter); ok {
+	if starter, ok := adapter.registration.Instance.(ServiceStarter); ok {
 		return starter.Start(ctx)
 	}
 	return nil
 }
 
 func (adapter *serviceAdapter) Drain(ctx context.Context) error {
-	if drainer, ok := adapter.instance.(ServiceDrainer); ok && !isNil(drainer) {
+	if drainer, ok := adapter.registration.Instance.(ServiceDrainer); ok && !isNil(drainer) {
 		return drainer.Drain(ctx)
 	}
 	return nil
 }
 
 func (adapter *serviceAdapter) Stop(ctx context.Context) error {
-	if stopper, ok := adapter.instance.(ServiceStopper); ok && !isNil(stopper) {
+	if stopper, ok := adapter.registration.Instance.(ServiceStopper); ok && !isNil(stopper) {
 		return stopper.Stop(ctx)
 	}
 	return nil
 }
 
 func (adapter *serviceAdapter) ShutdownError() error {
-	if reporter, ok := adapter.instance.(CModShutdownReporter); ok {
+	if reporter, ok := adapter.registration.Instance.(CModShutdownReporter); ok {
 		return reporter.ShutdownError()
 	}
 	return nil
@@ -130,8 +118,8 @@ func validateRegistration(registration ServiceRegistration) error {
 	if strings.TrimSpace(registration.Spec.Name) == "" {
 		return errors.New("server: service name is required")
 	}
-	if registration.Factory == nil {
-		return fmt.Errorf("server: service %q factory is nil", registration.Spec.Name)
+	if isNil(registration.Instance) {
+		return fmt.Errorf("server: service %q instance is nil", registration.Spec.Name)
 	}
 	return nil
 }
@@ -144,13 +132,14 @@ func isNil(value any) bool {
 	return (kind == reflect.Chan || kind == reflect.Func || kind == reflect.Interface || kind == reflect.Map || kind == reflect.Pointer || kind == reflect.Slice) && reflect.ValueOf(value).IsNil()
 }
 
-// ServiceFlusher 在全部 Actor 与后台任务排空后保存服务拥有的数据。
+// ServiceFlusher 在 Actor、后台任务和事务排空后完成必要的持久化、在途响应与服务交接。
+// 失败时保留未完成的工作供显式续做，不能将这些责任延后到 Stop。
 // 数据所有者在 ctx 总期限内有限重试未确认写入，返回可定位记录的最终错误。
 // Run 不重复调用整轮 Flush；显式 Stop/交接仍保留可重试的进度。
 type ServiceFlusher interface{ Flush(context.Context) error }
 
 func (adapter *serviceAdapter) Flush(ctx context.Context) error {
-	if flusher, ok := adapter.instance.(ServiceFlusher); ok && !isNil(flusher) {
+	if flusher, ok := adapter.registration.Instance.(ServiceFlusher); ok && !isNil(flusher) {
 		return flusher.Flush(ctx)
 	}
 	return nil

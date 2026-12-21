@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/cmod"
 	"github.com/ngnl47/tx/lifecycle"
+	"github.com/ngnl47/tx/meta"
 	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/modules/txn"
@@ -35,22 +37,71 @@ func (v *kernelRoot) FusionCreateStore() storage.ChangeStore {
 
 // 测试服务独立拥有一个最终快照。它的 Flush 失败与同步 Fusion 提交分开判定。
 type kernelService struct {
+	CMods struct {
+		Node      *actor.Node
+		Cluster   *cluster.Resources
+		Procedure txn.Executor
+		Redis     server.RedisStorage
+		Mongo     server.MongoStorage
+		Fusion    server.FusionStorage
+	}
+	init  func() error
 	flush func(context.Context) error
 	stop  func(context.Context) error
 }
 
-func (*kernelService) Init(context.Context) error        { return nil }
+func (s *kernelService) Init(context.Context) error      { return s.init() }
 func (s *kernelService) Flush(ctx context.Context) error { return s.flush(ctx) }
 func (s *kernelService) Stop(ctx context.Context) error  { return s.stop(ctx) }
 
-// Actor 在排水前接纳独立 Submit。让事务在 Actor 退出后创建 Fusion 根，
-// 再让最终快照及退出确认分别失败，验证宿主逐阶段保留依赖、复用已完成的结果。
-func TestKernelFusionShutdown(t *testing.T) {
+// 单机集成夹具只操作本次命名空间，集群定位和存储数据分库。
+func kernelConfig(t *testing.T, ns string) server.Config {
+	t.Helper()
 	etcd, addr := os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
 	data, save, mongoURI := os.Getenv("TX_ST2_REDIS_URI"), os.Getenv("TX_ST3_SAVE_URI"), os.Getenv("TX_MONGO_URI")
 	if etcd == "" || addr == "" || data == "" || save == "" || mongoURI == "" || os.Getenv("TX_ST2_CLUSTER_ADDR") != "" {
 		t.Skip("需要专用 etcd、定位 Redis、数据和 Save 单机 Redis、MongoDB")
 	}
+	network := cluster.Config{BufferBytes: 4096, Namespace: ns, Endpoints: []string{etcd}, RedisURL: "redis://" + addr + "/13"}
+	cfg := server.Config{AppID: ns, Cluster: network}
+	cfg.Storage.Redis = storageconfig.NewRedisConfig(map[string]string{"main": data, "fusion": save})
+	cfg.Storage.MongoDB = storageconfig.NewRouteTableConfig(map[string]storageconfig.RouteTarget{"main": {Rules: []storageconfig.RouteRule{{Shards: []string{mongoURI + "/tx_storage_integration"}}}}})
+	cfg.Runtime.Health = server.HealthConfig{Interval: time.Hour, Timeout: time.Second}
+	cfg.Runtime.Fusion.DirtyNamespace = ns
+	cfg.Runtime.DelayTask = server.DelayTaskConfig{Prefix: ns + ":save", Buckets: 1}
+	return cfg
+}
+
+func kernelRedis(t *testing.T, uri string) *redis.Client {
+	t.Helper()
+	opts, err := redis.ParseURL(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := redis.NewClient(opts)
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func kernelGame(t *testing.T, cfg server.Config, types *meta.Registry, service *kernelService, extra ...cmod.Requirement) *server.Server {
+	t.Helper()
+	app, err := server.New(cfg).GeneratedData(types).Services(server.ServiceRegistration{
+		Spec: server.ServiceSpec{Name: "game", Requires: append([]cmod.Requirement{
+			cmod.Require("due-node"), cmod.Require("due-cluster"),
+			cmod.Require("procedure"), cmod.Require("fusion-storage"),
+			cmod.Require("redis-storage"), cmod.Require("mongo-storage"),
+		}, extra...)},
+		Instance: service,
+	}).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+// Actor 在排水前接纳独立 Submit。让事务在 Actor 退出后创建 Fusion 根，
+// 再让最终快照失败，验证 Drain 保留依赖，续做成功后独立读回交接事实。
+func TestKernelFusionShutdown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	check := func(err error) {
@@ -68,16 +119,15 @@ func TestKernelFusionShutdown(t *testing.T) {
 		}
 	}
 	ns := "tx-kernel-" + rand.Text()
-	network := cluster.Config{BufferBytes: 4096, Namespace: ns, Endpoints: []string{etcd}, RedisURL: "redis://" + addr + "/13"}
-	observerCluster, err := network.Open(ctx)
+	cfg := kernelConfig(t, ns)
+	observerCluster, err := cfg.Cluster.Open(ctx)
 	check(err)
 	defer func() { check(observerCluster.Close()) }()
 	var host *cluster.Resources
 	var n *actor.Node
 	var k *actor.Kind
 	var nid string
-	positions := redis.NewClient(&redis.Options{Addr: addr, DB: 13})
-	defer positions.Close()
+	positions := kernelRedis(t, cfg.Cluster.RedisURL)
 	defer func() {
 		check(positions.Del(context.Background(), ns+":locate:user:1001:node", ns+"/normal-exits/"+nid).Err())
 	}()
@@ -87,17 +137,8 @@ func TestKernelFusionShutdown(t *testing.T) {
 	index := commitKeys(t, observer, ns, key)
 	defer observer.Del(context.Background(), final)
 	check(observer.Set(ctx, final, "占位", 0).Err())
-	saveOpts, err := redis.ParseURL(save)
-	check(err)
-	queue := redis.NewClient(saveOpts)
-	t.Cleanup(func() { _ = queue.Close() })
+	queue := kernelRedis(t, cfg.Storage.Redis.Stores["fusion"])
 	bucket := testSaveBucket(t, queue, ns+":save", 0, 1)
-	cfg := server.Config{AppID: ns, Cluster: network}
-	cfg.Storage.Redis = storageconfig.NewRedisConfig(map[string]string{"main": data, "fusion": save})
-	cfg.Storage.MongoDB = storageconfig.NewRouteTableConfig(map[string]storageconfig.RouteTarget{"main": {Rules: []storageconfig.RouteRule{{Shards: []string{mongoURI + "/tx_storage_integration"}}}}})
-	cfg.Runtime.Health = server.HealthConfig{Interval: time.Hour, Timeout: time.Second}
-	cfg.Runtime.Fusion.DirtyNamespace = ns
-	cfg.Runtime.DelayTask = server.DelayTaskConfig{Prefix: ns + ":save", Buckets: 1}
 
 	closing, started := make(chan struct{}), make(chan struct{})
 	resume, commit := make(chan struct{}), make(chan struct{})
@@ -142,8 +183,6 @@ func TestKernelFusionShutdown(t *testing.T) {
 		}
 		return redisDB.HSet(ctx, final, "id", 1001).Err()
 	}
-	confirmCtx, cancelConfirm := context.WithCancel(ctx)
-	defer cancelConfirm()
 	service.stop = func(ctx context.Context) error {
 		stops++
 		if flushes != 2 {
@@ -152,37 +191,32 @@ func TestKernelFusionShutdown(t *testing.T) {
 		if err := alive(ctx); err != nil {
 			return err
 		}
-		// 仅终止本轮关闭，令确认标记写入失败。后续 Stop 必须从真实确认阶段继续。
-		cancelConfirm()
 		return nil
 	}
-	app, err := server.New(cfg).GeneratedData(types).CMods(server.NewCModFusionProcedure()).Services(server.ServiceRegistration{
-		Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode, server.CModCluster, server.CModProcedure, server.CModRedisStorage, server.CModMongoStorage, server.CModFusionStorage}},
-		Factory: func(c server.Context) (server.Service, error) {
-			host = c.CModCluster()
-			n = c.CModNode()
-			nid = n.ID()
-			if err := n.OnClose(func() { close(closing) }); err != nil {
-				return nil, err
-			}
-			var err error
-			k, err = n.RegisterActorKind("role", 1, nil)
-			if err != nil {
-				return nil, err
-			}
-			if err := k.AddMethod(1, method); err != nil {
-				return nil, err
-			}
-			exec = c.CModProcedure()
-			redisDB, err = c.CModRedisStorage().Clients().Client("main")
-			if err != nil {
-				return nil, err
-			}
-			mongoDB, err = c.CModMongoStorage().MongoDatabase(ctx, "main", int64(1001))
-			return service, err
-		},
-	}).Build()
-	check(err)
+	service.init = func() error {
+		host = service.CMods.Cluster
+		n = service.CMods.Node
+		nid = n.ID()
+		if err := n.OnClose(func() { close(closing) }); err != nil {
+			return err
+		}
+		var err error
+		k, err = n.RegisterActorKind("role", 1, nil)
+		if err != nil {
+			return err
+		}
+		if err := k.AddMethod(1, method); err != nil {
+			return err
+		}
+		exec = service.CMods.Procedure
+		redisDB, err = service.CMods.Redis.Clients().Client("main")
+		if err != nil {
+			return err
+		}
+		mongoDB, err = service.CMods.Mongo.MongoDatabase(ctx, "main", int64(1001))
+		return err
+	}
+	app := kernelGame(t, cfg, types, service)
 	check(app.Start(ctx, server.RunOptions{Services: []string{"game"}}))
 	defer func() {
 		if t.Failed() {
@@ -198,7 +232,7 @@ func TestKernelFusionShutdown(t *testing.T) {
 	check(a.Submit(ctx, 1001, 1, nil, func(out actor.Result) { results <- out }))
 	await(started)
 	stopping := make(chan error, 1)
-	go func() { stopping <- app.Stop(ctx) }()
+	go func() { stopping <- app.Drain(ctx) }()
 	await(closing)
 	if n.State() != cluster.Hang {
 		t.Fatal("未等待执行中的 Actor")
@@ -218,7 +252,7 @@ func TestKernelFusionShutdown(t *testing.T) {
 		check(err)
 		select {
 		case err := <-stopping:
-			t.Fatal("Submit 结束前 Stop 已返回", err)
+			t.Fatal("Submit 结束前 Drain 已返回", err)
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		case <-time.After(time.Millisecond):
@@ -262,10 +296,15 @@ func TestKernelFusionShutdown(t *testing.T) {
 	retained()
 	rev := pending()
 	check(observer.Del(ctx, final).Err())
-	if err := app.Stop(confirmCtx); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "正常退出") || stops != 1 {
-		t.Fatal("退出确认错误未传回", err)
+	check(app.Drain(ctx))
+	check(alive(ctx))
+	// 只等业务交接即可从另一组连接读到证明与登记结果。物理释放留给 Stop。
+	if confirmed, err := observerCluster.Confirmed(ctx, nid); err != nil || !confirmed || stops != 0 {
+		t.Fatalf("交接结果不完整 confirmed=%v stops=%d err=%v", confirmed, stops, err)
 	}
-	retained()
+	if members, err := observerCluster.Registry.Services(ctx, cluster.Node); err != nil || len(members) != 0 {
+		t.Fatalf("Drained 后 Node 登记残留 %v err=%v", members, err)
+	}
 	if pending() != rev {
 		t.Fatal("重试快照时重复提交了 Fusion 根")
 	}
@@ -292,7 +331,7 @@ func TestKernelFusionShutdown(t *testing.T) {
 		t.Fatal("Node 退出后登记残留", m, e)
 	}
 	if pending() != rev {
-		t.Fatal("重试退出确认改变了修订")
+		t.Fatal("物理关闭改变了已交接的修订")
 	}
 	// 退出确认只说明本进程已收尾。用另一组连接领取实际留下的任务，单独验证最终落盘。
 	adapter := mustRedisAdapter(t, client)

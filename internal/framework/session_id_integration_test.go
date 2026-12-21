@@ -2,10 +2,9 @@ package framework
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-
 	"os"
-
 	"sync"
 	"testing"
 	"time"
@@ -72,12 +71,22 @@ func TestSessionIDStartupFailureClosesSharedClientWithEtcd(t *testing.T) {
 	var client *txetcd.Client
 	var handle sessionid.Allocator
 	service := phasedService{
-		testService: testService{spec: Spec{Name: "login", Requires: []CModID{CModSessionID}}},
+		testService: testService{spec: Spec{Name: "login", Direct: []CModID{CModSessionID}}},
 		initHook: func(runtime Context) error {
 			handle, client = runtime.SessionIDs(), server.discovery.client
 			return client.Probe(ctx)
 		},
-		startHook: func(context.Context) error { return wantErr },
+		startHook: func(context.Context) error {
+			snapshot, err := observer.Snapshot(ctx, prefix+"/")
+			if err != nil || len(snapshot.Values) != 1 {
+				t.Fatalf("启动期间成员登记 %v, %v", snapshot, err)
+			}
+			var member discovery.Instance
+			if err := json.Unmarshal(snapshot.Values[0].Value, &member); err != nil || member.Status != discovery.StatusStarting {
+				t.Errorf("服务启动尚未完成，进程状态 %q, %v", member.Status, err)
+			}
+			return wantErr
+		},
 	}
 	server = newDiscoveryIdentityTestServer(t, endpoint, prefix, "127.0.0.1:9190", service)
 	t.Cleanup(func() {
@@ -212,7 +221,7 @@ func startSessionIDEtcdServer(t *testing.T, ctx context.Context, endpoint, prefi
 	t.Helper()
 	var handle sessionid.Allocator
 	server := newDiscoveryIdentityTestServer(t, endpoint, prefix, "127.0.0.1:9190", testService{
-		spec: Spec{Name: "login", Requires: []CModID{CModSessionID}},
+		spec: Spec{Name: "login", Direct: []CModID{CModSessionID}},
 		start: func(runtime Context) error {
 			handle = runtime.SessionIDs()
 			return nil

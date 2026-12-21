@@ -10,9 +10,27 @@ import (
 	"github.com/ngnl47/tx/modules/control"
 )
 
+func newDrainServer(t *testing.T, drain func(context.Context) error, timeout time.Duration) *Server {
+	t.Helper()
+	cfg := Config{AppID: "drain", Runtime: RuntimeConfig{Lifecycle: LifecycleConfig{DrainTimeout: timeout}}}
+	app, err := New(cfg, WithService(testService{spec: Spec{Name: "game"}, drain: drain}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(t.Context(), RunOptions{Services: []string{"game"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := app.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	return app
+}
+
 func TestDrainCoordinatorWaitsForHost(t *testing.T) {
 	host := &blockingDrainHost{started: make(chan struct{}), release: make(chan struct{})}
-	coordinator := newDrainCoordinator(host, time.Second)
+	coordinator := newDrainServer(t, host.Drain, time.Second)
 	if err := coordinator.BeginDrain(context.Background()); err != nil {
 		t.Fatalf("BeginDrain returned error: %v", err)
 	}
@@ -42,7 +60,7 @@ func TestDrainCoordinatorWaitsForHost(t *testing.T) {
 
 func TestDrainCoordinatorFailsWhenServerDrainTimesOut(t *testing.T) {
 	host := &contextDrainHost{}
-	coordinator := newDrainCoordinator(host, 5*time.Millisecond)
+	coordinator := newDrainServer(t, host.Drain, 5*time.Millisecond)
 	if err := coordinator.BeginDrain(context.Background()); err != nil {
 		t.Fatalf("BeginDrain returned error: %v", err)
 	}

@@ -40,6 +40,12 @@ func TestEtcdRuntimeReportsIdentityLoss(t *testing.T) {
 	if err := runtime.Err(); !errors.Is(err, ErrRuntimeIdentityLost) || !errors.Is(err, ErrEtcdLeaseLost) {
 		t.Fatalf("Runtime.Err = %v, want identity loss with lease cause", err)
 	}
+	if err := runtime.Close(ctx); err != nil {
+		t.Fatalf("租约已经不存在，注销仍失败 %v", err)
+	}
+	if err := runtime.Err(); !errors.Is(err, ErrRuntimeIdentityLost) {
+		t.Fatalf("关闭覆盖了身份丢失原因 %v", err)
+	}
 }
 
 func newIdentityIntegrationRegistry(t *testing.T, suffix string, ttl time.Duration) (*EtcdRegistry, *clientv3.Client, string) {
@@ -179,6 +185,16 @@ func TestEtcdRuntimeCloseClosesOwnedClient(t *testing.T) {
 	if err := client.Probe(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	expired, leave := context.WithCancel(t.Context())
+	leave()
+	if err := runtime.Close(expired); !errors.Is(err, context.Canceled) {
+		t.Fatalf("未确认撤销时返回 %v", err)
+	}
+	retry, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	if err := client.Probe(retry); err != nil {
+		t.Fatalf("撤销失败提前关闭自建客户端 %v", err)
+	}
 	if err := runtime.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -186,5 +202,80 @@ func TestEtcdRuntimeCloseClosesOwnedClient(t *testing.T) {
 	defer cancel()
 	if err := client.Probe(ctx); err == nil {
 		t.Fatal("Runtime.Close 未关闭自建客户端")
+	}
+}
+
+func TestEtcdRuntimeCloseRetriesWithdrawal(t *testing.T) {
+	owner, _, _ := newIdentityIntegrationRegistry(t, "retry", 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	runtime, err := NewRuntimeWithClient(ctx, owner.client, owner.config, "txgame", Instance{
+		Services: []string{"game"}, Endpoint: "127.0.0.1:9000", Status: StatusStarting,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close(ctx)
+	key := owner.instanceKey(runtime.Identity().InstanceID)
+	if err := runtime.MarkDraining(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expired, leave := context.WithCancel(ctx)
+	leave()
+	if err := runtime.Close(expired); !errors.Is(err, context.Canceled) {
+		t.Fatalf("未确认撤销时返回 %v", err)
+	}
+	got, found, err := owner.client.Get(ctx, key)
+	if err != nil || !found || got.LeaseID != runtime.registration.(*EtcdRegistration).lease.ID() {
+		t.Fatalf("状态更新和未确认撤销应保留原租约 %+v %v", got, err)
+	}
+	if err := runtime.MarkRunning(ctx); !errors.Is(err, ErrRegistrationDone) {
+		t.Fatalf("注销后不能重新发布状态 %v", err)
+	}
+	if err := runtime.Close(ctx); err != nil {
+		t.Fatalf("继续撤销租约失败 %v", err)
+	}
+	if _, found, err := owner.client.Get(ctx, key); err != nil || found {
+		t.Fatalf("撤销后成员仍在或借用客户端已关闭 %t %v", found, err)
+	}
+}
+
+func TestEtcdRegistrationRetirementPreservesSuccessor(t *testing.T) {
+	for _, action := range []string{"close", "stopping"} {
+		t.Run(action, func(t *testing.T) {
+			owner, raw, _ := newIdentityIntegrationRegistry(t, "successor", 10*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			old, err := owner.Register(ctx, "txgame", Instance{
+				Services: []string{"game"}, Endpoint: "127.0.0.1:9000", Status: StatusRunning,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer old.Close(ctx)
+			key := owner.instanceKey(old.Identity().InstanceID)
+			next, err := raw.Grant(ctx, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Revoke(ctx, next.ID)
+			// 模拟旧租约仍在，成员键已经由新租约接管。
+			put, err := raw.Put(ctx, key, "successor", clientv3.WithLease(next.ID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "stopping" {
+				if err := old.SetStatus(ctx, StatusStopping); !errors.Is(err, ErrRuntimeIdentityLost) {
+					t.Errorf("旧代未识别成员已换租约 %v", err)
+				}
+			}
+			if err := old.Close(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got, found, err := owner.client.Get(ctx, key)
+			if err != nil || !found || got.LeaseID != int64(next.ID) || got.ModRevision != put.Header.Revision {
+				t.Fatalf("旧代收尾修改了新代登记 %+v %v", got, err)
+			}
+		})
 	}
 }

@@ -68,7 +68,7 @@ sequenceDiagram
 业务服务还可以使用以下能力，它们不属于每次客户端请求都必须经过的步骤：
 
 - **内部 Actor 调用**：使用 Tell/Call 与 Actor 单邮箱；Game node 与 Pvp node 即使合启也保留独立 NID，跨 Node 路径与拆分部署一致。NATS JetStream 只用于可靠任务。
-- **可靠任务**：经 JetStream 持久发布，由消费者调用 Actor。
+- [可靠任务](docs/api-reference.md#task-cmods)可按服务独立启用发布和消费。发布者等待 JetStream 持久确认，消费者通过业务回调执行任务，可按需调用 Actor。
 - **数据存取**：通过生成的 GD/Store 使用 Redis、Mongo 或 Fusion 路径。
 
 ### 职责边界
@@ -76,7 +76,7 @@ sequenceDiagram
 - Login 业务流程、业务身份、排行榜、定时结算、合服和玩法实例的创建/结束规则在应用侧。
 - `Ready` 表示本地会话接入和内部 Role.Enter 准备完成，不表示后续所有业务快照均已到达；重连仅恢复邮箱下行，不自动重投业务请求。登录、借号、顶号与退出流程见[会话设计](docs/design.md#客户端协议与-gate-node)，txgame 普通包入口见[实施计划](docs/IMPLEMENTATION_PLAN.md)。
 - tx 管理寻址、连接、Actor 分派、会话、事务和资源收尾，业务校验权限，不从消息名称推断权限。
-- 同一进程可以组合多个 Service。共享 CMod 按需复用，CModNode 按服务独立装配；排水以进程为单位。
+- 同一进程可以组合多个 Service。各实例独占业务资源，现行发现身份、发号与 RPC 监听按需共用。排水以进程为单位。
 - Actor 不等于 GD 缓存条目，卸载 Actor 不等于删除数据库或回收全部实体缓存。
 - Role actor 按需创建并驻留至 Node 关闭；Room actor 随业务结束显式销毁。实体首次绑定、旧归属清理与正常退出确认见 [归属契约](docs/actor-placement.md)。
 
@@ -85,15 +85,16 @@ sequenceDiagram
 ```text
 tx/
 ├── server/         # [L3] 统一服务声明、CMod 视图与服务级 Node
+├── cmod/           # [L3] 模组定义、参数、能力导出与可选生命周期
 ├── runtime/        # 操作范围中的 Actor、存储、Procedure 访问
-├── modules/        # Actor 公开能力、接入身份、SID 邮箱、发现、事务与缓存
+├── modules/        # Actor 公开能力、接入身份、SID 邮箱、发现、事务、缓存与可靠任务
 ├── etcd/           # etcd 通用原语
 ├── sessionid/      # 独立 SessionID 分配器
 ├── storage/        # Redis / Mongo / Fusion 及文档能力
 ├── meta/           # GD 元数据
 ├── change/         # 字段级变更内核
 ├── protocol/       # 命令哈希、身份与 BON
-├── component/      # 组件依赖拓扑
+├── component/      # 按给定顺序管理资源启停与回滚
 ├── lifecycle/      # 准入与生命周期
 ├── log/            # 日志封装
 ├── metrics/        # Prometheus 封装
@@ -107,30 +108,31 @@ tx/
 
 1. 在项目 `gen/` 定义 GD 与统一 cmd，使用 txgen 输出 `server/gen/data`、`server/gen/cmd` 和客户端代码。
 2. 项目解析配置，组装 `server.Config`；服务显式声明 CMod，不由 GD 注解推导。
-3. 用完整注册表声明各服务及其 Node，在 Setup 绑定项目基础设施；只启动当前进程选中的服务。
+3. 用完整注册表声明各服务及其 Node，在服务 Init 取得本实例的能力。只启动当前进程选中的服务。
 4. 各服务 Init 组合 Module 与共享 Handler，通过生成接口按需创建原生 Actor；必要的启动工作在 Start 中完成。
 5. 使用显式 ctx 的生成 GD 入口和生成 Actor 调用器；不要在业务方法中创建数据库连接。
 
-以下组合根片段中的 `data`、`config`、`services` 来自项目；完整可运行入口在txgame 的 `server/internal/app` 与 `server/cmd/server`：
+以下片段中的 `projectcmod.Project()` 在项目清单中登记[任务模组](docs/api-reference.md#task-cmods)，由各服务按需选择。登记定义不会创建连接。只使用内置模组时可直接调用 `server.New(config)`。示例的 `data`、`config`、`services` 来自项目，完整接线见 [txgame 入口](https://github.com/ngnl47/txgame/blob/master/server/internal/app/app.go)。
 
 ```go
-app, err := server.New(config).
+app, err := projectcmod.Project().New(config).
     GeneratedData(data.DefaultTypeRegistry()).
     Services(services...).
     Build()
 if err != nil { return err }
 
 return app.Run(ctx, server.RunOptions{
-    Services:         []string{"gate", "game", "login"},
-    InstanceVersion:  buildVersion,
-    InstanceEndpoint: internalEndpoint,
-    RPCListen:        rpcListen,
+    Services:          []string{"gate", "game", "login"},
+    InstanceVersion:   buildVersion,
+    InstanceEndpoint:  internalEndpoint,
+    InstanceEndpoints: map[string]string{"gate.websocket": "wss://gate.example.com/"},
+    RPCListen:         rpcListen,
 })
 ```
 
-`InstanceEndpoint` 发布内部 RPC 地址；`InstanceEndpoints` 可另外发布具名的客户端公开地址；txgame 使用 `gate.ws`。每次启动生成新的 `AppID-UUID` 形式 InstanceID，同进程子服务共用，业务按不透明身份使用，不用 RoleID、ServerID 或 WorldID 替代。
+`InstanceEndpoint` 发布内部 RPC 地址。`InstanceEndpoints` 可另外发布具名的客户端公开地址，txgame 的 Gate 和 Login 约定使用 `gate.websocket`。每次启动生成新的 `AppID-UUID` 形式 InstanceID，同进程子服务共用，业务按不透明身份使用，不用 RoleID、ServerID 或 WorldID 替代。
 
-Gate 在选角成功后通过 `CModSessionID().AllocateSessionID(ctx)` 为每个新 Session 独立写入 etcd，以成功响应的 revision 作为编号，保持 `0 < id <= 2^53-1`。断线恢复沿用原编号；发号不编码 InstanceID，也不申请 work slot。Registry 成员记录与 Locator 实体绑定分别管理存活和归属。派生发号键、取消/空号、首次切换与恢复要求见 [运行身份与发号](docs/design.md#运行身份与-sessionid)。
+Login 签票时分配 `TicketOrder`。Gate 将 `s.CMods.SessionID.AllocateSessionID` 交给选角流程，选角成功后为新 Session 发号，短断恢复沿用原编号。两处发号各自写入同一 etcd 键，以成功响应的 revision 取得 `0 < id <= 2^53-1` 的编号。发号不编码 InstanceID，也不申请 work slot。Registry 成员记录与 Locator 实体绑定分别管理存活和归属。派生发号键、取消/空号、首次切换与恢复要求见[运行身份与发号](docs/design.md#运行身份与-sessionid)。
 
 部署 etcd 时配置自动历史压缩并监控容量；这属于依赖服务的运维要求，Login/Game 不承担历史清理。配置示例、Watch 恢复和碎片整理边界见 [etcd 使用与维护](docs/api-reference.md#etcd-使用与维护)。
 

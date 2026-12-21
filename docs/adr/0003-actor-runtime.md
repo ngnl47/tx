@@ -134,7 +134,7 @@ RequestStop → 唤醒写者 → 已开工者收尾 → 等待在途写者 → �
 
 ### 有限期限与循环等待
 
-操作发起者在首次定位前确定预算，子调用继承更短期限。现有 [Game 操作范围](../../../txgame/server/internal/operation/process.go)、[调度任务](../../../txgame/server/services/sched/modules/internal/scheduler/module.go)和 [KCP 单次操作](../../../txgame/server/services/pvp/network/server.go) 分别核验。[Gate 准备](../../../txgame/server/services/gate/control.go) 在首次准备定位前从连接 ctx 派生 10 秒期限，登录、恢复共用，继承更短期限和断连取消，不缩短连接寿命。
+操作发起者在首次定位前确定预算，子调用继承更短期限。现有 [Game 操作范围](../../../txgame/server/internal/operation/operation.go)、[调度任务](../../../txgame/server/services/sched/modules/internal/scheduler/module.go)和 [KCP 单次操作](../../../txgame/server/services/pvp/network/server.go) 分别核验。[Gate 准备](../../../txgame/server/services/gate/control.go) 在首次准备定位前从连接 ctx 派生 10 秒期限，登录、恢复共用，继承更短期限和断连取消，不缩短连接寿命。
 
 生成客户端透传 ctx，定位、入队等待与结果等待均响应取消。不逐跳重置，不把项目秒数写入内核。验收实际应用同步调用的有限期限，同时保留无期限底层调用遭清队或 panic 时仍能返回的回归。超时不强杀 Handler，不撤销已提交数据，不保证所有下游调用在排水时成功。
 

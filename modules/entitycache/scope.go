@@ -18,6 +18,17 @@ type scope struct {
 	releases map[any]func()
 }
 
+// WithoutAccess 在切换服务实例时屏蔽来源缓存及其对象使用期，归还责任仍在来源。
+func WithoutAccess(ctx context.Context) context.Context {
+	if FromContext(ctx) != nil {
+		ctx = Bind(ctx, nil)
+	}
+	if current, _ := ctx.Value(scopeKey{}).(*scope); current != nil {
+		ctx = context.WithValue(ctx, scopeKey{}, (*scope)(nil))
+	}
+	return ctx
+}
+
 // Begin 建立对象使用期；end 必须在工作实际退出时调用，不能用 ctx 取消代替。
 // 它不创建事务、不获取数据锁，也不撤销普通修改。
 func Begin(ctx context.Context) (context.Context, func()) {

@@ -10,7 +10,7 @@ import (
 func (server *Server) discoveryCMod(observe func(string, []string) error) CMod {
 	var unregister func()
 	return &builtInCMod{
-		spec: CModSpec{ID: CModDiscovery, After: []CModID{CModRPC}},
+		spec: CModSpec{ID: CModDiscovery},
 		validate: func(CModContext) error {
 			if _, err := server.config.Discovery.Etcd.Normalize(); err != nil {
 				return fmt.Errorf("discovery config: %w", err)

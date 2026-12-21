@@ -2,6 +2,8 @@ package rpc
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -155,5 +157,76 @@ func TestHostNormalStopDoesNotReportFailure(t *testing.T) {
 	case err := <-failures:
 		t.Fatalf("正常关闭误报: %v", err)
 	default:
+	}
+}
+
+// 业务结果已经生成但 Unary 响应尚未写出。等待超时与根取消均不能截断它。
+func TestHostStopRetainsPendingReply(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	root := lifecycle.NewWaitGroupContext(t.Context())
+	ready, release := make(chan struct{}), make(chan struct{})
+	host, err := NewHost("127.0.0.1:0", grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
+		response, err := h(ctx, req)
+		close(ready)
+		select {
+		case <-release:
+			return response, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { root.Cancel(); _ = host.Stop(ctx); root.Wait() }()
+	if err = host.Register(func(registrar grpc.ServiceRegistrar) error {
+		healthpb.RegisterHealthServer(registrar, health.NewServer())
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = host.Start(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := grpc.NewClient(host.Endpoint(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	result := make(chan error, 1)
+	go func() {
+		reply, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
+		if err == nil && reply.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+			err = errors.New("响应内容错误")
+		}
+		result <- err
+	}()
+	select {
+	case <-ready:
+	case err := <-result:
+		t.Fatalf("未进入响应交付 %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	wait, leave := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer leave()
+	if err = host.Stop(wait); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("在途响应未释放，关闭却已返回 %v", err)
+	}
+	root.Cancel()
+	select {
+	case err := <-result:
+		t.Fatalf("根取消截断响应 %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	unblock()
+	if err = host.Stop(ctx); err != nil {
+		t.Fatalf("续等失败 %v", err)
+	}
+	if err = <-result; err != nil {
+		t.Fatalf("未收到原始响应 %v", err)
 	}
 }

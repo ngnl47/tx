@@ -1,4 +1,4 @@
-// Package cluster 共享一个进程中的成员发现、实体定位与定向 RPC。服务只借用视图。
+// Package cluster 为使用者提供成员发现、实体定位与定向 RPC。服务只借用视图。
 package cluster
 
 import (
@@ -67,7 +67,7 @@ type Locator interface {
 
 type access = core.Access
 
-// Resources 不提供注销、关闭或正常退出登记。共享资源只由创建者回收。
+// Resources 不提供注销、关闭或正常退出登记。资源只由创建者回收。
 type Resources struct {
 	access
 	Registry    Discovery
@@ -77,10 +77,34 @@ type Resources struct {
 	release     bool
 }
 
-// Owner 仅由进程宿主或独立工具持有，服务借用 Resources。
+// Owner 仅由所属实例的模组或独立工具持有，服务借用 Resources。
 type Owner struct {
 	*Resources
 	close func() error
+}
+
+// Validate 只预检当前实例的静态参数，不读取部署文件或建立连接。
+func (c Config) Validate() error {
+	_, _, err := c.parse()
+	return err
+}
+
+func (c Config) parse() (*packet.Codec, *redis.Options, error) {
+	if c.BufferBytes <= 0 {
+		return nil, nil, errors.New("cluster: bufferBytes must be positive")
+	}
+	codec, err := packet.NewClientCodec(c.BufferBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	opts, err := redis.ParseURL(c.RedisURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(c.Endpoints) == 0 {
+		return nil, nil, errors.New("cluster: registry endpoints are required")
+	}
+	return codec, opts, nil
 }
 
 // Open 按本次启动的配置建立集群资源，不依赖进程全局的编解码器。
@@ -88,18 +112,11 @@ func (c Config) Open(ctx context.Context) (*Owner, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if c.BufferBytes <= 0 {
-		return nil, errors.New("cluster: bufferBytes must be positive")
+	codec, opts, err := c.parse()
+	if err != nil {
+		return nil, err
 	}
 	listen, release, err := loadDeployment()
-	if err != nil {
-		return nil, err
-	}
-	codec, err := packet.NewClientCodec(c.BufferBytes)
-	if err != nil {
-		return nil, err
-	}
-	opts, err := redis.ParseURL(c.RedisURL)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +165,7 @@ func (r *Resources) Authority() location.Authority {
 func (r *Resources) BufferBytes() int    { return r.bufferBytes }
 func (r *Resources) IsReleaseMode() bool { return r.release }
 
-// MeshClient 只借出定向调用，关闭权留在本进程。
+// MeshClient 只借出定向调用，由打开 Cluster 的所有者关闭。
 func (r *Resources) MeshClient(target string) (Client, error) {
 	return core.BorrowClient(core.ClientMesh(r).Client(target))
 }

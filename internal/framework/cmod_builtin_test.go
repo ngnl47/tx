@@ -10,60 +10,29 @@ import (
 	txlog "github.com/ngnl47/tx/log"
 )
 
-func TestBuiltInCModsDeclareStableDependencies(t *testing.T) {
-	app := &Server{}
-	type dependencies struct {
-		requires   []CModID
-		after      []CModID
-		components []ComponentSpec
+func TestBuiltInCModsRespectSelectedDependencies(t *testing.T) {
+	plan, err := (&Server{}).assemble(t.Context(), RunOptions{}, []Service{
+		testService{spec: Spec{Name: "login", Direct: []CModID{CModSessionID}}},
+		testService{spec: Spec{Name: "game", Direct: []CModID{CModRPC, CModFusionStorage}}},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	want := map[CModID]dependencies{
-		CModRedisStorage: {},
-		CModMongoStorage: {},
-		CModFusionStorage: {
-			requires: []CModID{CModRedisStorage, CModMongoStorage},
-			components: []ComponentSpec{
-				{Role: "scheduler", Name: "delay"},
-			},
-		},
-		CModRPC: {},
-		CModDiscovery: {
-			after: []CModID{CModRPC},
-		},
-		CModSessionID: {
-			requires: []CModID{CModDiscovery},
-		},
-		CModTaskQueue: {},
+	want := []CModID{CModRPC, CModDiscovery, CModSessionID, CModRedisStorage, CModMongoStorage, CModFusionStorage}
+	if got := plan.logicalOrder(); !slices.Equal(got, want) {
+		t.Fatalf("启动顺序 = %v，期望 %v", got, want)
 	}
-	for _, mod := range app.builtInCMods(RunOptions{}) {
-		spec := mod.Spec()
-		dependencies, exists := want[spec.ID]
-		if !exists {
-			t.Fatalf("unexpected built-in CMod %q", spec.ID)
-		}
-		if !slices.Equal(spec.Requires, dependencies.requires) {
-			t.Fatalf("CMod %q requires = %v, want %v", spec.ID, spec.Requires, dependencies.requires)
-		}
-		if !slices.Equal(spec.After, dependencies.after) {
-			t.Fatalf("CMod %q after = %v, want %v", spec.ID, spec.After, dependencies.after)
-		}
-		if !equalComponentSpecs(spec.Components, dependencies.components) {
-			t.Fatalf("CMod %q components = %#v, want %#v", spec.ID, spec.Components, dependencies.components)
-		}
-		delete(want, spec.ID)
-	}
-	if len(want) != 0 {
-		t.Fatalf("missing built-in CMods: %v", want)
+	if got := cmodTopology(plan.ordered, ServiceSelection{}); !slices.Equal(got, []string{"fusion-storage:game(scheduler=delay)"}) {
+		t.Fatalf("内部组件 = %v", got)
 	}
 }
 
 func TestStartLogsResolvedServicesAndCModsOnce(t *testing.T) {
 	var output bytes.Buffer
-	service := testService{spec: Spec{Name: "game", Requires: []CModID{"custom-runtime"}}}
 	mod := &builtInCMod{spec: CModSpec{ID: "custom-runtime"}}
+	service := testService{spec: Spec{Name: "game"}, mods: []CMod{mod}}
 	app, err := New(
 		Config{AppID: "startup-log-test", Log: LogConfig{Output: &output}},
-		WithCMod(mod),
 		WithService(service),
 	)
 	if err != nil {
@@ -95,7 +64,7 @@ func TestStartLogsResolvedServicesAndCModsOnce(t *testing.T) {
 }
 
 func TestRPCOnlyServiceDoesNotRequireStorageOrGeneratedData(t *testing.T) {
-	service := testService{spec: Spec{Name: "rpc-only", Requires: []CModID{CModRPC}}}
+	service := testService{spec: Spec{Name: "rpc-only", Direct: []CModID{CModRPC}}}
 	app, err := New(Config{AppID: "rpc-only-test"}, WithService(service))
 	if err != nil {
 		t.Fatalf("new framework: %v", err)
@@ -120,7 +89,7 @@ func TestRPCOnlyServiceDoesNotRequireStorageOrGeneratedData(t *testing.T) {
 }
 
 func TestRedisCModRequiresStoresOnlyWhenSelected(t *testing.T) {
-	service := testService{spec: Spec{Name: "redis-only", Requires: []CModID{CModRedisStorage}}}
+	service := testService{spec: Spec{Name: "redis-only", Direct: []CModID{CModRedisStorage}}}
 	app, err := New(Config{AppID: "redis-only-test"}, WithService(service))
 	if err != nil {
 		t.Fatalf("new framework: %v", err)
@@ -129,4 +98,12 @@ func TestRedisCModRequiresStoresOnlyWhenSelected(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "redis stores are required") {
 		t.Fatalf("start error = %v, want missing Redis stores", err)
 	}
+}
+
+func (plan *assemblyPlan) logicalOrder() []CModID {
+	var names []CModID
+	for _, o := range plan.ordered {
+		names = append(names, o.name)
+	}
+	return names
 }

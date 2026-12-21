@@ -22,7 +22,7 @@ Due Node / Actor                   # Route 分派、串行执行与原生生命�
 
 发起方先确定实际宿主，再定向发送请求。首次缺失时从同服务的 Work 候选中选择，通过 Locator 的 `BindNodeIfAbsent` 原子返回获胜 NID。并发请求沿用同一获胜归属，已有绑定不随成员数变化重新散列。
 
-Work 只说明 Node 已登记为工作状态。[本地业务准入](../server/node_test.go)在服务启动完成后才开放。当前发起方先绑定，仍可能选到未就绪或状态已变化的宿主。[目标侧准入方案](adr/0002-service-lifecycle.md#allocation-contract)保留在设计阶段。
+服务启动期间，本地 Actor 可执行准备工作，但 [BindLocal](../internal/cluster/node/view.go) 不能提前建立本机归属。全部服务启动、本地准入及输入准备成功后，宿主才[整批公布 Work](../internal/cluster/node/server.go)。[启动失败回滚](../server/node_startup_test.go)不向远端暴露本批候选，也不为失败实例签发正常退出证明。公布后仍可能发生运行期状态变化，发起方的候选快照无法保证目标在投递时仍接纳请求。[目标侧准入](adr/0002-service-lifecycle.md#allocation-contract)保留在后续设计阶段。
 
 Role actor 负责建房意图校验、选择 Pvp node 并通过内部 RPC 建房。房间是否存在、玩家能否加入由房间业务判断。玩家进入绑定与房间实体归属分开。
 

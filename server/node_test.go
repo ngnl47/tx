@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/cmod"
 	"github.com/ngnl47/tx/lifecycle"
 	node "github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/cluster"
@@ -20,13 +21,10 @@ import (
 // HTTP 服务单启时，未选中的 Cluster 即使配置不可用，也不应连接或创建 Node。
 func TestLoginOnlyDoesNotCreateNode(t *testing.T) {
 	login := &httpLogin{}
-	app, err := server.New(server.Config{AppID: "login-only"}).Services(server.ServiceRegistration{
-		Spec:    server.ServiceSpec{Name: "login"},
-		Factory: func(server.Context) (server.Service, error) { return login, nil },
-	}, server.ServiceRegistration{
-		Spec:    server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode}},
-		Factory: func(server.Context) (server.Service, error) { t.Error("构造了未选中服务"); return nil, nil },
-	}).Build()
+	app, err := server.New(server.Config{AppID: "login-only"}).Services(
+		registration("login", login),
+		nodeRegistration("game", &initService{run: func(server.Context) error { t.Error("初始化了未选中服务"); return nil }}),
+	).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,34 +49,49 @@ func TestLoginOnlyDoesNotCreateNode(t *testing.T) {
 	}
 }
 
-// Node 启动后已经公布 Work，只有全部服务启动成功后才能通过本地业务准入。
-func TestServiceNodeWorkBeforeAdmission(t *testing.T) {
+// 本地执行可供启动钩子使用，远端的首次分配必须等待准入开放。
+func TestServiceNodeWorkAfterAdmission(t *testing.T) {
 	r := openNetwork(t)
 	var admission lifecycle.Admission
-	app, err := server.New(server.Config{AppID: "node-ready", Cluster: r.config}).Services(server.ServiceRegistration{
-		Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode}},
-		Factory: func(c server.Context) (server.Service, error) {
+	var n *node.Node
+	var events []string
+	input := &projectInput{name: "input", events: &events}
+	input.open = func() error {
+		if len(r.members(t)) != 0 {
+			return errors.New("可失败的输入准备尚未结束即公布了 Work")
+		}
+		return nil
+	}
+	input.start = func() {
+		members := r.members(t)
+		if len(members) != 1 || members[0].ID != n.ID() || members[0].State != cluster.Work.String() {
+			t.Errorf("主动领取早于 Work 公布 %v", members)
+		}
+	}
+	app, err := fixtureProject("input", input).New(server.Config{AppID: "node-ready", Cluster: r.config}).Services(nodeRegistration("game", &nodeFixture{
+		init: func(p *node.Node, c server.Context) error {
+			n = p
 			admission = c.Admission()
-			return &serviceCloseFixture{start: func(context.Context) error {
-				members := r.members(t)
-				if len(members) != 1 {
-					return fmt.Errorf("未登记节点 %v", members)
-				}
-				member := members[0]
-				if member.ID != c.CModNode().ID() || member.State != cluster.Work.String() {
-					return fmt.Errorf("启动期间尚未登记 Node %+v", member)
-				}
-				finish, err := admission.Enter()
-				if err == nil {
-					finish()
-				}
-				if !errors.Is(err, lifecycle.ErrNotReady) {
-					return fmt.Errorf("Start 返回前准入结果 %v", err)
-				}
-				return nil
-			}}, nil
+			return nil
 		},
-	}).Build()
+		start: func(context.Context) error {
+			members := r.members(t)
+			if len(members) != 0 || n.State() != cluster.Work {
+				return fmt.Errorf("启动钩子中本地状态 %v，外部候选 %v", n.State(), members)
+			}
+			if err := n.BindLocal(t.Context(), 1001); err == nil {
+				return errors.New("尚未公布的节点提前建立持久归属")
+			}
+			finish, err := admission.Enter()
+			if err == nil {
+				finish()
+			}
+			if !errors.Is(err, lifecycle.ErrNotReady) {
+				return fmt.Errorf("Start 返回前准入结果 %v", err)
+			}
+			return nil
+		},
+	}, cmod.Require("input"))).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,6 +103,9 @@ func TestServiceNodeWorkBeforeAdmission(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	if len(events) != 2 || events[1] != "start input" {
+		t.Fatalf("主动输入未启动 %v", events)
+	}
 	finish, err := admission.Enter()
 	if err != nil {
 		t.Fatal(err)
@@ -128,21 +144,10 @@ func TestServiceNodeRegistrationAndSelectionOrder(t *testing.T) {
 					if name == "fightroom" {
 						route = 102
 					}
-					builder.Services(server.ServiceRegistration{
-						Spec: server.ServiceSpec{Name: name, Requires: []server.CModID{server.CModNode}},
-						Factory: func(c server.Context) (server.Service, error) {
-							proxy := c.CModNode()
-							if proxy.ID() == c.Instance().ID {
-								t.Error("Node 与进程身份混用")
-							}
-							proxies = append(proxies, proxy)
-							initialized.Add(1)
-							if err := proxy.OnClose(func() { closed.Add(1) }); err != nil {
-								return nil, err
-							}
-							return &routeService{name: name, route: route, proxy: proxy, received: received, starts: &started, nodes: &proxies}, nil
-						},
-					})
+					builder.Services(nodeRegistration(name, &routeService{
+						t: t, name: name, route: route, received: received, starts: &started, nodes: &proxies,
+						initialized: &initialized, closed: &closed,
+					}))
 				}
 				app, err := builder.Build()
 				if err != nil {
@@ -213,8 +218,8 @@ func TestNodeConfigurationIsSelectedLazily(t *testing.T) {
 	for _, name := range []string{"login", "game"} {
 		t.Run(name, func(t *testing.T) {
 			app, err := server.New(server.Config{AppID: "lazy-node"}).Services(
-				server.ServiceRegistration{Spec: server.ServiceSpec{Name: "login"}, Factory: func(server.Context) (server.Service, error) { return initService{}, nil }},
-				server.ServiceRegistration{Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode}}, Factory: func(server.Context) (server.Service, error) { return initService{}, nil }},
+				registration("login", &initService{}),
+				nodeRegistration("game", &initService{}),
 			).Build()
 			if err != nil {
 				t.Fatal(err)
@@ -236,30 +241,24 @@ func TestServiceNodeAndClusterAccess(t *testing.T) {
 		t.Run(string(forbidden), func(t *testing.T) {
 			r := openNetwork(t)
 			app, err := server.New(server.Config{AppID: "scoped-access", Cluster: r.config}).Services(
-				server.ServiceRegistration{
-					Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode}},
-					Factory: func(c server.Context) (server.Service, error) {
-						if c.CModNode() == nil {
-							return nil, errors.New("未取得已声明的服务 Node")
-						}
-						if forbidden == server.CModCluster {
-							c.CModCluster()
-						}
-						return initService{}, nil
-					},
-				},
-				server.ServiceRegistration{
-					Spec: server.ServiceSpec{Name: "gate", Requires: []server.CModID{server.CModCluster}},
-					Factory: func(c server.Context) (server.Service, error) {
-						if c.CModCluster() == nil {
-							return nil, errors.New("未取得已声明的 Cluster")
-						}
-						if forbidden == server.CModNode {
-							c.CModNode()
-						}
-						return initService{}, nil
-					},
-				},
+				nodeRegistration("game", &initService{run: func(c server.Context) error {
+					if c.CModNode() == nil {
+						return errors.New("未取得已声明的服务 Node")
+					}
+					if forbidden == server.CModCluster {
+						c.CModCluster()
+					}
+					return nil
+				}}),
+				registration("gate", &initService{run: func(c server.Context) error {
+					if c.CModCluster() == nil {
+						return errors.New("未取得已声明的 Cluster")
+					}
+					if forbidden == server.CModNode {
+						c.CModNode()
+					}
+					return nil
+				}}, cmod.Require("due-cluster")),
 			).Build()
 			if err != nil {
 				t.Fatal(err)
@@ -276,31 +275,27 @@ func TestServiceNodeAndClusterAccess(t *testing.T) {
 	}
 }
 
-// 构造或绑定失败时，各服务已准备的 Node 都在开放监听之前销毁，失败只返回一次。
+// 首个或后一个服务绑定失败时，所有已准备的 Node 都在开放监听之前销毁。
 func TestBindingFailureDestroysUnopenedNode(t *testing.T) {
-	for _, failFactory := range []bool{false, true} {
-		t.Run(fmt.Sprint(failFactory), func(t *testing.T) {
+	for _, failed := range []string{"game", "fightroom"} {
+		t.Run(failed, func(t *testing.T) {
 			r := openNetwork(t)
 			var views []*node.Node
-			want := errors.New("Game 初始化失败")
+			want := errors.New(failed + " 初始化失败")
 			builder := server.New(server.Config{AppID: "failed-binding", Cluster: r.config})
 			for _, name := range []string{"game", "fightroom"} {
-				builder.Services(server.ServiceRegistration{
-					Spec: server.ServiceSpec{Name: name, Requires: []server.CModID{server.CModNode}},
-					Factory: func(c server.Context) (server.Service, error) {
-						views = append(views, c.CModNode())
-						if err := c.CModNode().AddRouteHandler(101, func(node.Context) {}, node.RouteOptions{}); err != nil {
-							return nil, err
+				builder.Services(nodeRegistration(name, &nodeFixture{
+					init: func(n *node.Node, _ server.Context) error {
+						views = append(views, n)
+						if err := n.AddRouteHandler(101, func(node.Context) {}, node.RouteOptions{}); err != nil {
+							return err
 						}
-						if name == "game" {
-							if failFactory {
-								return nil, want
-							}
-							return &serviceCloseFixture{init: func(context.Context) error { return want }}, nil
+						if name == failed {
+							return want
 						}
-						return initService{}, nil
+						return nil
 					},
-				})
+				}))
 			}
 			app, err := builder.Build()
 			if err != nil {
@@ -324,17 +319,12 @@ func TestBindingFailureDestroysUnopenedNode(t *testing.T) {
 	}
 }
 
-type initService struct{}
-
-func (initService) Init(context.Context) error { return nil }
-
 func TestCModOpenFailureRollsBack(t *testing.T) {
 	want := errors.New("通信入口开放失败")
 	mod := &failedOpenCMod{err: want}
-	app, err := server.New(server.Config{AppID: "open-failure"}).CMods(mod).Services(server.ServiceRegistration{
-		Spec:    server.ServiceSpec{Name: "game", Requires: []server.CModID{"test-listener"}},
-		Factory: func(server.Context) (server.Service, error) { return initService{}, nil },
-	}).Build()
+	app, err := fixtureProject("test-listener", mod).New(server.Config{AppID: "open-failure"}).Services(
+		registration("game", &initService{}, cmod.Require("test-listener")),
+	).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,10 +339,9 @@ type failedOpenCMod struct {
 	opened, stopped bool
 }
 
-func (*failedOpenCMod) Spec() server.CModSpec          { return server.CModSpec{ID: "test-listener"} }
-func (*failedOpenCMod) Start(server.CModContext) error { return nil }
-func (m *failedOpenCMod) Open(context.Context) error   { m.opened = true; return m.err }
-func (m *failedOpenCMod) Stop(context.Context) error   { m.stopped = true; return nil }
+func (*failedOpenCMod) Start(cmod.Context) error     { return nil }
+func (m *failedOpenCMod) Open(context.Context) error { m.opened = true; return m.err }
+func (m *failedOpenCMod) Stop(context.Context) error { m.stopped = true; return nil }
 
 type httpLogin struct {
 	address string
@@ -378,20 +367,30 @@ func (s *httpLogin) Stop(ctx context.Context) error {
 }
 
 type routeService struct {
-	name     string
-	route    int32
-	proxy    *node.Node
-	received chan<- string
-	starts   *atomic.Int32
-	nodes    *[]*node.Node
-	kind     *node.Kind
+	name                string
+	route               int32
+	CMods               struct{ Node *node.Node }
+	t                   *testing.T
+	initialized, closed *atomic.Int32
+	received            chan<- string
+	starts              *atomic.Int32
+	nodes               *[]*node.Node
+	kind                *node.Kind
 }
 
-func (s *routeService) Init(context.Context) error {
-	if s.starts.Load() != 0 || s.proxy.State() != cluster.Shut {
+func (s *routeService) Init(ctx context.Context) error {
+	if s.CMods.Node.ID() == server.ServiceContext(ctx).Instance().ID {
+		s.t.Error("Node 与进程身份混用")
+	}
+	*s.nodes = append(*s.nodes, s.CMods.Node)
+	s.initialized.Add(1)
+	if err := s.CMods.Node.OnClose(func() { s.closed.Add(1) }); err != nil {
+		return err
+	}
+	if s.starts.Load() != 0 || s.CMods.Node.State() != cluster.Shut {
 		return errors.New("绑定完成前 Node 已经启动")
 	}
-	k, err := s.proxy.RegisterActorKind(s.name, 1, nil)
+	k, err := s.CMods.Node.RegisterActorKind(s.name, 1, nil)
 	if err != nil {
 		return err
 	}
@@ -427,21 +426,18 @@ func TestNodeCloseHookPrecedesFlush(t *testing.T) {
 
 	var proxy *node.Node
 	r := openNetwork(t)
-	app, err := server.New(server.Config{AppID: "node-drain", Cluster: r.config}).Services(server.ServiceRegistration{
-		Spec: server.ServiceSpec{Name: "world", Requires: []server.CModID{server.CModNode}},
-		Factory: func(c server.Context) (server.Service, error) {
-			proxy = c.CModNode()
-			if err := proxy.OnClose(func() { close(entered); <-release; hookDone.Store(true) }); err != nil {
-				return nil, err
-			}
-			return &nodeFlushService{flush: func() error {
-				if !hookDone.Load() || len(r.members(t)) != 1 {
-					return errors.New("写回时 Node Hook 未结束或依赖提前关闭")
-				}
-				return nil
-			}}, nil
+	app, err := server.New(server.Config{AppID: "node-drain", Cluster: r.config}).Services(nodeRegistration("world", &nodeFixture{
+		init: func(n *node.Node, _ server.Context) error {
+			proxy = n
+			return proxy.OnClose(func() { close(entered); <-release; hookDone.Store(true) })
 		},
-	}).Build()
+		flush: func(context.Context) error {
+			if !hookDone.Load() || len(r.members(t)) != 1 {
+				return errors.New("写回时 Node Hook 未结束或依赖提前关闭")
+			}
+			return nil
+		},
+	})).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,23 +468,14 @@ func TestNodeCloseHookPrecedesFlush(t *testing.T) {
 	}
 }
 
-type nodeFlushService struct{ flush func() error }
-
-func (s *nodeFlushService) Init(context.Context) error  { return nil }
-func (s *nodeFlushService) Flush(context.Context) error { return s.flush() }
-
 // 不启用 tx Discovery 的原生 Node 也必须有独立身份，避免覆盖另一进程的 due 注册。
 func TestNodeOnlyServersHaveDistinctIdentity(t *testing.T) {
 	r := openNetwork(t)
 	var ids []string
 	for i := 0; i < 2; i++ {
-		app, err := server.New(server.Config{AppID: "native-node", Cluster: r.config}).Services(server.ServiceRegistration{
-			Spec: server.ServiceSpec{Name: "game", Requires: []server.CModID{server.CModNode}},
-			Factory: func(c server.Context) (server.Service, error) {
-				ids = append(ids, c.CModNode().ID())
-				return initService{}, nil
-			},
-		}).Build()
+		app, err := server.New(server.Config{AppID: "native-node", Cluster: r.config}).Services(nodeRegistration("game", &nodeFixture{
+			init: func(n *node.Node, _ server.Context) error { ids = append(ids, n.ID()); return nil },
+		})).Build()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -504,4 +491,8 @@ func TestNodeOnlyServersHaveDistinctIdentity(t *testing.T) {
 	if ids[0] == ids[1] {
 		t.Fatalf("独立 Server 共用 NID: %v", ids)
 	}
+}
+
+func nodeRegistration(name string, svc server.Service, deps ...cmod.Requirement) server.ServiceRegistration {
+	return registration(name, svc, append([]cmod.Requirement{cmod.Require("due-node")}, deps...)...)
 }

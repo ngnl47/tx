@@ -79,9 +79,9 @@ func TestFatalDuringCModStartupSkipsFollowingComponents(t *testing.T) {
 	want := errors.New("framework startup failed")
 	laterStarted := false
 	source := &cleanupTestCMod{id: "source", start: func(CModContext) error { app.reportFatal(want); return nil }}
-	later := &cleanupTestCMod{id: "later", requires: []CModID{"source"}, start: func(CModContext) error { laterStarted = true; return nil }}
+	later := &cleanupTestCMod{id: "later", start: func(CModContext) error { laterStarted = true; return nil }}
 	var err error
-	app, err = New(Config{AppID: "fatal-cmod"}, WithCMod(source, later), WithService(testService{spec: Spec{Name: "game", Requires: []CModID{"later"}}}))
+	app, err = New(Config{AppID: "fatal-cmod"}, WithService(testService{spec: Spec{Name: "game"}, mods: []CMod{source, later}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,5 +90,29 @@ func TestFatalDuringCModStartupSkipsFollowingComponents(t *testing.T) {
 	}
 	if laterStarted {
 		t.Fatal("框架已经失败，仍继续启动后续组件")
+	}
+}
+
+// 公布已经成功，即使回执返回前收到取消，Run 也必须进入运行期关闭。
+func TestCancellationDuringSuccessfulPublication(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var app *Server
+	var stopped bool
+	service := testService{spec: Spec{Name: "game"}, stop: func(context.Context) error { stopped = true; return nil }}
+	publish := func(context.Context, []Service) error {
+		if state, ok := app.ServiceStatus("game"); !ok || state.State != lifecycle.ServiceStarting {
+			t.Fatalf("提交前状态 %v, %v", state, ok)
+		}
+		cancel()
+		return nil
+	}
+	var err error
+	app, err = New(Config{AppID: "cancel-at-commit"}, WithService(service), WithNodePublication(publish))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = app.Run(ctx, RunOptions{Services: []string{"game"}}); err != nil || !stopped {
+		t.Fatalf("公布后的取消误入失败回滚，Run=%v stopped=%v", err, stopped)
 	}
 }

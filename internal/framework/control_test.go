@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/lifecycle"
+	"github.com/ngnl47/tx/modules/control"
 	controlpb "github.com/ngnl47/tx/modules/control/pb"
 
 	"google.golang.org/grpc"
@@ -23,7 +24,7 @@ func TestControlDrainDuringStartup(t *testing.T) {
 		testService: testService{spec: Spec{Name: "game"}},
 		initHook:    func(Context) error { return nil },
 		startHook: func(context.Context) error {
-			conn, err := grpc.NewClient(app.control.endpoint(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+			conn, err := grpc.NewClient(app.control.Endpoint(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 			if err != nil {
 				return err
 			}
@@ -62,12 +63,12 @@ func TestControlServerDrainsThroughCoordinator(t *testing.T) {
 	root := lifecycle.NewWaitGroupContext(context.Background())
 	defer func() { root.Cancel(); root.WaitDoneAndWaitGroupWait() }()
 	host := &blockingDrainHost{started: make(chan struct{}), release: make(chan struct{})}
-	coordinator := newDrainCoordinator(host, time.Second)
-	server, err := startControlServer(root, "127.0.0.1:0", controlServerOptions{Lifecycle: coordinator})
+	coordinator := newDrainServer(t, host.Drain, time.Second)
+	server, err := control.StartServer(root, "127.0.0.1:0", control.ServerOptions{Lifecycle: coordinator})
 	if err != nil {
 		t.Fatalf("StartControlServer returned error: %v", err)
 	}
-	connection, err := grpc.NewClient(server.endpoint(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	connection, err := grpc.NewClient(server.Endpoint(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatalf("dial control framework: %v", err)
 	}

@@ -61,7 +61,7 @@ type Service struct {
 
 // New 校验配置和显式依赖，构造时不启动 goroutine。
 func New(options Options, dependencies Dependencies) (*Service, error) {
-	if err := validateOptions(options); err != nil {
+	if err := options.Validate(); err != nil {
 		return nil, err
 	}
 	if dependencies.Tasks == nil || dependencies.RPC == nil {
@@ -90,17 +90,10 @@ func (service *Service) Start(context.Context) error {
 			return err
 		}
 	}
-	mailbox, err := txmsgq.NewServer(txmsgq.ServerOptions{
-		StartupAdmission:             service.dependencies.StartupAdmission,
-		InstanceID:                   instanceID,
-		Store:                        store,
-		MaxBacklogMessages:           service.options.MaxBacklogMessages,
-		MaxBacklogBytes:              service.options.MaxBacklogBytes,
-		MaxTotalBacklogBytes:         service.options.MaxTotalBacklogBytes,
-		ReplayReclaimWatermark:       service.options.ReplayReclaimWatermark,
-		OfflineTimeout:               service.options.OfflineTimeout,
-		TerminateDeadSessionInterval: service.options.TerminateDeadSessionInterval,
-	})
+	options := service.options.serverOptions()
+	options.StartupAdmission = service.dependencies.StartupAdmission
+	options.InstanceID, options.Store = instanceID, store
+	mailbox, err := txmsgq.NewServer(options)
 	if err != nil {
 		return err
 	}
@@ -180,19 +173,31 @@ func (service *Service) SessionClient() (txmsgq.SessionClient, error) {
 	return client, nil
 }
 
-func validateOptions(options Options) error {
+// Validate 在宿主打开资源前校验配置，运行身份和借用能力在实际构造时核对。
+func (options Options) Validate() error {
 	if options.Store == nil && (strings.TrimSpace(options.SessionStore.StoreName) == "" || strings.TrimSpace(options.SessionStore.Prefix) == "" || options.SessionStore.TTL <= 0) {
 		return fmt.Errorf("msgq service: session store is not configured")
 	}
-	if options.MaxBacklogMessages <= 0 || options.MaxBacklogBytes < 0 || options.OfflineTimeout < 0 || options.TerminateDeadSessionInterval < 0 {
-		return fmt.Errorf("msgq service: invalid options")
+	return options.serverOptions().ValidateLimits()
+}
+
+func (options Options) serverOptions() txmsgq.ServerOptions {
+	return txmsgq.ServerOptions{
+		MaxBacklogMessages:           options.MaxBacklogMessages,
+		MaxBacklogBytes:              options.MaxBacklogBytes,
+		MaxTotalBacklogBytes:         options.MaxTotalBacklogBytes,
+		ReplayReclaimWatermark:       options.ReplayReclaimWatermark,
+		OfflineTimeout:               options.OfflineTimeout,
+		TerminateDeadSessionInterval: options.TerminateDeadSessionInterval,
 	}
-	return nil
 }
 
 // Mailbox 借出 Gate 内嵌邮箱，缓冲与关闭权仍归本组件。
-func (service *Service) Mailbox() (*txmsgq.Server,error) {
- service.mu.RLock()
- defer service.mu.RUnlock()
-if service.mailbox==nil { return nil,fmt.Errorf("msgq: mailbox unavailable") }; return service.mailbox,nil
+func (service *Service) Mailbox() (*txmsgq.Server, error) {
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	if service.mailbox == nil {
+		return nil, fmt.Errorf("msgq: mailbox unavailable")
+	}
+	return service.mailbox, nil
 }

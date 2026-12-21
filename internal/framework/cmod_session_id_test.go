@@ -14,22 +14,18 @@ import (
 	"github.com/ngnl47/tx/sessionid"
 )
 
-func TestSessionIDCModRequiresDiscovery(t *testing.T) {
-	mod := (&Server{}).sessionIDCMod()
-	if got := mod.Spec().Requires; !slices.Equal(got, []CModID{CModDiscovery}) {
-		t.Fatalf("requires = %v, want [%s]", got, CModDiscovery)
-	}
-}
-
-func TestSessionIDCModAddsDiscoveryToDependencyClosure(t *testing.T) {
-	graph, err := resolveCModGraph((&Server{}).builtInCMods(RunOptions{}), []Service{
-		cmodServiceFake{spec: Spec{Name: "login", Requires: []CModID{CModSessionID}}},
+func TestSessionIDCModStartsDiscoveryWithoutGrantingIt(t *testing.T) {
+	plan, err := (&Server{}).assemble(t.Context(), RunOptions{}, []Service{
+		testService{spec: Spec{Name: "login", Direct: []CModID{CModSessionID}}},
 	})
 	if err != nil {
-		t.Fatalf("resolve CMod graph: %v", err)
+		t.Fatal(err)
 	}
-	if got := graph.IDs(); !slices.Equal(got, []CModID{CModDiscovery, CModSessionID}) {
-		t.Fatalf("CMod order = %v, want [%s %s]", got, CModDiscovery, CModSessionID)
+	if got := plan.logicalOrder(); !slices.Equal(got, []CModID{CModDiscovery, CModSessionID}) {
+		t.Fatalf("发号不应启用 RPC，实际启动顺序 %v", got)
+	}
+	if got := plan.services[0].Direct; !slices.Equal(got, []CModID{CModSessionID}) {
+		t.Fatalf("发号不应授予服务发现访问权，实际授权 %v", got)
 	}
 }
 
@@ -113,9 +109,8 @@ func newSessionIDGateServer(t *testing.T, start func(Context) error) *Server {
 	}
 	server, err = New(
 		Config{AppID: "session-id-gate"},
-		WithCMod(mod),
 		WithService(testService{
-			spec:  Spec{Name: "login", Requires: []CModID{mod.Spec().ID}},
+			spec: Spec{Name: "login"}, mods: []CMod{mod},
 			start: start,
 		}),
 	)

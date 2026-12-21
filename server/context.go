@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	framework "github.com/ngnl47/tx/internal/framework"
@@ -13,10 +12,8 @@ import (
 	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/modules/discovery"
 	txrpc "github.com/ngnl47/tx/modules/rpc"
-	"github.com/ngnl47/tx/modules/tasks"
 	"github.com/ngnl47/tx/modules/txn"
 	txruntime "github.com/ngnl47/tx/runtime"
-	"github.com/ngnl47/tx/sessionid"
 	txstorage "github.com/ngnl47/tx/storage"
 	txmongo "github.com/ngnl47/tx/storage/mongo"
 	txgoredis "github.com/ngnl47/tx/storage/redis/goredis"
@@ -59,15 +56,14 @@ type FusionStorage interface {
 	FusionReader() txstorage.DocumentLoader
 }
 
-// Context 只在 Service 或 CMod 构造边界读取已经声明的运行时能力。
-// 能力直接返回；未声明、不可用或在 Validate 阶段读取时由框架报告装配错误。
-// Service、Setup 和 CMod 构造边界将能力错误转为启动错误，普通业务 panic 不被吞掉。
+// Context 供 Service 和 Setup 在装配时借用运行时能力。项目 CMod 通过自己的 CMods 字段借用直接依赖。
+// 未声明或不可用的能力在 Service 和 Setup 回调边界转为启动错误，普通业务 panic 继续传播。
 type Context interface {
-	// CModCluster 只借出共享资源。Node 的间接依赖不授予访问权。
+	// CModCluster 只借出本实例的资源。Node 的间接依赖不授予访问权。
 	CModCluster() *cluster.Resources
 	// CModNode 返回所属服务的 Node 路由与 Actor API；Init 阶段用于绑定，Start 后可执行任务。
 	CModNode() *actor.Node
-	// Runtime 返回可在启动装配中绑定的能力；Setup 使用本进程已启用能力，服务保留 Requires 边界。
+	// Runtime 返回可在启动装配中绑定的能力；Setup 不授予实例资源，服务仅可借用本实例直接选用的能力。
 	Runtime() txruntime.Provider
 	// AppID 返回当前应用的稳定集群标识。
 	AppID() string
@@ -94,49 +90,20 @@ type Context interface {
 	// CModSessionID 返回已声明的 SessionID 分配能力。
 	CModSessionID() SessionIDAllocator
 
-	// CModTaskQueue 返回持久任务发布入口。
-	CModTaskQueue() tasks.Publisher
-
 	// CModProcedure 返回 Server 管理的单机 Procedure 执行器。
 	CModProcedure() txn.Executor
 }
 
-type frameworkContext interface {
-	ReportFatal(error)
-	TaskQueue() tasks.Publisher
-	AppID() string
-	Instance() discovery.Instance
-	Tasks() lifecycle.Tasks
-	Storage() framework.Storage
-	StorageFor(meta.StorageMode) framework.ModeStorage
-	RPC() txrpc.Registrar
-	Directory() discovery.Directory
-
-	SessionIDs() sessionid.Allocator
-	Transaction() txn.Executor
-	HasCMod(framework.CModID) bool
-	Advanced() framework.Advanced
-}
-
 type contextView struct {
-	cluster    *clusterCMod
-	node       *nodeCMod
-	kernel     frameworkContext
-	owner      string
-	allowed    map[CModID]struct{}
-	validating bool
-}
-
-func newContextView(kernel frameworkContext, owner string, ids []CModID) *contextView {
-	allowed := make(map[CModID]struct{}, len(ids))
-	for _, id := range ids {
-		allowed[id] = struct{}{}
-	}
-	return &contextView{kernel: kernel, owner: owner, allowed: allowed}
+	cluster *clusterCMod
+	node    *nodeCMod
+	kernel  framework.Context
+	owner   string
+	setup   bool
 }
 
 func newSetupContext(kernel framework.Context) *contextView {
-	return &contextView{kernel: kernel, owner: "setup"}
+	return &contextView{kernel: kernel, owner: "setup", setup: true}
 }
 
 func (view *contextView) AppID() string {
@@ -164,29 +131,17 @@ func (view *contextView) Admission() lifecycle.Admission {
 	if view == nil || view.kernel == nil {
 		return nil
 	}
-	provider, ok := view.kernel.(interface {
-		Admission() lifecycle.Admission
-	})
-	if !ok {
-		return nil
-	}
-	return provider.Admission()
+	return view.kernel.Admission()
 }
 
 // Storage 返回当前 owner 已声明的最强存储能力，优先级为 Fusion、MongoDB、Redis。
 func (view *contextView) Storage() Storage {
-	if view != nil && view.validating {
-		panic(framework.CapabilityError{Err: fmt.Errorf("server: %s cannot read storage during Validate", view.ownerName())})
-	}
-	if view != nil && view.kernel != nil && view.allowed == nil {
+	if view != nil && view.kernel != nil {
 		if value := view.kernel.Storage(); value != nil {
 			return value
 		}
-	}
-	for _, id := range []CModID{CModFusionStorage, CModMongoStorage, CModRedisStorage} {
-		if view.canUse(id) && view.kernel.HasCMod(toFrameworkCModID(id)) {
-			value := view.kernel.StorageFor(storageMode(id))
-			if value != nil {
+		for _, mode := range []meta.StorageMode{meta.StorageModeFusion, meta.StorageModeMongo, meta.StorageModeRedis} {
+			if value := view.kernel.StorageFor(mode); value != nil {
 				return modeStorageView{storage: value}
 			}
 		}
@@ -302,52 +257,17 @@ type fusionStorageView struct{ modeStorageView }
 
 func (view fusionStorageView) FusionReader() txstorage.DocumentLoader { return view.storage.Reader() }
 
-func storageMode(id CModID) meta.StorageMode {
-	switch id {
-	case CModRedisStorage:
-		return meta.StorageModeRedis
-	case CModMongoStorage:
-		return meta.StorageModeMongo
-	case CModFusionStorage:
-		return meta.StorageModeFusion
-	default:
-		return ""
-	}
-}
-
 func (view *contextView) require(id CModID) {
-	if view != nil && view.validating {
-		panic(framework.CapabilityError{Err: fmt.Errorf("server: %s cannot read CMod %q during Validate", view.ownerName(), id)})
-	}
 	if view == nil || view.kernel == nil {
 		panic(framework.CapabilityError{Err: fmt.Errorf("server: %s context is unavailable", view.ownerName())})
 	}
-	if view.allowed == nil {
-		if view.kernel.HasCMod(toFrameworkCModID(id)) {
-			return
-		}
-		panic(framework.CapabilityError{Err: view.unavailable(id)})
-	}
-	if _, ok := view.allowed[id]; ok {
+	if view.kernel.HasCMod(toFrameworkCModID(id)) {
 		return
 	}
-	ids := make([]string, 0, len(view.allowed))
-	for current := range view.allowed {
-		ids = append(ids, string(current))
+	if view.setup {
+		panic(framework.CapabilityError{Err: view.unavailable(id)})
 	}
-	slices.Sort(ids)
-	panic(framework.CapabilityError{Err: fmt.Errorf("server: %s requested CMod %q but declared CMods are [%s]", view.ownerName(), id, strings.Join(ids, ","))})
-}
-
-func (view *contextView) canUse(id CModID) bool {
-	if view == nil || view.kernel == nil {
-		return false
-	}
-	if view.allowed == nil {
-		return true
-	}
-	_, ok := view.allowed[id]
-	return ok
+	panic(framework.CapabilityError{Err: fmt.Errorf("server: %s requested CMod %q which is undeclared or unavailable", view.ownerName(), id)})
 }
 
 func (view *contextView) unavailable(id CModID) error {
@@ -361,15 +281,6 @@ func (view *contextView) ownerName() string {
 	return view.owner
 }
 
-func (view *contextView) CModTaskQueue() tasks.Publisher {
-	view.require(CModTaskQueue)
-	value := view.kernel.TaskQueue()
-	if value == nil {
-		panic(framework.CapabilityError{Err: view.unavailable(CModTaskQueue)})
-	}
-	return value
-}
-
 // ReadDocumentVersion 取得 Mongo 条件更新的基线版本。
 func (view mongoStorageView) ReadDocumentVersion(ctx context.Context, spec meta.TypeSpec, key txstorage.RecordKey) (txstorage.DocumentVersion, error) {
 	return view.storage.ReadDocumentVersion(ctx, spec, key)
@@ -380,25 +291,12 @@ func (view mongoStorageView) ReplaceDocumentAtVersion(ctx context.Context, spec 
 	return view.storage.ReplaceDocumentAtVersion(ctx, spec, key, doc, version)
 }
 
-// Runtime 将当前装配边界绑定为稳定能力入口，资源所有权仍归进程。
+// Runtime 将当前装配边界绑定为稳定能力入口，资源所有权仍归对应宿主。
 func (view *contextView) Runtime() txruntime.Provider {
-	if view == nil || view.kernel == nil || view.validating {
-		panic(framework.CapabilityError{Err: fmt.Errorf("runtime binding is unavailable during validation or without a kernel")})
+	if view == nil || view.kernel == nil {
+		panic(framework.CapabilityError{Err: fmt.Errorf("runtime binding is unavailable without a kernel")})
 	}
-	kernel, ok := view.kernel.(interface {
-		RuntimeAccess(string, []framework.CModID) txruntime.Provider
-	})
-	if !ok {
-		panic(framework.CapabilityError{Err: fmt.Errorf("runtime binding is unavailable")})
-	}
-	var ids []framework.CModID
-	if view.allowed != nil {
-		ids = make([]framework.CModID, 0, len(view.allowed))
-		for id := range view.allowed {
-			ids = append(ids, toFrameworkCModID(id))
-		}
-	}
-	return kernel.RuntimeAccess(view.ownerName(), ids)
+	return view.kernel.RuntimeAccess()
 }
 
 func (view *contextView) ReportFatal(err error) {

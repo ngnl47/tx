@@ -16,7 +16,7 @@ import (
 const CModProcedure CModID = "procedure"
 
 // ProcedureContext 是写回组件在 Procedure 内可见的窄上下文。
-// 组件不能取得 CMod 身份、依赖图或 Server 生命周期所有权。
+// 组件不能取得 CMod 身份、装配清单或 Server 生命周期所有权。
 type ProcedureContext interface {
 	// Tasks 返回 Procedure 子生命周期的后台任务入口。
 	Tasks() lifecycle.Tasks
@@ -64,7 +64,7 @@ func (builder *ProcedureBuilder) WriteBack(component ProcedureWriteBack) *Proced
 }
 
 // Build 创建由 Server 管理生命周期的 Procedure CMod 实例。
-func (builder *ProcedureBuilder) Build() (CMod, error) {
+func (builder *ProcedureBuilder) Build() (runtimeCMod, error) {
 	if builder == nil {
 		return nil, errors.New("framework: procedure builder is nil")
 	}
@@ -86,7 +86,7 @@ func (builder *ProcedureBuilder) Build() (CMod, error) {
 }
 
 // NewFusionProcedure 让 Procedure 直接在根提交时写 Fusion，不再启动异步 WriteBack。
-func NewFusionProcedure() CMod {
+func NewFusionProcedure() runtimeCMod {
 	return &procedureCMod{components: []ComponentSpec{{Role: "transaction", Name: "fusion"}}}
 }
 
@@ -97,38 +97,32 @@ type procedureCMod struct {
 }
 
 var (
-	_ CMod          = (*procedureCMod)(nil)
+	_ runtimeCMod   = (*procedureCMod)(nil)
 	_ CModValidator = (*procedureCMod)(nil)
 	_ CModDrainer   = (*procedureCMod)(nil)
 	_ CModStopper   = (*procedureCMod)(nil)
 )
 
 func (mod *procedureCMod) Spec() CModSpec {
-	spec := CModSpec{
-		ID:         CModProcedure,
-		Components: cloneComponentSpecs(mod.components),
-	}
-	if mod.writeBack == nil {
-		spec.Requires = []CModID{CModFusionStorage}
-	} else {
-		spec.After = []CModID{CModRedisStorage, CModMongoStorage, CModFusionStorage}
-	}
-	return spec
+	return CModSpec{ID: CModProcedure, Components: cloneComponentSpecs(mod.components)}
 }
 
 func (mod *procedureCMod) Validate(runtime CModContext) error {
 	host, ok := runtime.(*cmodContext)
-	if !ok || host == nil || host.server == nil {
+	if !ok || host == nil || host.scope == nil {
 		return errors.New("framework: procedure host is not available")
 	}
-	indexed := host.server.config.Runtime.Fusion.DirtyNamespace != "" && runtime.HasCMod(CModFusionStorage)
+	if err := host.scope.config.Runtime.Transaction.Module.Async.Validate(); err != nil {
+		return err
+	}
+	indexed := host.scope.config.Runtime.Fusion.DirtyNamespace != "" && runtime.HasCMod(CModFusionStorage)
 	if (mod.writeBack == nil) != indexed {
 		return errors.New("framework: Fusion Procedure requires DirtyNamespace and cannot share indexed storage with WriteBack")
 	}
 	if indexed {
 		return nil
 	}
-	if err := mod.writeBack.Validate(procedureContext{CModContext: runtime}); err != nil {
+	if err := mod.writeBack.Validate(procedureContext{host}); err != nil {
 		return fmt.Errorf("framework: validate procedure writeback: %w", err)
 	}
 	return nil
@@ -136,17 +130,17 @@ func (mod *procedureCMod) Validate(runtime CModContext) error {
 
 func (mod *procedureCMod) Start(runtime CModContext) error {
 	host, ok := runtime.(*cmodContext)
-	if !ok || host == nil || host.server == nil {
+	if !ok || host == nil || host.scope == nil {
 		return errors.New("framework: procedure host is not available")
 	}
-	if err := host.server.startTransaction(mod.writeBack == nil); err != nil {
+	if err := host.scope.startTransaction(mod.writeBack == nil); err != nil {
 		return err
 	}
-	mod.transaction = host.server.runtime.transaction
+	mod.transaction = host.scope.transaction
 	if mod.writeBack == nil {
 		return nil
 	}
-	if err := mod.writeBack.Start(procedureContext{CModContext: runtime}); err != nil {
+	if err := mod.writeBack.Start(procedureContext{host}); err != nil {
 		return fmt.Errorf("framework: start procedure writeback: %w", err)
 	}
 	return nil
@@ -172,15 +166,37 @@ func (mod *procedureCMod) Stop(ctx context.Context) error {
 	return mod.writeBack.Stop(ctx)
 }
 
-type procedureContext struct{ CModContext }
+type procedureContext struct{ *cmodContext }
 
-// WriteAdmission 返回按事务目标存储模式检查健康状态的 Procedure 专用闸门。
-func (runtime procedureContext) WriteAdmission() writebackmodule.WriteAdmission {
-	context, ok := runtime.CModContext.(*cmodContext)
-	if !ok || context == nil || context.runtime == nil || context.runtime.storage == nil {
+// writeBackModes 只汇总同一使用者直接取得的事务与存储。其他服务、其他模组及
+// Fusion 的隐式后端均不能给写回组件增加权限，写回组件也不扩大业务服务的授权。
+func writeBackModes(spec Spec) map[CModID]struct{} {
+	if spec.Plan == nil {
 		return nil
 	}
-	return storageruntime.NewWriteAdmission(context.runtime.storage)
+	modes := make(map[CModID]struct{})
+	for _, id := range []CModID{CModRedisStorage, CModMongoStorage, CModFusionStorage} {
+		if spec.Plan.RequiresTogether(string(CModProcedure), string(id)) {
+			modes[id] = struct{}{}
+		}
+	}
+	return modes
+}
+
+func (ctx procedureContext) Storage() Storage {
+	r := ctx.scope
+	if r.storage == nil || len(r.writeBackModes) == 0 {
+		return nil
+	}
+	return storageAccess{access: &runtimeAccess{runtime: r.runtime, scope: r, service: "writeback", direct: r.writeBackModes}}
+}
+
+// WriteAdmission 返回按事务目标存储模式检查健康状态的 Procedure 专用闸门。
+func (ctx procedureContext) WriteAdmission() writebackmodule.WriteAdmission {
+	if ctx.scope.storage == nil {
+		return nil
+	}
+	return storageruntime.NewWriteAdmission(ctx.scope.storage)
 }
 
 func cloneComponentSpecs(components []ComponentSpec) []ComponentSpec {

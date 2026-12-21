@@ -13,12 +13,12 @@ import (
 func TestCModHostValidatesAllBeforeStartingAny(t *testing.T) {
 	wantErr := errors.New("fusion config is invalid")
 	events := []string{}
-	host := newCModHost(context.Background(), nil, cmodGraph{ordered: []CMod{
+	host := newCModHost(&Server{runtime: &runtime{}}, []CMod{
 		&cmodLifecycleFake{id: "redis", events: &events},
 		&cmodLifecycleFake{id: "fusion", validateErr: wantErr, events: &events},
-	}})
+	})
 
-	err := host.start()
+	err := host.Start(t.Context())
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("start error = %v, want %v", err, wantErr)
 	}
@@ -30,13 +30,13 @@ func TestCModHostValidatesAllBeforeStartingAny(t *testing.T) {
 func TestCModHostRollsBackStartedModulesInReverseOrder(t *testing.T) {
 	wantErr := errors.New("transaction start failed")
 	events := []string{}
-	host := newCModHost(context.Background(), nil, cmodGraph{ordered: []CMod{
+	host := newCModHost(&Server{runtime: &runtime{}}, []CMod{
 		&cmodLifecycleFake{id: "redis", events: &events},
 		&cmodLifecycleFake{id: "fusion", events: &events},
 		&cmodLifecycleFake{id: "transaction", startErr: wantErr, events: &events},
-	}})
+	})
 
-	err := host.start()
+	err := host.Start(t.Context())
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("start error = %v, want %v", err, wantErr)
 	}
@@ -48,18 +48,18 @@ func TestCModHostRollsBackStartedModulesInReverseOrder(t *testing.T) {
 
 func TestCModHostDrainsAndStopsInReverseOrder(t *testing.T) {
 	events := []string{}
-	host := newCModHost(context.Background(), nil, cmodGraph{ordered: []CMod{
+	host := newCModHost(&Server{runtime: &runtime{}}, []CMod{
 		&cmodLifecycleFake{id: "redis", events: &events},
 		&cmodLifecycleFake{id: "fusion", events: &events},
 		&cmodLifecycleFake{id: "transaction", events: &events},
-	}})
-	if err := host.start(); err != nil {
+	})
+	if err := host.Start(t.Context()); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if err := host.drain(context.Background()); err != nil {
+	if err := host.Drain(context.Background()); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	if err := host.stop(context.Background()); err != nil {
+	if err := host.Stop(context.Background()); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	want := []string{
@@ -82,12 +82,12 @@ func TestCModHostStopsOwnedTasksBeforeRollbackDependencies(t *testing.T) {
 	taskStarted := make(chan struct{})
 	taskStopped := make(chan struct{})
 	owner := &ownedTaskCMod{taskStarted: taskStarted, taskStopped: taskStopped}
-	host := newCModHost(context.Background(), newCModContext(server), cmodGraph{ordered: []CMod{
+	host := newCModHost(server, []CMod{
 		owner,
 		&cmodLifecycleFake{id: "failure", startErr: errors.New("failed"), events: &[]string{}},
-	}})
+	})
 
-	err := host.start()
+	err := host.Start(t.Context())
 	if err == nil {
 		t.Fatal("start error = nil, want failure")
 	}
@@ -135,7 +135,12 @@ func (mod *ownedTaskCMod) Stop(context.Context) error {
 
 func (fake *cmodLifecycleFake) Spec() CModSpec { return CModSpec{ID: fake.id} }
 
-func (fake *cmodLifecycleFake) Validate(CModContext) error { return fake.validateErr }
+func (fake *cmodLifecycleFake) Validate(runtime CModContext) error {
+	if runtime.Tasks() != nil {
+		return errors.New("预检阶段取得了进程的任务登记入口")
+	}
+	return fake.validateErr
+}
 
 func (fake *cmodLifecycleFake) Start(CModContext) error {
 	*fake.events = append(*fake.events, "start:"+string(fake.id))
@@ -150,4 +155,36 @@ func (fake *cmodLifecycleFake) Drain(context.Context) error {
 func (fake *cmodLifecycleFake) Stop(context.Context) error {
 	*fake.events = append(*fake.events, "stop:"+string(fake.id))
 	return nil
+}
+
+// 组件宿主用例直接提供已经选好的物理所有者。
+func newCModHost(server *Server, mods []CMod) *cmodHost {
+	scope := fixtureInstance(server.runtime)
+	scope.config = server.config
+	scope.types = server.types
+	plan := assemblyPlan{ordered: fixtureOwnersForHost(mods, scope)}
+	return plan.newHost(server)
+}
+
+func fixtureOwnersForHost(mods []CMod, scope *instanceRuntime) []*plannedOwner {
+	var owners []*plannedOwner
+	for _, mod := range mods {
+		id := mod.Spec().ID
+		owners = append(owners, &plannedOwner{id: id, name: id, mod: mod, scope: scope})
+	}
+	return owners
+}
+
+// 内核单元夹具只有一个实例。组合测试通过正式装配建立多个作用域。
+func fixtureInstance(r *runtime) *instanceRuntime {
+	if len(r.instances) == 0 {
+		r.instances = []*instanceRuntime{{runtime: r, config: r.config, selection: AssemblySelection{cmods: cmodSelection{ids: r.selectedCMods}}}}
+	}
+	return r.instances[0]
+}
+
+func fixtureContext(server *Server) *cmodContext {
+	c := newCModContext(server)
+	c.scope = fixtureInstance(server.runtime)
+	return c
 }

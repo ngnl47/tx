@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/ngnl47/tx/internal/cluster/node"
 	"github.com/ngnl47/tx/metrics"
 	"github.com/ngnl47/tx/modules/actor"
 )
@@ -25,7 +26,9 @@ func New(p *actor.Node, name string, capacity int, authorize func(context.Contex
 	if err != nil {
 		return nil, err
 	}
-	return &Entities{kind: k, authorize: authorize}, nil
+	return &Entities{kind: k, authorize: func(ctx context.Context, id int64) error {
+		return authorize(node.BindContext(p, ctx), id)
+	}}, nil
 }
 
 // Kind 供装配静态方法、公开路由及本地绑定使用。接收跨节点请求须经 Lookup 或 Activate。

@@ -1,15 +1,13 @@
 package server
 
 import (
-	"github.com/ngnl47/tx/modules/cluster"
-	"github.com/ngnl47/tx/modules/entitycache"
-	"github.com/ngnl47/tx/modules/tasks"
 	"io"
 	"time"
 
 	framework "github.com/ngnl47/tx/internal/framework"
-
+	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/modules/discovery"
+	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/txn"
 	storageconfig "github.com/ngnl47/tx/storage/config"
 	txfusion "github.com/ngnl47/tx/storage/fusion"
@@ -17,7 +15,7 @@ import (
 
 // Config 是项目配置源转换后的 Server 强类型配置。
 type Config struct {
-	// Cluster 提供一次启动共享的成员登记、实体定位和通信配置。
+	// Cluster 提供本实例的成员登记、实体定位和通信配置。
 	Cluster cluster.Config
 	// NodeUnmarshal 解码当前项目的业务正文。
 	NodeUnmarshal func([]byte, any) error
@@ -25,8 +23,6 @@ type Config struct {
 	NodeFailures func(service string) func(reason string)
 	// ConnectionsPerTarget 配置每个远端目标的发送连接数，零值使用 5。
 	ConnectionsPerTarget int
-	// TaskQueue 绑定可靠任务资源；未选择该能力时不使用。
-	TaskQueue tasks.Config
 	// AppID 是当前应用在共享基础设施中的稳定隔离标识。
 	AppID string
 	// Storage 描述可由本进程选择的 Redis 和 MongoDB 连接路由。
@@ -59,7 +55,7 @@ type StorageConfig struct {
 
 // RuntimeConfig 描述有状态进程的公共运行参数。
 type RuntimeConfig struct {
-	// EntityCache 配置应用共享的实体回收预算；是否接入由生成代码决定。
+	// EntityCache 配置本实例的实体回收预算；是否接入由生成代码决定。
 	EntityCache entitycache.Config
 	// Lifecycle 控制进程排水上限。
 	Lifecycle LifecycleConfig
@@ -193,7 +189,6 @@ func (config Config) toFramework() framework.Config {
 			Format: config.Log.Format,
 			Output: config.Log.Output,
 		},
-		TaskQueue: config.TaskQueue,
 		Discovery: framework.DiscoveryConfig{Etcd: config.Discovery.Etcd},
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/internal/assembly"
 	"github.com/ngnl47/tx/lifecycle"
 )
 
@@ -252,6 +253,7 @@ func TestServiceHostDrainCanWaitAgainAfterTimeout(t *testing.T) {
 }
 
 type testService struct {
+	mods  []CMod
 	spec  Spec
 	start func(Context) error
 	drain func(context.Context) error
@@ -263,6 +265,10 @@ type pointerTestService struct{}
 func (*pointerTestService) Spec() Spec { return Spec{Name: "pointer-test"} }
 
 func (*pointerTestService) Init(Context) error { return nil }
+
+func (service testService) Assemble(context.Context, *assembly.Batch) ([]CMod, error) {
+	return fixtureOwners(service.spec, service.mods), nil
+}
 
 func (service testService) Spec() Spec { return service.spec }
 

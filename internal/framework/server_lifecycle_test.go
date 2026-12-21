@@ -218,8 +218,7 @@ func TestStopWaitsForConcurrentStartAndClosesStartedResources(t *testing.T) {
 	}
 	app, err := New(
 		Config{AppID: "concurrent-start-stop"},
-		WithCMod(mod),
-		WithService(testService{spec: Spec{Name: "game", Requires: []CModID{mod.Spec().ID}}}),
+		WithService(testService{spec: Spec{Name: "game"}, mods: []CMod{mod}}),
 	)
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
@@ -262,8 +261,7 @@ func TestContextStaysUnavailableAfterStartFailure(t *testing.T) {
 	mod := &blockingStartCMod{startErr: wantErr}
 	app, err := New(
 		Config{AppID: "failed-context"},
-		WithCMod(mod),
-		WithService(testService{spec: Spec{Name: "game", Requires: []CModID{mod.Spec().ID}}}),
+		WithService(testService{spec: Spec{Name: "game"}, mods: []CMod{mod}}),
 	)
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
@@ -282,7 +280,7 @@ func TestStopFinishesServiceTasksBeforeCModDrain(t *testing.T) {
 	taskStopped := make(chan struct{})
 	mod := &serviceTaskDrainCMod{taskStopped: taskStopped}
 	service := testService{
-		spec: Spec{Name: "game", Requires: []CModID{mod.Spec().ID}},
+		spec: Spec{Name: "game"}, mods: []CMod{mod},
 		start: func(runtime Context) error {
 			return runtime.Tasks().Go(func(ctx context.Context) {
 				close(taskStarted)
@@ -293,7 +291,6 @@ func TestStopFinishesServiceTasksBeforeCModDrain(t *testing.T) {
 	}
 	app, err := New(
 		Config{AppID: "service-task-drain"},
-		WithCMod(mod),
 		WithService(service),
 	)
 	if err != nil {
@@ -332,8 +329,8 @@ func TestStopRetainsResourcesUntilDrainAndPersistenceSucceed(t *testing.T) {
 				flushed = true
 				return nil
 			}}
-			app, err := New(Config{AppID: "strict-stop"}, WithCMod(mod), WithService(testService{
-				spec: Spec{Name: "game", Requires: []CModID{mod.Spec().ID}},
+			app, err := New(Config{AppID: "strict-stop"}, WithService(testService{
+				spec: Spec{Name: "game"}, mods: []CMod{mod},
 				drain: func(context.Context) error {
 					if failed && phase == "ingress" {
 						return want
@@ -398,8 +395,8 @@ func TestRunDoesNotRetryWholeShutdown(t *testing.T) {
 				}
 				return want
 			}}
-			app, err := New(Config{AppID: "run-retry"}, WithCMod(mod), WithService(testService{
-				spec: Spec{Name: "game", Requires: []CModID{mod.Spec().ID}},
+			app, err := New(Config{AppID: "run-retry"}, WithService(testService{
+				spec: Spec{Name: "game"}, mods: []CMod{mod},
 			}))
 			if err != nil {
 				t.Fatal(err)

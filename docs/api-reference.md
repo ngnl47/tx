@@ -8,6 +8,7 @@
 | 实例发现与运行身份 | [服务发现](#服务发现) |
 | 客户端接入和下行邮箱 | [Gate node](#gate-玩家接入)、[SID 邮箱](#msgq-会话绑定) |
 | 内部通信和 Actor | [gRPC](#内部调用与-grpc-控制端点)、[Actor](#actor-实体与-gate-邮箱) |
+| JetStream 可靠任务 | [独立装配发布与消费](#task-cmods) |
 | 启停、排水与交接 | [Lifecycle](#lifecycle-与运维排水) |
 | 类型、Store 与字段追踪 | [类型注解](#类型注解)、[变更追踪](#变更追踪与同步遍历) |
 | 存储适配 | [Redis](#redis-存储模型)、[Mongo](#mongo-存储模型)、[Fusion](#fusion-流程)、[同槽提交](#fusion-hot-commit)、[索引回写](#fusion-indexed) |
@@ -32,23 +33,52 @@ Procedure、共享实体与执行上下文分别以 [调用契约](procedure-cal
 
 ## 子服务初始化与启动
 
-`server.Service` 实现 `Init(ctx)`，用于模块、Handler 和资源装配。只有需要通信就绪后执行必备加载的服务才额外实现 `ServiceStarter.Start(ctx)`；无需额外工作的服务不必添加空方法。
+服务把直接依赖写进 [`ServiceRegistration.Spec.Requires`](../server/service.go)，把本次启动的业务对象放在 `Instance`。对象须为非空结构体指针。构造时只保存配置或绑定实例方法，资源操作留给宿主调度。以下用一个简化的调度服务说明两种取用方式。
 
 ```go
-func (s *Service) Init(ctx context.Context) error {
-    if err := s.initModules(ctx); err != nil { return err }
-    return s.bindMethods()
+func Registration(cfg Config) server.ServiceRegistration {
+    return server.ServiceRegistration{
+        Spec: server.ServiceSpec{
+            Name: "sched",
+            Requires: []cmod.Requirement{
+                cmod.Require("redis-storage"),
+                cmod.Require("due-node"),
+            },
+        },
+        Instance: &Service{cfg: cfg},
+    }
 }
 
-// 可选。通信就绪后启动已装配的调度器。
+type Service struct {
+    CMods struct {
+        Redis server.RedisStorage
+        Node  *actor.Node
+    }
+    cfg Config
+}
+
+func (s *Service) Init(ctx context.Context) error {
+    runtime := server.ServiceContext(ctx)
+    return s.initScheduler(s.cfg, runtime.Tasks(), s.CMods.Redis, s.CMods.Node)
+}
+
 func (s *Service) Start(ctx context.Context) error {
     return s.startScheduler(ctx)
 }
 ```
 
-框架依次执行全部 Init → RPC/控制监听与进程发现 Running → 全部可选 Start → 开放业务准入。启动钩子不应同步等待仍未开放的普通业务消息。启动钩子响应调用方取消；长期后台任务使用服务 Context 的 `Tasks()`。
+- 静态能力通过 `s.CMods` 取得。服务在 `Init` 前已经完成字段注入。上例的 `Config` 和调度方法由项目定义，完整依赖见[五种服务](#服务组合示例)。
+- [`server.ServiceContext(ctx)`](../server/service.go) 只在 `Service.Init` 中用该回调收到的上下文借用本实例的 `server.Context`，可读取身份、`Tasks()`、`Admission()` 与 `Runtime()`。需要长期使用时只传递对应能力。不要在 `Start`、普通 Handler 或后台任务中重新获取该视图。生成数据操作沿用当前操作或事务的上下文。
+- 每个服务实现 `Init(context.Context) error`。只有需要在通信就绪后执行必备工作的服务才实现 `Start(context.Context) error`。启动钩子响应调用方的取消信号，长期后台任务登记到所属服务的 `Tasks()`。
 
-`server.ServiceStatus(name)` 返回 `lifecycle.ServiceStatus`，阶段为 Created、Initializing、Initialized、Starting、Running、Draining、Stopped；停止后仍保留 Failure。进程发现 Running 只表示基础设施就绪。子服务 Running 与某个实体是否已激活分别判断，Actor 的 Debug 标记 `ready` 仅表示本代消费循环启动。排水超时保留资源和 Draining，不伪装成 Stopped。
+```text
+所选服务全部预检 → 按依赖启动 CMod → 项目 Setup → 全部服务 Init
+    → 准备 Node 监听与本地执行 → 启动 RPC、运维入口 → 全部可选 Start 成功
+    → 开放会话发号与业务准入 → OpenInput 准备资源 → 进程发现 Running
+    → 整批 Node 和 Mesh 公布 Work → 启动接收循环 → StartInput 开始领取
+```
+
+`app.ServiceStatus(name)` 返回 `(lifecycle.ServiceStatus, bool)`。阶段包括 Created、Initializing、Initialized、Starting、Running、Draining、Stopped。进程发现 Running 可能早于首次分配资格。服务状态在本轮启动提交完成后才报告 Running。组合启动的 Node 须使用同一 etcd 集群。启动钩子不应同步等待尚未开放的普通业务消息。Actor 的 Debug 标记 `ready` 仅表示本代消费循环启动。排水超时保留资源和 Draining，成功停止后仍保留故障信息。
 
 ## 定位
 
@@ -68,12 +98,12 @@ func (s *Service) Start(ctx context.Context) error {
 
 1. 由生成工程输出 `server/gen/data` 和 `server/gen/cmd`。
 2. 项目读取本地 yml，严格解析后转换为只含 Go 值的 `server.Config`；tx 不读取 yml、环境变量或命令行。
-3. 项目注册生成数据元数据和子服务；项目在 Setup 统一绑定基础设施，执行时显式传递当前操作或事务 ctx。
+3. 项目登记生成数据的元数据和子服务。服务在 `Init` 中借用实例能力，执行时显式传递当前操作或事务上下文。
 4. 项目先决定本进程服务及启动顺序，再通过 `server.RunOptions` 传入明确名称清单，并提供版本、监听和发布地址；选择 Discovery 的节点由运行时自动取得实例身份。
-5. `server.Server` 解析所选服务的 CMod 依赖闭包，只创建本进程实际需要的外部连接、共享 Host 和后台任务。
+5. `server.Server` 为选中服务解析依赖图，冻结直接授权与资源清单。整批预检通过后才启动实际需要的外部连接、共享 Host 和后台任务。
 6. handler 调用项目事务入口，独立对象可用 `db.Save(ctx, record)`，由服务装配存储依赖。
 
-`RunOptions.Services` 不解析 `*`、`!name` 或命令行语法；这些部署选择由项目负责。完整清单登记可选服务，本地只启动选定的服务；Node 自行登记生成的 Route 与 Actor Handler。txgame 在 `gate.Registration` 内装配本地 SID 邮箱和单个 WebSocket Server。
+项目负责解析 `*`、`!name` 等命令行语法，`RunOptions.Services` 只接收选定服务的名称。项目在服务 `Init` 中登记生成的路由与 Actor Handler。txgame 的 [Gate](../../txgame/server/services/gate/registration.go) 在自己的生命周期内管理本地 SID 邮箱与 WebSocket 接入。
 
 一个简化的项目组合根如下：
 
@@ -87,16 +117,16 @@ func NewApplication(config server.Config, services ...server.ServiceRegistration
 
 func Run(ctx context.Context, app *server.Server) error {
 	return app.Run(ctx, server.RunOptions{
-		Services:          []string{"game", "gate"},
+		Services:          []string{"gate", "game"},
 		InstanceVersion:   "20260823.1",
 		InstanceEndpoint:  "10.0.1.21:9000",
-		InstanceEndpoints: map[string]string{"gate.ws": "wss://gate.example.com/"},
+		InstanceEndpoints: map[string]string{"gate.websocket": "wss://gate.example.com/"},
 		RPCListen:         "0.0.0.0:9000",
 	})
 }
 ```
 
-`RunOptions` 不接受人工 `InstanceID`。声明 `CModDiscovery` 的节点会在 Service Factory 运行前生成
+`RunOptions` 不接受人工 `InstanceID`。启用 `discovery` 的进程会在 `Service.Init` 之前生成
 `<AppID>-<UUID>` 形式的本次启动身份并注册成员租约；同进程组合子服务共用该身份，业务不得解析它。
 未选择 Discovery 的纯单机进程允许 `runtime.Instance().ID` 为空。实体归属由 Locator 保存，独立于进程成员租约。
 `InstanceEndpoint` 只发布内部业务 gRPC 地址；`InstanceEndpoints` 由项目用稳定名称发布客户端或其他项目地址，框架不解释其中的名称。
@@ -104,64 +134,36 @@ func Run(ctx context.Context, app *server.Server) error {
 <a id="observe-instance"></a>
 进程入口可以通过 [`RunOptions.ObserveInstance`](../server/config.go) 接收本次登记的 `instanceID` 和服务名副本。仅在选用 Discovery 且登记成功后同步调用一次，此时依赖 Discovery 的组件尚未开始启动。回调只做本地观测装配，不参与身份分配或业务初始化。回调报错会触发启动回滚。成功绑定的进程资源由入口在 `Run` 返回后释放，包含后续启动失败的路径。没有此需求时留空。
 
-`Setup` 是项目组合根使用的装配扩展点，适合安装 `db` facade。回调拿到的是受控
-`server.Context`：可以读取当前注册单元已经声明的能力，但不能取消根生命周期、关闭共享 gRPC Host、停止 Actor/Procedure，
-或替换 discovery 快照。普通 Handler 不保存装配 Context；操作与事务使用的 context.Context 仍须显式传递；若只需要单独使用某个底层存储 adapter，
-后文仍提供手动装配接口。
+`Setup` 在模组启动后、服务 `Init` 前执行，供项目登记进程级逻辑和对应的清理函数。它能读取进程身份、登记根任务，按需借用已启用的进程能力。即使只启动一个服务，`Setup` 也不能借用该实例的存储、缓存、事务、任务发布、Cluster 或 Node。其 [`Runtime()`](../internal/framework/runtime_access.go) 不包含服务授权。实例能力通过 `CMods` 注入或在 [`Init` 中借用](#子服务初始化与启动)。
 
-可选服务也使用同一能力门面：
-
-```go
-game := server.ServiceRegistration{
-	Spec: server.ServiceSpec{
-		Name:     "game",
-		Requires: []server.CModID{server.CModRPC, server.CModFusionStorage},
-	},
-	Factory: func(runtime server.Context) (server.Service, error) {
-		rpc := runtime.CModRPC()
-		return newGameService(rpc), nil
-	},
-}
-```
-
-`Requires` 负责启用依赖并保证服务 Factory 在依赖 CMod 启动成功后执行。`Storage()` 和 `CMod*()` 直接返回能力，
-未声明、不可用或在自定义 CMod `Validate` 阶段读取运行时能力时，tx 立即报告带 owner 的能力错误。
-Service 构造/启动、Setup、CMod Validate/Start 的同步回调边界把该专用错误转回启动 error，沿既有流程回滚已托管资源；普通业务 panic 不会被当作能力错误吞掉。
-Context 仅在装配回调内取得依赖，不应保存到 Handler 或传入后台 goroutine；绕过框架直接调用 Factory 时，能力错误会直接 panic。
-配置、I/O、业务构造继续返回并处理 error。工厂在返回前创建但尚未交给框架的私有资源，仍须用 defer 在失败时释放；框架无法清理未交接的对象。
-
-常规服务通过 `Tasks/Admission/CModRedisStorage/CModMongoStorage/CModFusionStorage/CModRPC/CModDiscovery/CModSessionID/CModCluster/CModNode`
-等最小契约取得已经声明的能力；项目组合根才使用通用 `Storage()` 安装 `db.Save` facade。
-`Context.ReportFatal(error)` 只报告不可恢复的服务错误，由 Server 决定终止和清理；不能在报告回调内同步等待服务关闭，也不会自动恢复。
-服务按需声明 `CModProcedure`。Actor 服务在 `ServiceSpec.Requires` 中声明一次 `CModNode`。
+[直接依赖](#cmod-依赖与服务能力声明)决定服务能借用的能力。静态字段不匹配在预检时报错。`Setup`、`Service.Init` 等受控启动入口内的框架能力错误会转为启动失败，已取得的资源按启动进度回滚。普通业务 panic 保留原值向上传播。`Context.ReportFatal(error)` 只报告不可恢复的服务错误，由宿主协调终止与清理，报告方不能同步等待服务关闭。
 
 `CModSessionID` 保留对 Discovery 的依赖，由框架核对发号准入与运行身份有效性，并借用进程共享 etcd 客户端。
 Login 签票时取准入代际，Gate node 选角成功后取 SessionID，分别声明该能力并调用 `AllocateSessionID(ctx) (int64, error)`。
 
 三类存储 CMod 返回不同的窄接口：Redis 暴露 `RedisReader` 和具名 Redis 命令客户端，MongoDB 暴露 `MongoReader`、`FindDocument`、条件回填和原子
 `CounterStore`，Fusion 暴露 `FusionReader`；对应 `ChangeWriter` 也只接受相同 `TypeSpec.Storage.Mode`。这些接口不返回底层
-客户端或连接关闭权。即使同一进程中的其他服务启用了更多后端，当前服务也不能越过 `ServiceSpec.Requires` 使用未声明存储。
+客户端或连接关闭权。即使同一进程中的其他服务启用了更多后端，当前服务仍只能取得自己直接选用的存储。
 
-高级查询使用 `txruntime.MongoCollection(ctx, spec, routeValue)` 返回官方集合，或通过 `CModMongoStorage().MongoDatabase` 取得路由数据库；复用现有连接，不新增查询 DSL。原生操作不自动加入 EntityCache/Procedure，连接与游标边界见 [运行时访问说明](runtime-access.md#mongo-原生查询)。
+高级查询使用 `txruntime.MongoCollection(ctx, spec, routeValue)` 返回官方集合，或通过 `s.CMods.Mongo.MongoDatabase` 取得路由数据库。两种方式均复用现有连接。原生操作不自动加入 EntityCache/Procedure，连接与游标边界见 [运行时访问说明](runtime-access.md#mongo-原生查询)。
 
 `MongoStorage.FindDocument(ctx, spec, shardKey, filter, fields...)` 使用显式路由键选择唯一 Mongo 目标，
 再按 `mongo.Filter` 中的 BSON 字段等值条件查询。联合查询使用 `Conditions`，例如平台与平台用户标识；
 查询经过 Mongo 健康准入，返回公共 JSON 字段名文档。该接口不扫描其他分片，也不更改记录主键；
 调用方必须保证该路由目标与记录写入位置一致，不能把查询字段自行当成另一套分片规则。
 
-`runtime.Instance()` 返回本进程身份和当前生命周期状态的只读快照，`Services` 切片也会复制，调用方修改
-返回值不会污染运行时。共享 RPC Host、控制面和 discovery 就绪后实例变为 `running`，此时可选 Service Start 尚可能执行；子服务阶段以 `ServiceStatus` 为准；调用 `Server.Drain` 并发布排水状态后变为 `draining`：
+`Init` 中的 `runtime.Instance()` 返回本进程身份和当前生命周期状态的只读快照，包含 `Services` 的副本。此时进程仍在启动，后续阶段变化不会改写已取得的快照。进程发现状态、子服务状态和业务准入各有时点。入口在 `Start` 成功后可用 [`ServiceStatus`](../server/server.go) 查看服务阶段。
 
 ```go
-instance := runtime.Instance()
-if instance.Status != discovery.StatusRunning {
-	return fmt.Errorf("game: local instance is not running: %s", instance.Status)
+status, ok := app.ServiceStatus("game")
+if !ok || status.State != lifecycle.ServiceRunning {
+    return fmt.Errorf("game 未就绪")
 }
 
 if err := app.Drain(ctx); err != nil {
-	return err
+    return err
 }
-// 此后新取得的快照为 draining；旧 instance 变量仍是独立快照。
+// 排水结束后仍需由入口调用 Stop 完成最终写回与资源释放。
 ```
 
 按数据声明选择写入边界。仅关闭 EntityCache 不会让同步根变成独立对象。
@@ -182,124 +184,182 @@ return db.Save(ctx, record)
 
 ## 能力模组与服务装配
 
-统一服务入口 使用能力模组（Capability Module，简称 CMod）组合运行时。CMod 是带稳定身份、依赖关系和生命周期的装配单位，
-属于 L3 能力门面。Cluster 等进程级能力共享一份，Node 按逻辑服务独立创建。Transaction Runtime、WriteBack Runtime 和 Delay Scheduler
-都是门面内部的强类型组件，不拥有独立 `CModID`，也不单独参与全局生命周期。`gate/game` 等 L4 服务只选择所需
-CMod，框架递归展开 `Requires` 依赖；`After` 仅调整已经选中门面的启动顺序，不会暗中启用能力。
+能力模组（Capability Module，简称 CMod）管理自身资源。宿主负责按顺序驱动生命周期。Transaction Runtime、WriteBack 和 Delay Scheduler 由父级管理，不单独登记。
 
 ### CMod 依赖与服务能力声明
 
-`Requires` 有两处声明，分别由模块作者和业务服务作者维护：
+服务的 `Spec.Requires` 声明启用哪些模组。模组自己的 `cmod.Spec.Requires` 说明它需要哪些前置能力。框架沿依赖展开，**每个使用者只获得自己的直接依赖**。`CMods` 字段只列需要持有的接口，既不启用模组，也不扩大授权。
 
-| 声明位置 | 含义 | 谁维护 |
+| 直接声明 | 自动启用 | 使用时的边界 |
 | --- | --- | --- |
-| `CModSpec.Requires` | 该能力运行所必需的前置 CMod，自动递归启用并先启动 | 内置 CMod 由 tx 维护；自定义 CMod 由其实现方维护 |
-| `ServiceSpec.Requires` | 服务直接依赖、需要在构造或启动时取得的能力，也是依赖闭包的入口 | 项目的服务 Registration |
+| `cmod.Require("fusion-storage")` | Redis、MongoDB | 要单独访问 Redis 命令或 MongoDB，另声明对应存储 |
+| `cmod.Require("procedure")` | 默认同步 Fusion 及其后端 | 生成数据访问还要直接声明实际使用的存储模式 |
+| `cmod.Require("session-id")` | Discovery | 读取目录需另声明 `discovery` |
+| `cmod.Require("due-node")` | Cluster | 取得本服务的 Node。直接使用定位、成员或 Mesh 客户端需另声明 `due-cluster` |
 
-以下是统一服务入口的内置 CMod 关系。实线箭头从依赖方指向前置能力，表示 `Requires`；虚线表示仅影响顺序的 `After`：
-
-```mermaid
-flowchart LR
-    task[TaskQueue] --> handler[应用消费回调]
-    session[SessionID] --> discovery
-    node[Node 按服务创建] --> cluster[Cluster]
-    cluster -. "After 仅在 Discovery 已选中时" .-> discovery
-    fusion[FusionStorage] --> redis[RedisStorage]
-    fusion --> mongo[MongoStorage]
-    discovery -. "After：仅在 RPC 已选中时" .-> rpc
-```
-
-RPC、RedisStorage、MongoStorage 没有前置 CMod；Discovery 没有强依赖。自定义 CMod 通过 `Builder.CMods(...)` 注册实现，再由服务或其他 CMod 的 `Requires` 选择；只有注册、不在所选服务的依赖闭包内时不会启动。
-
-**自动启用间接依赖，不会扩大服务的直接访问范围。** 例如：
-
-```go
-// 服务只使用 Fusion：框架自动启用 Redis、Mongo。
-Requires: []server.CModID{server.CModFusionStorage}
-
-// 同时直接使用 Redis 时，显式声明其访问权。
-Requires: []server.CModID{server.CModFusionStorage, server.CModRedisStorage}
-```
-
-同样，只使用 `CModFusionStorage()` 的服务不必再列 Redis/Mongo；如果还要通过 `CModRedisStorage()` 取得具名 Redis 命令客户端，则必须显式声明 RedisStorage。不能因为同进程另一个服务启用了某项能力，就直接读取它。
-
-服务级 Node 自动依赖进程级 Cluster。只声明 Node 的服务不能调用 `Context.CModCluster()`。同理，Gate 声明 Cluster 不会创建 Node。
-
-启动时对选中服务的依赖取并集、递归展开并按 CModID 去重；同一进程只启动一份共享能力。列表书写顺序不是启动顺序，框架按依赖拓扑先启动前置能力，再执行服务 Factory/Start。缺失依赖、重复 CModID 或依赖环会报错。正常关闭先收尾服务，再反向排水和关闭 CMod，避免先释放仍被依赖的资源。
-
-源码入口如下，上图表达依赖关系，下树标明实现所属包：
+`Before`、`After` 在双方均已启用时调整启动次序，不启用对方，也不授予借用权。`Requires` 中的显式 Options 优先，其次是本服务的 `Spec.Defaults`，最后是框架缺省。默认参数不单独启用模组。`cmod.When(false, …)` 省略一项声明，但 Go 仍会先求值参数，构造声明时不要打开资源。
 
 ```text
-tx/
-├── internal/framework/
-│   ├── cmod_*.go             # 内置 CMod 定义、依赖声明与装配实现
-│   ├── cmod_graph.go         # 汇总服务选择并调用 component.Resolve
-│   └── cmod_builtin_test.go  # 内置 CMod 依赖契约测试
-├── component/
-│   └── graph.go              # 依赖闭包选择与拓扑排序
-└── server/
-    └── context.go            # 统一服务视图检查直接能力声明
+Build            检查项目清单和服务登记，保留纯业务实例
+Start / Run      只为本轮选中的服务解析图、构造模组、检查字段和服务配置
+ConfigProvider   按服务启动顺序逐实例转换配置，每次只传入当前服务的模组闭包
+宿主             整批核对模组配置，按依赖启动资源、导出能力并注入使用者
 ```
 
-修改内置关系时同步本图与[框架依赖测试](../internal/framework/cmod_builtin_test.go)。Node 与 Cluster 的直接访问边界见[服务装配测试](../server/node_test.go)。
+[实例装配](../server/assembly.go)与[宿主](../internal/framework/cmod_assembly.go)使用同一份已解析的实例计划。未选服务的模组工厂、`Validate` 和 `Init` 不执行。项目仍负责公共配置和显式调用的 `Registration` 函数。业务配置中可能报错的转换应留给所选服务的 `Validate() error` 或配置提供者。启动日志中的依赖图说明各实例的依赖和参数来源，不包含参数值。组合部署时，宿主保留各实例的依赖顺序，统一协调进程所有者的启动与关闭。
+
+**可选 RPC。** `rpc`、`discovery` 与 `due-cluster` 可以独立选择。共同选中时，先准备 RPC 监听地址，再做发现登记、启动 Cluster。显式设置 `InstanceEndpoint` 时公布该地址，否则使用 RPC 实际监听地址。只用 Discovery 时由项目提供公布地址，无需启动 RPC。参见[可选 RPC 用例](../server/assembly_test.go)和[跨服务预检用例](../server/declared_test.go)。
+
+<a id="public-cmod"></a>
+### 自定义 CMod
+
+#### 登记项目可用的模组
+
+使用 [`cmod.Define`](../cmod/cmod.go) 关联模组名、强类型工厂和能力导出。项目把可用定义集中在自己的模组包，服务按名称或 Options 选用。下面将 [内容审核示例](../cmod/example_test.go)的 Options 公开给业务包。`newReview` 接收 `Options`，返回 `(*review, error)`。`(*review).Checker` 返回 `func(string) bool`。
+
+```go
+// 项目的 review 包
+type Options struct{ Pattern string }
+
+func (Options) CModName() string { return "content-review" }
+
+func Definition() cmod.Registration {
+    return cmod.Define(
+        cmod.Spec{Name: "content-review"},
+        newReview,
+        cmod.Export("Blocked", (*review).Checker),
+    )
+}
+```
+
+```go
+// 项目的模组清单包
+func Project() server.Project {
+    return server.Project{
+        CMods: []cmod.Registration{review.Definition()},
+    }
+}
+```
+
+`Project().New(cfg)` 取得清单快照，后续 `Services(...).Build()` 只列服务。只用内置模组时可直接使用 `server.New(cfg)`。`Build` 校验模组名称、重复登记、工厂类型和导出声明，配置中的引用按只读约定使用。同一份定义可供多个服务选择，工厂为每个选中实例返回独立的结构体指针。无参数模组使用 `cmod.Unit`。
+
+#### 按直接依赖借用能力
+
+```go
+// 项目的业务服务包
+func Registration(cfg Config) server.ServiceRegistration {
+    return server.ServiceRegistration{
+        Spec: server.ServiceSpec{
+            Name: "chat",
+            Requires: []cmod.Requirement{
+                review.Options{Pattern: cfg.Pattern},
+            },
+        },
+        Instance: &Service{},
+    }
+}
+
+type Service struct {
+    CMods struct {
+        Blocked func(string) bool
+    }
+}
+
+func (s *Service) Init(ctx context.Context) error {
+    return s.bindChat(ctx, s.CMods.Blocked)
+}
+```
+
+`CMods` 须为使用者直接声明的结构体字段，内部字段公开、可写、初值为零。框架按 `Export` 的名称和声明返回类型查找唯一可赋值的直接提供者，无需标签。提供者成功启动后才调用所需的导出方法。使用者为模组时，在 `Start` 前注入。使用者为服务时，在 `Init` 前注入。只需启用的模组无需对应字段。
+
+模组间组合也使用 `Requires` 与 `CMods`。例如审核模组需要 Redis，就在审核模组自己的 `cmod.Spec.Requires` 加入 `cmod.Require("redis-storage")`，在模组的 `CMods` 中声明 `Redis server.RedisStorage`。`chat` 只取得审核方法。私有具名能力只供同包模组按原类型借用，服务不能取得它。[交付检查](../internal/assembly/ownership_test.go)拒绝通过窄接口泄露关闭权。自定义能力内部的句柄和回调由提供者负责隔离。参见[能力交付流程](design.md#assembly-delivery)。
+
+#### 模组生命周期
+
+- 可选的 `Validate() error` 只检查配置，不打开连接或登记任务。`Start(cmod.Context) error` 是必需方法。启动操作使用传入的上下文，长期任务使用 `ctx.Tasks()`。
+- 通信入口可以实现 `cmod.Opener`，在全部服务 `Init` 后、`Service.Start` 前执行 `Open`。需要主动领取工作的模组实现 [`cmod.Input`](../cmod/cmod.go)。`OpenInput(ctx) error` 只准备输入资源，不能领工作。所有可能失败的检查与订阅都在此阶段或更早完成。提交后宿主调用一次 `StartInput()`，只启动已准备好的循环，立即返回。即使某项准备失败，已尝试打开的输入也须支持 `Quiesce` 和 `WaitQuiesced`。项目可用 `var _ cmod.Input = (*consumer)(nil)` 在编译时核对这组回调。
+- 宿主先登记再开放输入，失败也参与回滚。同组先全部通知停领，再等待已领取工作退出。等待失败时保留执行入口，重试只续做未完成的步骤。输入不再重复参加普通通信入口的停服回调。参见[阶段图](design.md#project-input)和[部分启动回滚](../server/declared_input_test.go)。
+- 有待冲刷数据时实现 `Drain(context.Context) error`。持有资源时实现幂等的 `Stop(context.Context) error`，包括清理 `Start` 失败前已取得的资源。尚未退出且必须保留依赖时，返回包装 `component.ErrStopDeferred` 的错误。
+- [组件宿主](../component/host.go)在进入 `Start` 前登记当前所有者，启动失败时先取消并等待该所有者的任务，再调用其 `Stop`，随后逆序回滚此前启动的所有者。共同启停的内部组件由其直接所有者管理。
+
+参见[外部包接入测试](../server/cmod_owner_test.go)与[服务启动回滚测试](../server/capability_contract_test.go)。服务的 `Stop` 也要能清理 `Init` 或 `Start` 失败前取得的资源。`Init` 未完成时走初始化回滚，不执行该服务的最终 `Flush`。并发 `Stop` 与启动流程协调，等待本轮启动结束。
 
 ### 服务组合示例
 
-| 服务 | 直接 CMod | 展开后的主要资源 |
+[txgame 清单](../../txgame/server/internal/app/registrations.go)登记五种服务。[组合根](../../txgame/server/internal/app/app.go)统一调用 `Services(catalog.Services...)`。表中最后一列是各服务实际持有的字段，省略字段不撤销直接声明。
+
+| 服务 | `Spec.Requires` 直接声明 | `s.CMods` 注入字段 |
 | --- | --- | --- |
-| txgame `login` | Mongo、Discovery、SessionID | HTTP 认证与签票；不创建 Node |
-| txgame `gate` | 内嵌邮箱的 RPC、Redis、Discovery，另需 Cluster、SessionID | WebSocket、SID 邮箱、跨 Gate 会话控制，无业务 Node |
-| txgame `game` | Discovery、Cluster、Node、Procedure、Redis、Fusion、Mongo，按需 TaskQueue | 原生 Actor、同步 Fusion Procedure、可靠任务 |
-| txgame `pvp` | Discovery、Cluster、Node、Redis | Room Actor、房间目录与可选 KCP 入口 |
-| txgame `sched` | Discovery、Cluster、Node、Redis | 调度、目标定位与定向调用 |
+| [login](../../txgame/server/services/login/registration.go) | `mongo-storage`、`discovery`、`session-id` | `Mongo`、`Discovery`、`SessionID` |
+| [gate](../../txgame/server/services/gate/registration.go) | `rpc`、`redis-storage`、`discovery`、`due-cluster`、`session-id` | `RPC`、`Redis`、`Discovery`、`Cluster`、`SessionID` |
+| [game](../../txgame/server/services/game/registration.go) | `discovery`、`due-cluster`、`due-node`、`mongo-storage`、`redis-storage`、`fusion-storage`、`procedure`，按[项目配置](#task-cmods)选择 `task-consumer` 或 `task-publisher` | [`Cluster`、`Node`、`Mongo`、`Redis`](../../txgame/server/services/game/service.go) |
+| [pvp](../../txgame/server/services/pvp/registration.go) | `discovery`、`due-cluster`、`due-node`、`redis-storage` | [`Cluster`、`Node`、`Redis`](../../txgame/server/services/pvp/service.go) |
+| [sched](../../txgame/server/services/sched/registration.go) | `discovery`、`due-cluster`、`due-node`、`redis-storage` | [`Cluster`、`Node`、`Redis`](../../txgame/server/services/sched/service.go) |
 
-[进程级 Cluster](../server/cmod_cluster.go) 管理共享 Registry、Locator 和 Mesh 客户端。每个需要 Node 的服务独立登记。生产单服务部署与本地组合部署使用相同路径。
+Game 通过操作上下文访问生成数据与事务，仍需直接声明 `fusion-storage` 和 `procedure`。`Context.Runtime()` 和服务后台任务沿用该实例的直接授权，按类型选后端时再核对存储模式。Actor 由目标实例绑定 Provider。[Game](../../txgame/server/services/game/resources.go) 在构造榜单时传入本实例的区服目录。参见[运行时访问](runtime-access.md)。
 
-Procedure 写回由显式 Builder 组合，应用可提供 `CModProcedureWriteBack` 实现：
+Gate 直接内嵌 [`modules/msgq/service`](../modules/msgq/service/service.go)，向它传入已授权的 RPC、会话存储和本服务的准入、任务与身份。Login 和 Gate 都不创建业务 Node。
+
+#### 独立 WriteBack
+
+将 [`NewCModProcedureBuilder`](../server/cmod_procedure.go) 的结果作为 `procedure` 的显式参数。以下片段为使用 Redis 的独立写回服务构造声明。
 
 ```go
-procedure, err := server.NewCModProcedureBuilder().
-    WriteBack(writeBackComponent).
-    Build()
-if err != nil { return err }
-
-app, err := server.New(config).
-    CMods(procedure).
-    Services(gameService, pvpService).
-    Build()
+func Registration(wb server.CModProcedureWriteBack) (server.ServiceRegistration, error) {
+    procedure, err := server.NewCModProcedureBuilder().WriteBack(wb).Build()
+    if err != nil {
+        return server.ServiceRegistration{}, err
+    }
+    return server.ServiceRegistration{
+        Spec: server.ServiceSpec{
+            Name: "world",
+            Requires: []cmod.Requirement{
+                procedure,
+                cmod.Require("redis-storage"),
+            },
+        },
+        Instance: &Service{},
+    }, nil
+}
 ```
 
-数据所有者选择 Writer；同一受管对象保持统一事务和写回边界，不能因服务组合而另建第二份缓存。
+独立 WriteBack 不强制启用 Fusion。`CModProcedureContext.Storage()` [按使用者汇总](../internal/framework/procedure.go)写回权限。每种模式都要求**同一个服务或同一个模组直接声明 Procedure 和该存储**。例如 `consumer` 直接声明写回与 MongoDB 时，其写回可用 MongoDB。如果 `consumer` 只声明写回，外层服务单独声明 MongoDB，则该声明不给写回授权。Fusion 的间接后端同样不授权。没有符合条件的模式时返回 `nil`。
 
-例如只启动一个 RPC-only 自定义服务时，调用 `Context.Storage()` 会报告未声明存储能力的装配错误，框架不会校验 Redis/Mongo 配置，也不会连接
-对应外部服务。项目需要从 yml 字符串惰性转换强类型配置时，在组合根注册配置提供者：
+同一服务实例内的使用者共用一个事务执行器。同步 Fusion 要求设置 `Runtime.Fusion.DirtyNamespace`，同一实例不能混用索引式 Fusion 和独立 WriteBack。不同服务可各选一种提交方式。写回组件须为非空结构体指针，跨实例复用同一个有状态写回对象会在预检时被拒绝。参见[事务权限用例](../internal/framework/procedure_access_test.go)及[实例隔离用例](../server/instance_resources_test.go)。
+
+#### 按选择转换配置
 
 ```go
 base, err := config.FrameworkBase()
 if err != nil {
-	return nil, err
+    return nil, err
 }
-
 return server.New(base).
-	ConfigProvider(config.Framework).
-	GeneratedData(data.DefaultTypeRegistry()).
-	Services(gameService, gateService).
-	Build()
+    ConfigProvider(config.Framework).
+    GeneratedData(data.DefaultTypeRegistry()).
+    Services(gameService, gateService).
+    Build()
 ```
 
-`Framework(selection)` 只解析本轮 `AssemblySelection` 中的服务与 CMod。例如本次只有 Redis CMod，错误的事务时长和缺失的
-Actor host 不影响启动；一旦 CModProcedure 或 Actor 被选中，相同错误会在任何连接、监听器或 goroutine 创建前返回。普通
-handler 不使用装配选择，只从项目 facade 取得所需业务能力。
+整批装配声明冻结后，宿主按 `RunOptions.Services` 的顺序为每个所选实例调用一次 [`ConfigProvider`](../server/builder.go)。每次的 `AssemblySelection` 只包含一个服务及其依赖闭包。`ServiceNames()` 只返回当前服务名，`HasService("game")` 用于判断当前是否在配置 Game。`CModIDs()` 按本实例的依赖顺序列出逻辑名，`HasCMod("due-node")`、`HasCMod("content-review")` 均按逻辑名判断，包含间接依赖。借用权限仍只看直接声明。
 
-高级用户实现自定义 CMod 或 L4 Service 时，`Start` 可以分阶段创建资源，但对应 `Stop` 必须幂等，并能安全清理
-失败 `Start` 已经创建的部分资源。每个 CMod 具有独立子 `WaitGroupContext`；启动失败后，Host 会先取消并等待该 CMod 的
-后台任务，再调用当前失败单元的 `Stop`，随后按逆序对已启动单元执行相同流程。
-例如 Mongo client 已建立但索引初始化失败时，Mongo CMod 会先关闭自身连接，随后才回滚其前置能力；启动错误和清理错误
-会一起返回，不会把资源泄漏隐藏在最初的失败之后。
+例如组合启动 Gate 和 Game，两次选择都能看到 `redis-storage`，只有 Game 能看到 `procedure`。只选 RPC 的实例无需解析其他实例的存储或事务参数。参见 txgame 的[框架配置转换](../../txgame/server/internal/config/framework.go)。[任务回调](../../txgame/server/services/game/registration.go)由 Game 在模组参数中直接绑定。
 
-Context 只在项目 Setup 和已声明依赖的 Service/CMod Factory 中短期提供。`server.Server` 不提供全局能力定位器，
-因此启动中、启动失败和停止后的业务代码都无法取得半装配或已关闭的能力视图。并发调用 `Stop` 会等待正在进行的
-`Start` 完成，再执行一次完整逆序关闭。
+提供者返回当前实例的完整 `server.Config`，省略提供者时各实例使用基础配置。[配置预检](../internal/framework/assembly.go)要求 `AppID` 与基础配置一致、日志和关闭期限在全进程一致。启用 Discovery 的实例之间须使用一致的发现配置，启用 Procedure 的实例之间须使用一致的事务 Debug 设置。任一实例配置失败，整批都不会启动模组。
+
+#### 当前交付边界
+
+[SA2-A～SA2-C](IMPLEMENTATION_PLAN.md#sa-cutover) 已按服务实例解析声明、转换配置、授权和注入。组合部署时，即使多个服务使用相同的配置值，也各自持有实例资源。
+
+| 作用域 | 所有权与生命周期 |
+| --- | --- |
+| [进程宿主](../internal/framework/cmod_builtin.go) | 管理根生命周期、日志和进程身份。按需持有共享 RPC 监听、Discovery 和 SessionID，借用能力的服务仍须直接声明 |
+| [服务实例](../internal/framework/runtime.go) | 按需独占项目模组、[Cluster](../server/cmod_cluster.go)、Node、存储运行时与连接池、Fusion 后台任务、Procedure 及提交参与者、JetStream 连接。仅在本实例内复用同一模组 |
+| [EntityCache](../internal/framework/entity_cache.go) | 按实例惰性创建，按需与本实例的 WriteBack 协作。缓存对象的身份和管理操作只在该实例内有效，同进程也不能跨服务借用 |
+
+[业务接收入口](design.md#instance-provider)按方法登记、Actor 或受管任务归属绑定目标实例。跨实例调用不能沿用来源的事务和缓存，也不能借用进程默认 Provider。[项目任务模组](#task-cmods)通过公开输入契约接入，具体回调按需绑定服务授权。
+
+SA4 处理启动准入、统一关闭、持久化交接与物理释放。[SA4-C](IMPLEMENTATION_PLAN.md#sa4-c) 已将必要写回与业务登记撤销纳入 `Drained`，物理释放仍由 `Stop` 负责。
 
 ## 服务发现
 
@@ -308,10 +368,19 @@ Context 只在项目 Setup 和已声明依赖的 Service/CMod Factory 中短期�
 成员租约和自动 `InstanceID`。两层都只接收已经解析完成的配置，不读取项目 yml 或环境变量，也不启动 RPC、Actor 或消息队列。
 
 Discovery 每次注册生成新的 `<AppID>-<UUID>`，以只创建、不覆盖已有键的方式登记到独立成员租约下，不再申请 work slot。
-实例先以 `starting` 注册，框架在共享通信和目录就绪后发布 `running`，再执行 Service.Start；发号仍等待全部启动钩子成功。
-滚动发布的排水阶段先切 `draining`，此时普通服务路由不再选择该实例，
-但已有会话、固定归属 Actor 等精确路由仍可抵达它；排水完成后切 `stopping`。正常关闭立即删除实例键并停止续租，
-通过 Revoke 撤销成员租约；启动失败同样清理已取得的注册和租约。下面仅演示底层成员注册，统一服务入口 的服务启动、发号准入和排水由框架统一编排：
+使用 `server.Server` 时，进程先以 `starting` 登记。[启动流程](design.md#cmod-lifecycle)按以下顺序推进。
+
+```text
+全部 Service.Start 成功 → 检查启动错误 → 开放发号和本地业务准入
+  → OpenInput 准备资源 → 进程发现发布 running → 复核启动错误
+  → 同批 Node 与 Mesh 公布 Work → StartInput 开始领取任务
+```
+
+普通服务路由按 `running` 选择进程。首次实体分配要看 Node 的 `Work` 资格，不能从进程状态推断。
+
+[正常排水](design.md#shutdown-progress)先关闭服务准入和发号，停领并等待主动输入退出，通知执行入口停止接收新工作，再发布 `draining`。此时普通路由排除该进程，精确查询仍可找到成员，能否接纳请求由目标入口决定。完成业务收尾、必要写回、在途响应交付及 Node 退出确认与注销后，宿主撤销进程成员租约，成功后才发布 `Drained`。后续 `Stop` 只在本地标记 `stopping`。启动失败也会清理已取得的登记和租约。
+
+下面单独演示底层成员登记 API。在统一服务入口中，这些操作由宿主负责。
 
 ```go
 registry, err := discovery.NewEtcdRegistry(appCtx, discovery.EtcdConfig{
@@ -333,24 +402,12 @@ registration, err := registry.Register(appCtx, "txgame", discovery.Instance{
 if err != nil {
     return err
 }
-defer registration.Close(context.Background())
-instanceID := registration.Instance().ID // 本次启动的 txgame-<UUID>，按不透明身份使用。
-
-if err := startModules(); err != nil {
-    return err
+// 只演示登记状态变化，省略实际业务的启动、运行和排水。
+err = registration.SetStatus(appCtx, discovery.StatusRunning)
+if err == nil {
+    err = registration.SetStatus(appCtx, discovery.StatusDraining)
 }
-if err := registration.SetStatus(context.Background(), discovery.StatusRunning); err != nil {
-    return err
-}
-
-// 发布控制面请求排水后，实例自己声明 draining。
-_ = registration.SetStatus(context.Background(), discovery.StatusDraining)
-_ = waitProceduresAndFlush()
-
-// 进入最终关闭窗口；Close 删除实例键并撤销成员租约。
-_ = registration.SetStatus(context.Background(), discovery.StatusStopping)
-_ = stopModules()
-return registration.Close(context.Background())
+return errors.Join(err, registration.Close(context.Background()))
 ```
 
 `Prefix` 会规范化为以 `/instances` 结尾的目录；例如 `/txgame/local` 最终写入
@@ -358,9 +415,9 @@ return registration.Close(context.Background())
 `LeaseTTL` 必须是至少一秒的整数秒。租约 keepalive 中断后 `registration.Done()` 会关闭，
 `registration.Err()` 返回 `ErrEtcdLeaseLost`；宿主应把该状态视为当前实例已被摘除并停止接受新请求。
 
-`discovery.NewRuntime(ctx, config, appID, descriptor)` 创建并持有客户端，`Close` 注销成员、撤销租约并关闭该连接。
+`discovery.NewRuntime(ctx, config, appID, descriptor)` 创建并持有客户端，`Close` 撤销自身租约后才关闭该连接。撤销失败保留重试能力，`Done` 只反映本地身份已结束。
 `discovery.NewRuntimeWithClient(ctx, client, config, appID, descriptor)` 借用 `*etcd.Client`，正常关闭和构造失败清理均不关闭借用连接；调用方负责在所有借用者停止后关闭它。
-统一服务入口 由 `internal/framework` 装配点持有一个进程级客户端，Discovery 和 SessionID 共用，业务能力视图不取得连接关闭权。
+统一服务入口由 `internal/framework` 持有一个进程级客户端，Discovery 和 SessionID 共用，业务能力视图不取得连接关闭权。
 
 `etcd.Client.PutRevision(ctx, key, value, leaseID) (int64, error)` 返回一次成功 Put 的响应 revision，错误时返回 0；原 `Put` 保持签名并复用写入实现。
 `sessionid.NewEtcdAllocator(writer, key)` 接收只要求 `PutRevision` 的 `RevisionWriter`，不管理连接或租约，也不暴露 Close。
@@ -368,18 +425,18 @@ return registration.Close(context.Background())
 编号不要求连续，不保证并发响应按编号顺序到达；不使用 Get、失败 CAS 或共享同一 revision 的事务分配多个编号，也不提供号段、预取、自动重试或本地降级。
 
 发号键由现有配置派生：规范化 Discovery 根 `R = TrimSuffix(Prefix, "/instances")`，键为 `R + "-session-ids/issuer"`。
-例如 `/txgame/local/instances` 对应 `/txgame/local-session-ids/issuer`，同环境全部 Login 共用这个键，不挂成员租约、不为每个 Session 新建键。
+例如 `/txgame/local/instances` 对应 `/txgame/local-session-ids/issuer`。同一环境的 Login 签票时分配 `TicketOrder`，Gate 选角成功后分配新 `SessionID`。两者各自写入同一个键，不挂成员租约，也不为每个 Session 新建键。
 它位于 `/txgame/local/` 的成员 Watch 前缀之外，发号不会触发成员目录刷新；不新增业务配置项。
 
-`CModSessionID` 在启动期只发布尚未启用的分配器句柄；框架在实例进入 `running`、全部 Service.Start 成功并检查启动错误后开放发号。
+`CModSessionID` 在启动期注入尚未启用的分配器。全部 `Service.Start` 成功且启动检查通过后，框架同时开放发号和本地业务准入，此时进程尚未公布 `running`。
 Server.Drain 关闭服务准入时即取消在途发号，再等待已接纳请求退出；身份失效同样取消发号。调用方取消、写入错误、结果未知、revision 越界或返回前身份失效都返回 0 与错误，允许已写入但未返回的编号成为空号。
 单次发号失败不等于成员租约已失效。同 Session 断线恢复不发新号，普通上下行不写发号键，请求 Seq 与 SID 累计 Ack 的职责保持独立。
 
-首次从旧算法切换应统一停止旧 Login 发号，结束旧 Session 并使旧票据失效后重新登录；不承诺新旧算法混部的编号互斥。
+首次切换应停用所有旧算法发号入口，结束旧 Session 并使旧票据失效后重新登录。新旧算法混部时无法保证编号互斥。
 此后正常进程重启不重置 etcd revision。revision 属于整个 etcd 集群，删除/重建发号键也不会归零；恢复旧快照或重建数据目录则可能回退。
 若保留有效 Session，恢复后 revision 必须高于此前已发号上界；无法证明时先使旧 Session/票据失效，不由 tx 自动回拨、补发或重编号。
 
-部署 ACL 需允许 Login 写入派生发号键，备份与恢复方案需覆盖该键及集群 revision 安全要求。
+部署 ACL 需允许 Login 和 Gate 各自写入派生发号键。备份与恢复方案需覆盖该键及集群 revision 安全要求。
 持续覆盖单键仍产生 MVCC 历史，自动压缩和容量维护由部署侧负责，具体见 [etcd 使用与维护](#etcd-使用与维护)。
 
 需要消费全局实例目录时，使用 `Watch` 更新本地 `ServiceDirectory`。初始快照、任意 watch
@@ -409,7 +466,7 @@ roomOwner := candidates[uint64(roomID)%uint64(len(candidates))]
 msgq, ok := directory.LookupInstance(binding.InstanceID)
 ```
 
-`Instance.Endpoint` 是普通 RPC 与业务下行发布使用的 gRPC 地址；`Instance.Endpoints` 保存应用声明的公开端点。服务级 Node 的端点、状态和路由由 tx 内部的 Registry 和 Link 维护，不从此目录重新构造 Actor 地址。
+`Instance.Endpoint` 公布进程内部 RPC 地址，`Instance.Endpoints` 保存应用声明的公开端点。txgame 的 Login 从 Gate 登记的 `gate.websocket` 读取客户端接入地址。服务级 Node 的端点、状态和路由由 tx 内部的 Registry 和 Link 维护，不从此目录重新构造 Actor 地址。
 
 `NextInstance` 轮转选择可用服务副本；`RunningInstances` 返回隔离、稳定排序的副本快照，`LookupInstance` 查询指定实例。会话 SID、归属 Gate、Seq/Ack 和有界回放由内嵌邮箱维护；实体 UID + 服务名归属由 Locator 维护。实例、会话和实体是不同身份。
 
@@ -425,13 +482,13 @@ TX_ETCD_ENDPOINT=127.0.0.1:2379 \
 
 ### etcd 使用与维护
 
-MVCC 历史增长属于 etcd 的存储维护要求，不能仅凭未压缩时数据库文件增长认定 tx 存在性能漏洞。发号只有一个当前有效键，但每次 Put 仍产生历史版本和实时写入成本；压缩历史不消除 Raft 复制、磁盘持久化及其延迟。负载按新建 Session 速率评估，普通上下行和同 Session 重连不增加发号写入。
+MVCC 历史增长属于 etcd 的存储维护要求，不能仅凭未压缩时数据库文件增长认定 tx 存在性能漏洞。发号只有一个当前有效键，但每次 Put 仍产生历史版本和实时写入成本。压缩历史不消除 Raft 复制、磁盘持久化及其延迟。评估发号写入负载时应同时计入 Login 签票和 Gate 新建 Session。普通上下行和同 Session 恢复不额外发号。
 
 | 层级 | 职责 |
 | --- | --- |
 | etcd 部署与运维 | 配置历史保留、容量告警、按需碎片整理及备份恢复 |
 | tx 框架 | 维护目录 Watch；历史失效或监听中断后重建快照并续接监听 |
-| Login/Game 业务 | 使用发号和路由 API，不清理历史，不定期调用 Compact/Defrag |
+| 业务服务 | 按需使用发号和路由 API，不清理历史，不定期调用 Compact/Defrag |
 
 以下是 **etcd 服务自身配置文件的片段**，不是应用 `app.yml` 或 `runtime.yml` 的配置：
 
@@ -693,13 +750,15 @@ TCP 与 WebSocket 使用同一份 帧：长度 4 字节、标志 1 字节、Rout
 
 业务 Tell/Call 使用 txgen 生成的 Client；不再提供 tx Delivery/Result、Sender、ServiceRoute 或 CModRPC.Client。普通业务取消/超时不意味着远端未执行，不自动重投。
 
-`modules/rpc.Host` 只负责同进程共享 gRPC 控制端点。服务声明 CModRPC 后，通过 `CModRPC().Register` 登记已生成协议，关闭权归框架；目前跨 Gate SessionControlService 使用此入口。客户端采用该控制协议的专用客户端，由控制路由器管理连接，业务不借用共享 Host 的关闭权限。
+`modules/rpc.Host` 负责进程共享的 gRPC 控制端点。服务直接声明 `cmod.Require("rpc")`，在 `CMods` 字段中接收 `RPC txrpc.Registrar`，其中 `txrpc` 指 `github.com/ngnl47/tx/modules/rpc`。在 `Init` 中登记方法，关闭权归宿主。
 
 ```go
-err := runtime.CModRPC().Register(func(registrar grpc.ServiceRegistrar) error {
+err := s.CMods.RPC.Register(func(registrar grpc.ServiceRegistrar) error {
     return msgq.RegisterSessionControlService(registrar, mailbox)
 })
 ```
+
+这里展示的是邮箱内部的登记步骤。txgame 的 Gate 直接把 `s.CMods.RPC` 传给[内嵌邮箱](../modules/msgq/service/service.go)，由邮箱登记跨 Gate 的 SessionControlService，项目无需重复登记。会话控制客户端的连接由控制路由器管理。
 
 ### 生成 proto
 
@@ -779,9 +838,9 @@ root.WaitDoneAndWaitGroupWait()
 
 `Ingress` 只属于网络入口或 Actor/RPC 接收器，不能被 `Procedure`、`db.Save`、`db.SaveChange` 或 Store 读取。排水中已受理的业务必须继续完成；存储可用性仍只由 Redis/Mongo 的实际 I/O 错误和项目健康闸门决定。
 
-`lifecycle.Admission` 是服务入口的最小公共接口。生成的 Actor 接线登记已接纳的工作；关闭后拒绝新工作，已开始的 Handler、Procedure 与待写数据保持排水边界。Gate 关闭由原生连接与 SID 接入收尾完成，不恢复旧 Agent 执行器或 RPC Receiver 包装。
+`lifecycle.Admission` 是服务入口的最小公共接口。生成的 Actor 接线登记已接纳的工作；关闭后拒绝新工作，已开始的 Handler、Procedure 与待写数据保持排水边界。Gate 停止接入后仍可凭已取得的资格解绑。[Gate.Shutdown(ctx)](../modules/gate/gate.go) 用剩余期限办理登记，物理接入仍须实际退出。返回 `component.ErrStopDeferred` 时保留 Registry，后续调用只补做未完成的注销。
 
-排水采用严格封口：`BeginDrain` 后所有新的受管业务入站请求都被拒绝，不支持按命令名或 `CommandHash` 配置放行白名单。否则 `WaitDrained` 无法证明未来不会再增加请求计数。充值回调、发奖等必须完成的动作应先写入项目选择的可靠消息队列；目标服务排水时保留消息，恢复后重试消费。可靠队列负责 at-least-once 与业务幂等，`CommandHash` 只负责协议身份和路由。
+`ingress.BeginDrain()` 封闭当前入口，此后该入口拒绝新工作，不支持按命令名或 `CommandHash` 放行。服务外部入口和 Actor 执行入口分阶段关闭。充值回调、发奖等需要可靠投递的任务可先写入[持久队列](#task-cmods)，队列按策略重投，业务负责幂等。`CommandHash` 只负责协议身份和路由。
 
 `modules/control` 是独立的运维 gRPC 契约。生命周期面提供 `Status`、`Drain`、`WaitDrained`。项目只需适配 `control.LifecycleController`；控制面不依赖 GD、Store、Procedure、Redis 或 Mongo：
 
@@ -792,29 +851,34 @@ if err := control.RegisterLifecycleService(grpcServer, coordinator); err != nil 
 }
 ```
 
-`Drain` 启动服务与 Actor 本地准入封口，再将目录标记为 `draining`；`WaitDrained` 等待服务入口与 Actor 邮箱已受理工作结束。目录尚未传播到其他节点时，旧实例仍会在本地拒绝新业务。最终资源关闭、根 context 取消、缓存管理器 Flush、Actor 与 discovery 注销仍由宿主负责。
+[`Drain`](../internal/framework/drain.go) 先关闭服务外部准入，通知主动输入停领，等已领取的本地工作实际结束后才关闭 Actor 执行入口并将目录标记为 `draining`。在此之前，[已领取任务仍可调用 Actor](../server/declared_input_test.go)。`WaitDrained` 等待全部实例完成业务交接。已接纳工作与业务 RPC 在途响应结束后，宿主等待事务、服务 Flush 和模组排水，再逐实例确认正常退出并撤销业务登记。进程业务租约撤销成功后发布 `drained`。此时仍保留 Control 与根上下文。
 
 控制端口可能早于服务启动完成就开始监听。宿主仍在启动时，本地 `Server.Drain` 返回 `lifecycle.ErrNotReady`。通过控制面发起时，该轮状态为 `failed`，`WaitDrained` 返回错误。等待服务启动成功后须重新发起，不能依据进程发现的 `Running` 判定服务已开放或已排空。
 
-控制面 `failed` 后可以重新调用 `Drain` 并等待新一轮结果。重试不重新开放已封闭的入口。每次等待绑定自己的排水结果，不会被后续重试覆盖。服务 Drain 回调失败时会在重试中重新执行，因此回调必须支持重复调用。
+Control、本地 `Server.Drain`、`Stop` 和 `Run` 共用[业务交接进度](design.md#shutdown-progress)。`Status` 也能看到本地发起的排水。每次等待绑定加入时的结果。控制面报告 `failed` 后可以显式重试，已经封闭的入口保持关闭。模组的停领与等待、服务的排水回调与在途请求等待分别记账。只重试未完成步骤，回调返回失败时须允许再次调用。
 
-进程 `Stop` / `Run` 的关闭总期限由 `server.RuntimeConfig.Lifecycle.DrainTimeout` 设置，零值默认 5 分钟，存在调用方期限时取较早者。与启动并发的 `Stop` 读取调用时已发布的配置，配置尚在解析时使用基础配置。等待启动结束也计入此次期限。进程关闭组、入口工作等待和 Fusion 本地 pending 排空继承同一个截止时间。它与 `txctl --timeout`
-不是同一个参数，后者只限制运维客户端等待 RPC 的时间。入口等待达到服务端上限时，控制状态转为 `failed` 并输出错误日志，
-错误会包含仍有未完成工作的服务名和 pending 数量，例如：
+| 上下文 | 谁持有，何时结束 |
+| --- | --- |
+| 运行信号 | `Run(ctx)` 在启动期将取消传给启动钩子。运行期收到取消后发起或加入完整关闭 |
+| 进程根 | 宿主保留已接纳工作所需的环境，完成必要写回、服务收尾与正常退出确认后再取消根并等实际退出 |
+| 本轮工作 | Control 异步排水使用独立期限。`Run` 发起关闭时也独立计时。本地 `Drain` 或 `Stop` 取得执行权时，调用方的取消和更早的期限同时生效 |
+| 观察者 | `txctl --timeout`、`WaitDrained` 和并发加入的本地调用仅约束各自等待。控制 RPC 返回不会撤销工作。`Run` 加入时等待原执行者实际返回 |
+
+`server.RuntimeConfig.Lifecycle.DrainTimeout` 零值默认 5 分钟。等待启动结束也计入 `Stop` 的预算，配置仍在解析时使用调用时可见的基础配置。接续**正在执行**的业务排水时，完整关闭沿用两者较早的绝对截止时间，后续阶段不重置期限。业务交接已经独立完成后才收到 `SIGTERM`，完整关闭取得自己的预算并跳过成功阶段。
+
+工作期限到达会通知执行者取消。同步钩子尚未返回时，观察者可能已超时，控制状态仍可为 `draining`。控制面发起的排水失败后记录具体原因。在途请求未结束时日志包含服务名与 pending 数量。
 
 ```text
-server drain failed timeout=5m0s err="server: drain service \"game\" with pending 3: context deadline exceeded"
+server drain failed timeout=5m0s err="framework: drain service \"game\" with pending 3: context deadline exceeded"
 ```
 
-该错误不会把排水当成成功。发布平台只有在 `WaitDrained` 返回 `drained` 后才能发送 `SIGTERM`；`failed` 时应先排查
-对应 handler，不能继续执行正常滚动步骤。超时不会重新开放入口或丢弃 pending 账本；若运维随后显式停止进程，
-`Server.Stop` 仍会使用调用方提供的 context 重新等待已受理工作，而不是复用控制面的超时结果并跳过等待。
+正常发布仍建议等 `WaitDrained` 返回 `drained` 后发送 `SIGTERM`，收集退出结果。[直接终止](IMPLEMENTATION_PLAN.md#sa4-d)验证业务交接是否独立于物理清理。仅发送 Drain、等待超时或返回 `failed` 均不能证明交接完成。工作超时保留原工作与依赖，执行者返回后可显式重试。并发 `Stop` 在取消根之前调用控制口的 `Shutdown(ctx)`，等待已接纳的控制响应发出。
 
 正常 `Stop` 在入口排水或组件最终持久化失败时立即返回错误，保持入口关闭并保留服务、Actor、存储和运行身份资源；再次调用可继续尝试。组件按逆依赖顺序排水，失败处暂停，重试不重复已成功的组件。项目 Drain 回调必须可重试，后台任务不能在最终 Flush 后继续写入。
 
-`Run` 在退出触发后发起或加入[进程关闭](../internal/framework/shutdown.go)。服务工作和共享事务排空后进行各服务 Flush、最终写回及依赖释放。入口不重复整轮 `Stop`。各阶段共享 `runtime.lifecycle.drainTimeout` 与调用方期限中较早的截止时间，数据所有者有限重试未确认记录。期限到达时不能提前销毁依赖或另开排水。Run 加入已有 Stop 时同样等其实际完成，不能因等待到期先于原 Hook 返回。最终具体错误返回入口并记录，入口必须非零退出。显式 `Stop` 仍保留失败阶段供调用方处置；运行身份失效沿用独立故障路径。
+`Run` 在退出触发后发起或加入[进程关闭](../internal/framework/shutdown.go)。各服务的工作和各实例已接纳的事务全部排空后，才进行服务 Flush、最终写回及依赖释放。数据所有者在同一预算内有限重试未确认记录。即使唤醒 `Run` 的外部 `Stop` 已因根任务超时返回，`Run` 也只取该轮结果。最终具体错误返回入口并记录，入口必须非零退出。显式 `Stop` 仍保留失败阶段供调用方处置；运行身份失效沿用独立故障路径。
 
-关闭以进程为单位，不提供 `StopService`；需要分别启停时部署为单进程单服务。服务级 Node 保留各自身份和跨 Node 通信，收尾仍由各服务的 Drain、Flush、Stop 负责。服务的 `CModProcedure()` / `txruntime.Procedure(ctx)` 直接借用进程共享 Runtime 的受限 Executor，不增加服务级 Scope 或工作计数。所有已接纳事务完成后才允许任一服务最终 Flush，共享 WriteBack 最后排空。
+关闭仍以进程为单位。需要分别启停时部署为单进程单服务。服务声明 `procedure` 后，通过注入字段 `s.CMods.Procedure` 或 `txruntime.Procedure(ctx)` 借用本实例的 Executor。宿主等待全部实例的 Call 和 Submit 完成后，再调用任一服务的 `Flush`。各实例的 WriteBack 随所属 Procedure 排水，此时所依赖的存储仍然可用。
 
 已完成操作留下的错误可由 `server.CModShutdownReporter.ShutdownError()` 报告。它只读已有结果，不做 I/O 或重试。宿主即使因必要写入失败而延期，也会把登记错误合并给调用方。普通 Stop、Drain 直接返回的错误无需重复登记。
 
@@ -824,15 +888,15 @@ server drain failed timeout=5m0s err="server: drain service \"game\" with pendin
 
 应用与生成代码使用 tx 的公开包。Gate、Node、Actor 与通信实现随 tx 构建，无需同级 Due 仓库。升级时将 tx、配套 txgen 模板和各端生成物一起核对，见[独立验收](acceptance/due-absorption-da6-20261220.md)。下文的 `DUE_ETC`、`DUE_MODE` 和组件 ID 仍是有效配置。
 
-服务在 `ServiceSpec.Requires` 声明一次 `CModNode`。[宿主](../server/cmod_node.go)按逻辑服务创建节点，确定身份、开放准入并负责销毁。`Context.CModNode()` 返回当前服务的 [*actor.Node](../modules/actor/node.go)，仅供注册和执行。Login 与 Gate 不声明 Node。`AssemblySelection.CModIDs()` 保留 `due-node:<服务名>`，`HasCMod(CModNode)` 判断是否选中任一 Node。
+服务在 `Spec.Requires` 声明 `cmod.Require("due-node")`，通过 `CMods` 的 [`Node *actor.Node`](../modules/actor/node.go) 字段取得注册和执行能力。[宿主](../server/cmod_node.go)按服务创建 Node，确定身份、开放准入并负责销毁。Login 与 Gate 均不声明 Node。组合部署时，`ConfigProvider` 中的 `HasCMod(server.CModNode)` 只判断当前实例是否启用 Node。
 
 [集群资源](../modules/cluster/resources.go)打开时读取一次[通信配置](../modules/cluster/deployment.go)。`DUE_ETC` 指定 TOML 文件或包含 `etc.toml` 的目录，默认文件为 `./etc/etc.toml`。Gate 内部 DRPC、Node DRPC、Mesh 分别读取 `cluster.gate.addr`、`cluster.node.addr`、`transport.grpc.server.addr`。`DUE_MODE` 优先于文件顶层 `mode`，只在 `release` 和 `pre-release` 开启拨号重试耗尽后的冷却。
 
 [按闭包转换配置](../../txgame/server/internal/config/framework.go)时，选中 Cluster 才提供 `Config.Cluster`。选中 Node 时通过 `Config.NodeUnmarshal` 提供项目解码器，`Config.NodeFailures` 可按服务名预绑定失败观测。启用 Discovery 时它先于 Cluster 就绪，NID 由进程身份和服务名派生。独立宿主可仅启用集群成员登记，使用随机 NID。Login 单启无需打开 Cluster，Gate 单启无需 Node。
 
-显式声明 `CModCluster` 后通过 [Context.CModCluster()](../server/cmod_cluster.go) 借用 `*cluster.Resources`。独立工具自行打开的 `*cluster.Owner` 由工具关闭。成员发现、定位和 Mesh 客户端不向服务暴露关闭权。Gate 只发起 Call 时借用 `Resources.MeshClient`。Game 和 Pvp 合启仍各自持有独立 Node。普通 Tell 走 `actor.Node.Deliver`，Call 走定向 Mesh。
+显式声明 `cmod.Require("due-cluster")` 后通过 [`Cluster *cluster.Resources`](../server/cmod_cluster.go) 字段借用本实例的集群资源。Gate、Game 和 Pvp 合启时，各自打开和释放自己的 Cluster。Gate 借用本实例的 `Resources.MeshClient` 发起 Call，Game 和 Pvp 各有独立 Node。成员发现、定位和 Mesh 客户端不向服务暴露关闭权。独立工具自行打开的 `*cluster.Owner` 由工具关闭。普通 Tell 走 `actor.Node.Deliver`，Call 走定向 Mesh。
 
-[关闭契约](../server/shutdown_result_test.go)要求先封闭所有服务的准入，再解除本地绑定等待，保留 Locator 归属。Hang 公布失败随关闭结果上报，本地排水与必要写回仍继续。真实等待未完成、写回失败或退出确认失败时保留依赖。只在正常排水、必要写入和服务收尾成功后由宿主通过 Cluster 按 NID 登记正常退出，然后销毁 Node，最后释放共享资源。索引式 Fusion 的[提示排水](#fusion-indexed)不保证 MongoDB 已落盘。
+[关闭契约](../server/shutdown_result_test.go)要求先封闭所有服务的准入，再解除本地绑定等待，保留 Locator 归属。Hang 公布失败随关闭结果上报，本地排水与必要写回仍继续。真实等待未完成、写回失败或退出确认失败时保留依赖。宿主在必要写入和业务收尾成功后通过 Cluster 按 NID 登记正常退出，随后撤销本代 Node 和 Mesh 登记。撤销失败可续做，不重复已成功的确认。物理释放时才销毁 Node 并关闭借用的底层资源。索引式 Fusion 的[提示排水](#fusion-indexed)不保证 MongoDB 已落盘。
 
 ### 原生分派、调用与生命周期
 
@@ -2056,13 +2120,13 @@ Locks：仅声明类型 + ID
 
 业务已知 ID 时应在 Locks 中预声明。运行中才确定的对象由受管 Find/Create 动态补锁，保留等待图死锁检测。根事务被选为受害者时完整回滚，标准调用最多重试一次。取消或超时终止锁等待。不可回滚的外部副作用应放到 AfterCommit。
 
-共享 EntityCache 对象只能在有效 Procedure 内查询修改；普通读取使用 Snapshot。低层 `txn.Run(ctx, []txn.StoreTarget{...}, fn)` 供已拥有独占对象的基础设施或测试使用，先锁定并登记这些 Store。它不绕过唯一缓存准入，不能用于查询共享对象后再加锁。
+同一服务实例内共享的 EntityCache 对象只能在有效 Procedure 内查询修改。普通读取使用 Snapshot。低层 `txn.Run(ctx, []txn.StoreTarget{...}, fn)` 供已拥有独占对象的基础设施或测试使用，先锁定并登记这些 Store。它不绕过唯一缓存准入，不能用于查询共享对象后再加锁。
 
 `CheckCleanLockTargets` 保留现有调试配置名称，检查发生在 Store 登记、修改之前。已绑定 WriteBack 的 Procedure Runtime 允许此前未刷盘的脏状态。事务只回滚 Store 受控修改，不提供裸字段赋值回滚、跨进程锁或存储层 ACID。AfterCommit 在锁释放后执行，失败不撤销已提交内存状态。
 
 ### 有状态落盘调度
 
-`txn.Runtime` 负责锁、undo、savepoint 和事务协调，按宿主选择提交参与者。txgame 通过 `server.NewCModFusionProcedure()` 接入[索引式 Fusion](#fusion-procedure)。显式缓存宿主可绑定 `writeback.Runtime`，由 `writeback.Manager` 管理延迟刷写。只有非受管独立对象才在事务外直接调用 `db.Save`。
+`txn.Runtime` 负责锁、undo、savepoint 和事务协调，按宿主选择提交参与者。txgame 通过 `cmod.Require("procedure")` 接入[索引式 Fusion](#fusion-procedure)。显式缓存宿主可绑定 `writeback.Runtime`，由 `writeback.Manager` 管理延迟刷写。只有非受管独立对象才在事务外直接调用 `db.Save`。
 
 `txruntime.Save` 在活跃 Procedure 内返回稳定错误 `txruntime.ErrProcedureWrite`，结束后的事务上下文返回 `txn.ErrInactive`。项目 `db.Save` 直接转交该入口；独立的快照 `db.SaveChange` 仍须保留事务与共享实体检查，并复用同一个事务拒绝错误。
 
@@ -2782,17 +2846,17 @@ fusion: *main
 rank: redis://rank-proxy.example.com:6379
 ```
 
-[存储运行时](../storage/runtime/runtime.go)先解析全部路由，再按 URI 顺序建连并 Ping。多个名称指向同一 URI 时，每次装配只解析一次、共用一个连接池。不同 URI 即使指向相同地址也各自建池。[独立 Save](#fusion-indexed) 判定复用解析结果，按地址判断是否共享故障，不能靠换库号隔离。
+[存储运行时](../storage/runtime/runtime.go)先解析全部路由，再按 URI 顺序建连并 Ping。同一服务实例内多个名称指向同一 URI 时，只解析一次并共用一个连接池。不同服务实例即使配置相同也各自建池。同一实例内不同 URI 即使指向相同地址也各自建池。[独立 Save](#fusion-indexed) 判定复用解析结果，按地址判断是否共享故障，不能靠换库号隔离。
 
 普通和索引模式都将调用期限传给 go-redis 的套接字读写。普通模式沿用驱动或 URI 的重试配置，索引模式关闭隐式重试。旧的 URI 数组与 `min/max/shards` 配置直接报错。切换 URI 不会复制旧数据，必须由部署方安排迁移后再切换。
 
 GD 元数据的 `routeType` 在 Redis 中是存储名称；`RecordKey.ShardKey` 只参与 Key/Hash Tag 构造，不选择连接。
 `redis.Stores` 的单条操作与批量读取都按该名称选择 adapter，批量读取保持输入顺序，使用原生 `MGET`。
 
-业务直接操作 Redis 时使用共享命令接口，不接管连接生命周期：
+业务直接操作 Redis 时声明 `redis-storage`，通过 `Redis server.RedisStorage` 字段取得共享命令接口。连接生命周期仍由宿主管理。
 
 ```go
-client, err := runtime.CModRedisStorage().Clients().Client("rank")
+client, err := s.CMods.Redis.Clients().Client("rank")
 if err != nil { return err }
 result, err := client.Eval(ctx, script, keys, args...).Result()
 ```
@@ -2872,10 +2936,10 @@ Mongo adapter 通过统一 filter 抽象调用底层 client：默认 filter 是 
 条件回填若使用普通 BSON 字段作为 `idField`，该字段必须声明单字段唯一索引；否则入口在发起 Mongo 写入前返回错误，
 避免并发首次创建形成重复业务身份。物理 `_id` 直接使用 Mongo 自带的唯一索引。
 
-统一服务入口 服务声明 `CModMongoStorage` 后，可直接使用受路由与健康状态约束的原子能力：
+服务声明 `mongo-storage` 后，通过 `Mongo server.MongoStorage` 字段使用受路由与健康状态约束的原子能力。
 
 ```go
-mongoStorage := runtime.CModMongoStorage()
+mongoStorage := s.CMods.Mongo
 high, err := mongoStorage.Reserve(ctx, "global", int64(1), "project_counters", "example", 100)
 if err != nil {
 	return err
@@ -3194,15 +3258,24 @@ func (f fakeLoader) LoadDocument(context.Context, meta.TypeSpec, storage.RecordK
 <a id="fusion-procedure"></a>
 ## Fusion 同步 Procedure（ST4）
 
-[服务装配](../server/cmod_procedure.go)选择 `server.NewCModFusionProcedure()`，同时在已配置 Redis、Mongo 与健康探测的 `cfg` 上指定稳定的 Dirty 命名空间。消费端也须启用该命名空间。无命名空间或同一宿主将索引模式与 WriteBack 组合使用，启动校验失败。[txgame 装配](../../txgame/server/services/registration.go)使用该模式，Dirty 命名空间沿用稳定的延迟任务前缀。
+[默认 Procedure](../server/builder.go) 在根提交时直接写入 Fusion。[txgame 的 Game](../../txgame/server/services/game/registration.go) 还需直接声明 `fusion-storage`，供业务访问受管根。以下只展示事务与存储部分，`cfg` 已配置 Redis、MongoDB 与健康探测，`Service` 是项目实现的服务。
 
 ```go
 cfg.Runtime.Fusion.DirtyNamespace = "game-test"
-builder := server.New(cfg).GeneratedData(data.DefaultTypeRegistry()).
-    CMods(server.NewCModFusionProcedure())
-// 服务还需显式声明以下两项能力
-requires := []server.CModID{server.CModProcedure, server.CModFusionStorage}
+builder := server.New(cfg).GeneratedData(data.DefaultTypeRegistry())
+builder.Services(server.ServiceRegistration{
+    Spec: server.ServiceSpec{
+        Name: "game",
+        Requires: []cmod.Requirement{
+            cmod.Require("procedure"),
+            cmod.Require("fusion-storage"),
+        },
+    },
+    Instance: &Service{},
+})
 ```
+
+消费端也须启用相同的 Dirty 命名空间。默认 Procedure 缺少命名空间，或同一宿主将索引模式与独立 WriteBack 组合使用时，启动校验失败。txgame 的 Dirty 命名空间沿用稳定的延迟任务前缀。
 
 生成器通过 [domain 声明](../../txgen/docs/reference.md#fusion-domain)选择受管根。以下为 `Process` 内的调用，完整示例见[双宿主测试](../../txgen/tests/testdata/fusion/procedure_test.go)。
 
@@ -3319,7 +3392,7 @@ txgame 走[同步提交](#fusion-procedure)和[索引模式](../storage/runtime/
 
 1. 业务变更记录在生成 Store 的字段槽、集合 key/index 和脏子节点索引中。
 2. Redis Lua patch 热数据、递增 `@v`，并把 main/subKey/`@v` 的 TTL 统一刷新为 `dirtyTTL`。
-3. `Strategy` 将 `TypeSpec + RecordKey` 登记到进程内 `DelayTaskDispatcher`；相同根记录只保留最新登记。
+3. `Strategy` 将 `TypeSpec + RecordKey` 登记到本实例的 `DelayTaskDispatcher`。同一分发器内相同根记录只保留最新登记。
 4. Redis 热写与本地登记完成后，本次 Fusion 保存即可返回成功。受管对象先由 Procedure 登记 WriteBack，只有独立对象才能在事务外直接 `db.Save`。
 5. 后台分发器把唯一一条延迟保存任务写入 Redis delayed task backend。
 6. 无索引发布器进入连续退避时记录 Warn，按有上限的指数退避持续重试。成功后移除对应 pending，实际重投的批次全部成功后记录 Info。
@@ -3402,9 +3475,9 @@ if err := scheduler.Start(appContext); err != nil {
 }
 ```
 
-运行期不为每次 Fusion 调用额外 Ping Redis 与 Mongo。项目运行时由后台探针和真实 I/O 错误分别维护两个 backend 的健康状态，并在业务入口执行模式级检查：Redis 类型只要求 Redis 健康，Mongo 类型只要求 Mongo 健康，Fusion 类型要求两端都健康。Mongo 已知不可用时，即使底层 Redis 可能命中热数据，Fusion 业务读取和写入也会在进入 Strategy 前返回 `runtime.ErrStorageUnavailable`。Redis/Mongo 的短时不可用只会让当前调用返回 `error`，不会使 `txgame` panic；业务 handler 应捕获错误并结束本次上行请求。
+运行期不为每次 Fusion 调用额外 Ping Redis 与 Mongo。各实例的存储运行时通过后台探针和真实 I/O 错误独立维护两个后端的准入状态。[进程指标](#runtime-health-metrics)汇总阻断读数，一个实例的闸门不会直接影响另一个实例的准入。Redis 类型只要求 Redis 健康，Mongo 类型只要求 Mongo 健康，Fusion 类型要求两端都健康。Mongo 已知不可用时，即使底层 Redis 可能命中热数据，Fusion 业务读取和写入也会在进入 Strategy 前返回 `runtime.ErrStorageUnavailable`。Redis/Mongo 的短时不可用只会让当前调用返回 `error`，不会使 `txgame` panic；业务 handler 应捕获错误并结束本次上行请求。
 
-具体 go-redis/Mongo driver client 只把网络、超时等真实外部调用失败包装为 `storage.BackendError`，通用 Redis/Mongo adapter 只传播已经分类的错误。RecordKey 校验、变更/字段映射、BSON/Redis 返回值解码、未知 Lua 返回值等请求或协议语义错误，以及调用方 context 取消，不会关闭全局健康状态。自定义 driver adapter 需要遵守同一规则：只在能确认是后端通信失败的位置调用 `storage.NewBackendError`，项目运行时通过 `storage.BackendFromError` 识别故障来源。`storage.NewBackendError` 还会统一保留 `context.Canceled` 和 `context.DeadlineExceeded` 的原始语义，避免遗漏某个 driver 分支后误伤全局健康闸门。
+具体 go-redis/Mongo driver client 只把网络、超时等真实外部调用失败包装为 `storage.BackendError`，通用 Redis/Mongo adapter 只传播已经分类的错误。RecordKey 校验、变更/字段映射、BSON/Redis 返回值解码、未知 Lua 返回值等请求或协议语义错误，以及调用方 context 取消，不会触发本实例的后端阻断。自定义 driver adapter 需要遵守同一规则：只在能确认是后端通信失败的位置调用 `storage.NewBackendError`，项目运行时通过 `storage.BackendFromError` 识别故障来源。`storage.NewBackendError` 还会统一保留 `context.Canceled` 和 `context.DeadlineExceeded` 的原始语义，避免错误触发本实例的健康闸门。
 
 [Redis 适配器](../storage/redis/goredis/client.go)收到套接字超时时，若调用期限已到，同时保留 `context.DeadlineExceeded` 和底层 I/O 错误，只结束本次调用。期限尚未到或没有设置期限时，套接字超时仍按 Redis 通信故障处理。已发送的 Fusion 提交未获确认时，仍须按 `storage.ErrCommitUnknown` 核对结果，禁止自动重投。
 
@@ -3646,11 +3719,11 @@ return errors.Join(claimErr, settleErr)
 <a id="runtime-health-metrics"></a>
 ### 存储准入与服务发现指标
 
-[进程注册表](../metrics/health.go)按已启动的 CMod 提供以下读数。抓取仅访问本地状态，不触发探测。未装配或已卸载时对应序列缺失，不能解释为健康。每个来源以最近一次登记为准，旧实例退出不会撤下新读数。
+[进程注册表](../metrics/health.go)只读取本地状态，不触发探测。存储闸门按后端聚合同一进程中已登记的实例，每个实例只注销自己的读数。该后端没有来源时序列缺失，不能解释为健康。Discovery 仍读取进程级 Watch。各项独立采集，已开始的抓取可能包含随后注销的来源。
 
 | 指标 | 支持的判断 |
 | --- | --- |
-| `tx_storage_admission_blocked{backend="redis"}`、`backend="mongo"` | 1 表示本进程的健康闸门正阻断该后端，0 表示闸门未阻断。独立 Save 另看发布、领取和结算。闸门状态不能代替外部服务可用性监测 |
+| `tx_storage_admission_blocked{backend="redis"}`、`backend="mongo"` | 同一后端任一实例阻断即为 1，所有已登记实例都未阻断才为 0。独立 Save 另看发布、领取和结算。闸门状态不能代替外部服务可用性监测 |
 | `tx_discovery_snapshot_ready` | 1 表示当前 Watch 已发布有效目录，空目录也可有效。中断后立即置 0，重建期间不沿用首次就绪状态 |
 | `tx_discovery_watch_errors_total` | 本次运行期间每次 Watch 异常退出或重建失败计一次，不含停服取消。两次抓取之间已恢复的短暂中断也能留下计数 |
 
@@ -3659,19 +3732,19 @@ return errors.Join(claimErr, settleErr)
 <a id="fusion-save-metrics"></a>
 ### Fusion Save 与 Dirty 指标
 
-[索引式 Fusion](#fusion-indexed) 启动调度器后自动向 [tx 注册表](../metrics/fusion.go)登记本进程的 [SaveStats](../storage/task/save_stats.go)。沿用 `metrics.Handler()` 和已有的 `/metrics`，无需额外扫描或业务埋点。未装配或已停止时仅输出 `tx_fusion_source_available 0`。登记后为 1，包含来源在内共 21 个指标族、33 条序列。来源可用只表示已登记，判断轮询是否还在推进要结合最近成功时间与执行位。
+每个[索引式 Fusion](#fusion-indexed) 运行时启动调度器后，向[进程注册表](../metrics/fusion.go)登记本实例的 [SaveStats](../storage/task/save_stats.go)。沿用 `metrics.Handler()` 和已有的 `/metrics`。只要有一个来源，`tx_fusion_source_available` 就为 1，含该指标共 21 个指标族、33 条序列。多实例不增加标签或序列。来源可用只表示已登记，判断轮询是否推进还需结合最近成功时间和执行位。
 
-下表名称统一省略 `tx_fusion_`。以 `_total` 结尾的是累计计数，其他项是当前值。只有表中列出的固定标签，多个路由、桶和执行位在进程内合并。
+下表名称统一省略 `tx_fusion_`。`_total` 按进程累计。部分实例退出时保留其注销前的累计值，避免计数回退。其他读数只汇总当前登记的来源。最后一个来源退出后清空累计，仅输出 `tx_fusion_source_available 0`。抓取逐项读取本地原子值，不能据此还原同一时刻的队列快照，也不保证退出前的最后一次变化已被抓取。
 
 | 名称 | 读数含义 |
 | --- | --- |
-| `save_publish_pending` | 去重后的本地提示数，含正在发布的提示，上限 4096。发布成功只移除对应代次 |
+| `save_publish_pending` | 各分发器本地去重后的提示数之和，含正在发布的提示。每个分发器上限 4096，进程合计可超过该值。发布成功只移除对应代次 |
 | `save_publish_deferred_total`、`save_publish_errors_total` | 分别计满额或停止接收时拒收的提示，以及调用发布队列返回错误的次数。关闭时清空的剩余提示另见排水日志 |
 | `save_publish_expired_total` | 已接纳但因本地窗口或重投到期限制退出的提示数，按实际移除计。包含受同批失败阻塞而未能首投的提示，不能据此推断 Save 缺失数或数据损失 |
 | `save_claimed_total`、`save_poll_errors_total` | 有效租约数与出错轮次。同一轮可同时增长，例如缺载荷的同页仍有健康任务 |
 | `save_handler_errors_total` | 每次处理任务返回错误计一次，包含重试和回写预算超时。正常修订续排和随外层取消退出不计。后续退避结算即使失败也不撤回本次计数 |
-| `save_conflicts_total{reason}` | 索引式运行时对锁等待超时记 `lock_timeout`，Mongo 条件写版本冲突记 `version`。已计入处理失败总数，均不关闭共享准入 |
-| `save_poll_last_success_timestamp_seconds`、`save_inflight` | 无错误轮询完成时的 Unix 秒，含空轮询，首次成功前为 0。执行中数量覆盖 Handler 到结算返回，执行位全忙时会暂停领取 |
+| `save_conflicts_total{reason}` | 索引式运行时对锁等待超时记 `lock_timeout`，Mongo 条件写版本冲突记 `version`。已计入处理失败总数，均不触发本实例的后端阻断 |
+| `save_poll_last_success_timestamp_seconds`、`save_inflight` | 各实例最近一次无错误轮询完成时间取最早的 Unix 秒，含空轮询。任一实例尚未成功时为 0。执行中数量按实例求和，覆盖 Handler 到结算返回，单个调度器执行位全忙时暂停领取 |
 | `save_missing_payload_total` | 领取时发现的缺载荷条次。同一条可重复出现，不推进其排期或尝试次数 |
 | `save_confirm_total{result}` | 普通 Mongo 条件写成功后，Redis 确认清脏为 `confirmed`，修订已变为 `revision_changed`。确认报错、空任务、删除和超期回收均不计 |
 | `save_settlements_total{result}` | `complete` 完成当前租约，仍可能有后续排期。失败退避登记成功为 `retry`。两种操作遇到旧令牌均记 `lease_lost`，其他结算失败记 `error`。旧令牌 Complete 仍幂等返回 |
@@ -3680,9 +3753,9 @@ return errors.Join(claimErr, settleErr)
 | `dirty_candidates_total{age}` | 以读页时间减 Dirty 首次应回写时间，满 20 分钟且不足 24 小时为 `20m_to_24h`，满 24 小时为 `ge_24h`。有效候选按发现次数计，含同页局部错误及尚未尝试补漏的候选 |
 | `dirty_repair_total{result}` | 复用 [Lua](../storage/task/redis/scripts/enqueue.lua) 已有的排期检查和 HSETNX 返回值。新增排期为 `scheduled`，仅补载荷为 `payload_restored`，原状态完整为 `unchanged`，孤立 pending 或调用失败为 `error` |
 | `dirty_expired_total` | Save 消费时发现整组热键已失且超期，在清理前随损失日志记一次。清理失败再遇到时会重复统计 |
-| `dirty_last_expired_timestamp_seconds` | 本进程最近一次发现上述事件的 Unix 秒，未发现时为 0。记录消费端发现时刻，与原排期 `firstDueAt`、回收结果和抓取时刻分开 |
+| `dirty_last_expired_timestamp_seconds` | 当前已登记实例最近发现上述事件的 Unix 秒取最大值，均未发现时为 0。记录消费端发现时刻，与原排期 `firstDueAt`、回收结果和抓取时刻分开 |
 
-排查时先看来源与轮询，再对照确认、结算和补漏。下面的窗口仅作查询示例，跨实例聚合前要限定同一环境和集群。
+排查时先看来源与轮询，再对照确认、结算和补漏。下面的窗口仅作查询示例，跨进程聚合前要限定同一环境和集群。同一进程内的多个调度器共用指标序列，无法据此定位具体的服务实例。
 
 ```promql
 sum by (instance, result) (increase(tx_fusion_save_settlements_total[5m]))
@@ -3864,7 +3937,7 @@ go test ./tests -run 'Test(RedisVersionKey|RedisConditionalTTL|RedisCollectionEl
 
 ### 读取不到数据
 
-- 确认项目已在启动时绑定执行期 Provider 且启用了对应 CMod；默认 Find/Snapshot 必须使用有效 Provider，不提供全局 Reader 回退。独立工具的显式 Load 可以直接传入 Reader，不参与共享缓存。
+- 确认当前操作上下文携带本实例的 Provider，且该服务直接声明了对应 CMod；默认 Find/Snapshot 必须使用有效 Provider，不提供全局 Reader 回退。独立工具的显式 Load 可以直接传入 Reader，不参与共享缓存。
 - 确认 `@storage.mode` 与所属服务已装配的 reader 匹配；Fusion 类型默认读 Fusion reader，Redis 类型默认读 Redis reader，Mongo 类型默认读 Mongo reader。
 - 确认 `idField` 和 `routeBy` 使用 Go 字段名，例如 `RoleId`，不是 `roleId`、`_id` 或 msgpack 名。
 - 如果 `routeBy != idField`，确认调用的是带 route 字段参数的 helper，或手动构造了带 `ShardKey` 的 `RecordKey`。
@@ -3905,29 +3978,71 @@ go test ./tests -run 'Test(RedisVersionKey|RedisConditionalTTL|RedisCollectionEl
 
 ### JetStream 可靠 Actor 任务
 
-统一服务入口 服务通过 `Requires: []server.CModID{server.CModTaskQueue}` 声明能力，在 Factory 中取得 `publisher := runtime.CModTaskQueue()` 并保存该窄能力。它不暴露 NATS 连接、ACK 或消费者控制。
+<a id="task-cmods"></a>
+
+#### 项目模组接入
+
+项目在自己的[模组清单](../../txgame/server/internal/projectcmod/project.go)中登记 [`taskqueue.Catalog()`](../modules/taskqueue/catalog.go)，包路径为 `github.com/ngnl47/tx/modules/taskqueue`。任务消息和发布接口在 [`github.com/ngnl47/tx/modules/tasks`](../modules/tasks/tasks.go)。`Build` 只列服务，登记定义不会打开连接。
 
 ```go
-config.TaskQueue = tasks.Config{
-    URL: "nats://127.0.0.1:4222",
-    Stream: "GAME_TASKS", Subject: "game.tasks",
-    Consumer: "game-workers", DeadLetter: "game.tasks.dead",
-    RecoveryStream: "GAME_TASK_EVENTS", RecoveryConsumer: "task-recovery",
-    Timeout: 30 * time.Second,
-    Handle: handleTask, // 应用定位实体并等待原生 Actor Call 完成。
+func Project() server.Project {
+    return server.Project{CMods: taskqueue.Catalog()}
 }
-
-// 业务 Handler 中持久投递；payload 是业务协议编码后的内容。
-err := publisher.Publish(ctx,
-    tasks.Message{UID: 100000000001, Name: "reward", Payload: payload},
-)
 ```
 
-这里 `tasks` 来自 `github.com/ngnl47/tx/modules/tasks`。Publish 成功表示 JetStream 已确认发布，不表示奖励已经执行；它不等于普通 RPC 的本地接纳。队列只调用配置中的 `Handle(ctx, tasks.Message)`，不依赖 CModActor，不拥有实体目录。应用复用 Due 定位和生成的原生 Actor Call；Handle 返回 nil 后 ACK，`tasks.ErrRejected` 先持久转存死信，普通错误保留任务。客户端通知走 Due 原生 Push/频道，经 Gate SID 邮箱下行。
+服务在 `Spec.Defaults` 提供 `taskqueue.StreamOptions`。仅提供参数不会启用 `task-stream` 或授予访问权。发布和消费都依赖它，同一实例共用一条连接，不同实例各自建连。服务无法直接取得连接或 Worker。
 
-资源需预先部署：源流使用 FileStorage/WorkQueuePolicy 并匹配投递主题；Consumer 为已有 durable、显式 ACK，过滤规则必须覆盖投递主题；死信主题匹配另一条 FileStorage/LimitsPolicy 流。框架不自动创建、扩容、修改或删除这些共享资源。部署侧配置 AckWait、MaxAckPending、保留时间、磁盘/消息上限和满额策略。Consumer 留空时仅发布，不启动消费；选择消费时必须配置 Handle、DeadLetter 和正数 Timeout。
+| 用途 | `Spec.Requires` 中的声明 | `s.CMods` 中的字段 |
+| --- | --- | --- |
+| 仅发布 | `cmod.Require("task-publisher")` | `Publisher tasks.Publisher` |
+| 仅消费 | `taskqueue.ConsumerOptions{…}` | 无需字段，直接绑定实例方法 |
+| 同时发布和消费 | 同时列出以上两项 | `Publisher tasks.Publisher` |
 
-消费者在服务与 RPC 初始化完成后启动。排水先关闭服务外部准入，再等待消费回调完成，然后关闭 Actor 准入并继续原有 Actor 排水、写回和连接收尾；因此消费排水期间 Actor 准入仍保留。等待超时保留资源，可以重试 Stop。消费错误不等于排水失败：未成功处理的任务仍保留在 JetStream。Timeout 只限制消费等待，不保证远端业务停止，续期与 ACK 也不提供幂等保证。
+下例只展示消费接线，实际业务使用的其他能力仍须直接声明。`ConsumerOptions.Timeout` 使用 Go 时长字符串（如 `"30s"`）。选中消费模组后，工厂在预检期间将它解析为正的 `time.Duration`，供普通消费和补漏使用。仅发布的服务无需解析消费参数。
+
+```go
+func Registration(cfg Config) server.ServiceRegistration {
+    s := &Service{}
+    return server.ServiceRegistration{
+        Spec: server.ServiceSpec{
+            Name: "game",
+            Defaults: []cmod.Requirement{
+                taskqueue.StreamOptions{URL: cfg.URL, Stream: cfg.Stream, Subject: cfg.Subject},
+            },
+            Requires: []cmod.Requirement{
+                taskqueue.ConsumerOptions{
+                    Consumer: cfg.Consumer, DeadLetter: cfg.DeadLetter,
+                    RecoveryStream: cfg.RecoveryStream, RecoveryConsumer: cfg.RecoveryConsumer,
+                    Timeout: cfg.Timeout, Handle: s.handleTask,
+                },
+            },
+        },
+        Instance: s,
+    }
+}
+```
+
+#### txgame 的发布与消费
+
+[`task-demo`](../../txgame/server/examples/task-demo/main.go) 只声明发布能力，无需清空配置中的消费者名。业务将编码后的请求交给发布接口。
+
+```go
+err := s.CMods.Publisher.Publish(ctx, tasks.Message{
+    UID: roleID, Name: "role.Role.StorageProbe", Payload: payload,
+})
+```
+
+[Game](../../txgame/server/services/game/registration.go) 未配置 `runtime.cmods.taskQueue` 时不启用任务模组。有配置时按[项目参数](../../txgame/server/internal/projectcmod/tasks.go)选择，`consumer` 留空只启用发布，指定消费者则只启用消费。Game 目前没有发布调用，因此即使启用了发布模组也无需声明 `Publisher` 字段。消费入口直接绑定 [`s.handleTask`](../../txgame/server/services/game/tasks.go)，按 UID 定位 Role，等待生成的 Actor Call 返回。项目自己解释 YAML，宿主不识别任务配置或业务方法。
+
+队列不给回调附加服务授权。Actor 接收入口自行绑定目标 Provider。若回调本身需要操作 GD，服务在 `Init` 取得 `server.ServiceContext(ctx).Runtime()`，在回调中用 `ctx = txruntime.Bind(ctx, s.provider)` 绑定本实例 Provider。保留任务独立期限，不保存启动上下文。参见[发布与消费服务](../tests/assembly_tasks_test.go)。
+
+#### 确认、排水与补漏
+
+`Publish` 返回 nil 表示 JetStream 已确认持久发布，业务可能尚未开始执行。发布超时后结果可能未知，不能盲目重发。消费期限内 `Handle` 返回 nil 后尝试 ACK，返回 `tasks.ErrRejected` 时先持久转存死信再尝试 ACK。普通错误、超时和转存失败均不确认。ACK 不能证明业务成功或 Fusion 已最终写入 MongoDB。
+
+资源须预先部署。源流使用 FileStorage/WorkQueuePolicy 并匹配投递主题。消费需要已有 durable、显式 ACK 和覆盖投递主题的过滤规则。死信主题匹配另一条 FileStorage/LimitsPolicy 流。框架不自动创建、扩容、修改或删除这些共享资源。部署侧配置 AckWait、MaxAckPending、保留时间、磁盘与消息上限和满额策略。选择 `task-consumer` 时必须提供 Consumer、Handle、DeadLetter 和正数 Timeout。
+
+[消费模组](../modules/taskqueue/source.go)先用 JetStream 的 `Messages` 打开订阅，公布成功后依次启动补漏与普通消费循环。第一次调用 `Next` 才拉取。排水先关服务外部准入，通知普通消费和补漏停领。等消费循环与本地 Handler 都结束后才关闭 Actor 的执行入口。处理超时后不依据迟到结果确认，排水等待超时保留依赖并允许重试 Stop。排水成功只说明本地工作结束，未成功确认的任务仍由 JetStream 按策略处理。远端业务可能仍在运行。
 
 当前已有框架及 txgame 正式入口的真实集成验证；示例默认不启用。MaxDeliver 通知捕获与残留恢复已接线；满额边界已有真实验证；生产物理故障域、磁盘同步策略与容量验收、业务死信补偿尚未完成，不作为完整生产可靠任务方案验收。
 
@@ -3963,13 +4078,13 @@ Gate node 通过项目 AccountAccess/IdentityResolver 完成账号验票和原 S
 
 ### Mongo 版本条件替换
 
-统一服务入口 的 `CModMongoStorage()` 暴露 `ReadDocumentVersion` 和 `ReplaceDocumentAtVersion`。先读取版本，再读取完整文档，最后以原版本条件替换；明确的 `mongo.ErrVersionConflict` 表示需要重新读取并重新判断业务条件，不能直接拿新版本覆盖旧快照。两个方法沿用存储路由与健康准入。
+`Mongo server.MongoStorage` 字段提供 `ReadDocumentVersion` 和 `ReplaceDocumentAtVersion`。先读取版本，再读取完整文档，最后以原版本条件替换。明确的 `mongo.ErrVersionConflict` 表示需要重新读取并重新判断业务条件，不能直接拿新版本覆盖旧快照。两个方法沿用存储路由与健康准入。
 
 该能力不提供多文档事务，也不定义账号、建角、服务器目录或合服规则；这些规则由项目维护。网络错误不能证明条件写未提交，调用方应从持久化状态恢复，而不是盲目重试业务操作。
 
 服务上下文的统一 Actor、Reader、Writer、Procedure 和业务 Redis 入口见 [运行时访问](runtime-access.md)。CMod 由服务显式声明，框架不从 GD 注解推导。
 
-服务可实现 统一服务入口 `ServiceFlusher.Flush(ctx)`：Actor 和后台任务排空后、CMod 排水前完成独占数据最终保存；失败保留依赖，阻止正常 Stop 成功。成功阶段不重复执行。详见 [服务持久化收尾](runtime-access.md#服务持久化收尾)。
+服务可实现 `server.ServiceFlusher` 的 `Flush(ctx)`，在 Actor 和后台任务排空后、CMod 排水前完成独占数据最终保存。失败保留依赖，阻止正常 Stop 成功。成功阶段不重复执行。详见 [服务持久化收尾](runtime-access.md#服务持久化收尾)。
 
 
 ### 共享 GD 访问边界

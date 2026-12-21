@@ -4,19 +4,19 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/ngnl47/tx/cmod"
 )
 
-// 构造阶段的能力声明错误必须变成启动错误，并清理已经启动的服务。
+// 服务初始化时的能力声明错误必须变成启动错误，并清理已经启动的服务。
 func TestCapabilityFailureRollsBackStartedService(t *testing.T) {
 	stopped := false
 	server, err := New(Config{AppID: "capability-test"}).Services(
-		ServiceRegistration{Spec: ServiceSpec{Name: "first"}, Factory: func(Context) (Service, error) {
-			return &capabilityTestService{stopped: &stopped}, nil
-		}},
-		ServiceRegistration{Spec: ServiceSpec{Name: "second"}, Factory: func(runtime Context) (Service, error) {
-			_ = runtime.CModProcedure()
-			return serviceFunc(func(context.Context) error { return nil }), nil
-		}},
+		ServiceRegistration{Spec: ServiceSpec{Name: "first"}, Instance: &capabilityTestService{stopped: &stopped}},
+		ServiceRegistration{Spec: ServiceSpec{Name: "second"}, Instance: &initProbe{run: func(runtime Context) error {
+			runtime.CModProcedure()
+			return nil
+		}}},
 	).Build()
 	if err != nil {
 		t.Fatal(err)
@@ -35,69 +35,76 @@ type capabilityTestService struct{ stopped *bool }
 func (*capabilityTestService) Init(context.Context) error   { return nil }
 func (s *capabilityTestService) Stop(context.Context) error { *s.stopped = true; return nil }
 
-// Setup/CMod 边界只转换能力错误，继续使用既有的逆序清理。
-func TestCapabilityFailureAtAssemblyBoundaries(t *testing.T) {
-	for _, phase := range []string{"setup", "start", "validate"} {
-		t.Run(phase, func(t *testing.T) {
-			stopped := false
-			cleanup := false
-			mod := &capabilityTestMod{phase: phase, stopped: &stopped}
-			builder := New(Config{AppID: "capability-test"}).CMods(mod).Services(ServiceRegistration{
-				Spec:    ServiceSpec{Name: "game", Requires: []CModID{"custom"}},
-				Factory: func(Context) (Service, error) { return serviceFunc(func(context.Context) error { return nil }), nil },
-			})
-			if phase == "setup" {
-				builder.Setup(func(Context) (func(), error) { return func() { cleanup = true }, nil })
-				builder.Setup(func(c Context) (func(), error) { c.CModProcedure(); return nil, nil })
-			}
-			server, err := builder.Build()
+// Setup 的能力错误仍转回启动失败，已完成的绑定需要清理。
+func TestCapabilityFailureAtSetup(t *testing.T) {
+	cleaned := false
+	app, err := New(Config{AppID: "capability-test"}).
+		Services(ServiceRegistration{Spec: ServiceSpec{Name: "game"}, Instance: &initProbe{run: func(Context) error { return nil }}}).
+		Setup(func(Context) (func(), error) { return func() { cleaned = true }, nil }).
+		Setup(func(c Context) (func(), error) { c.CModProcedure(); return nil, nil }).
+		Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = app.Start(t.Context(), RunOptions{Services: []string{"game"}})
+	if err == nil || !strings.Contains(err.Error(), "procedure") || !cleaned {
+		t.Fatalf("启动错误 = %v, 已清理 = %v", err, cleaned)
+	}
+}
+
+// 构造失败时计划可能还没有返回。Init 失败时，资源和 Setup 绑定已经建立。
+func TestServiceStartupPreservesBusinessPanic(t *testing.T) {
+	for _, stage := range []string{"Factory", "Init"} {
+		t.Run(stage, func(t *testing.T) {
+			marker := "business panic in " + stage
+			project := Project{CMods: []cmod.Registration{
+				cmod.Define(cmod.Spec{Name: "report"}, func(cmod.Unit) (*panicOwner, error) {
+					if stage == "Factory" {
+						panic(marker)
+					}
+					return &panicOwner{}, nil
+				}),
+			}}
+			var bound, cleaned bool
+			service := &panicService{marker: marker}
+			app, err := project.New(Config{AppID: "panic-test"}).
+				Setup(func(Context) (func(), error) {
+					bound = true
+					return func() { cleaned = true }, nil
+				}).
+				Services(ServiceRegistration{
+					Spec:     ServiceSpec{Name: "game", Requires: []cmod.Requirement{cmod.Require("report")}},
+					Instance: service,
+				}).Build()
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = server.Start(context.Background(), RunOptions{Services: []string{"game"}})
-			if err == nil || !strings.Contains(err.Error(), "procedure") {
-				t.Fatalf("启动错误 = %v", err)
-			}
-			if stopped != (phase != "validate") {
-				t.Fatalf("模块清理 = %v，阶段 %s", stopped, phase)
-			}
-			if phase == "setup" && !cleanup {
-				t.Fatal("Setup 清理未执行")
-			}
-			if phase == "validate" && !strings.Contains(err.Error(), "Validate") {
-				t.Fatalf("缺少阶段诊断: %v", err)
-			}
+			defer func() {
+				if got := recover(); got != marker {
+					t.Fatalf("panic = %v", got)
+				}
+				wantStops := 0
+				if stage == "Init" {
+					wantStops = 1
+				}
+				if bound != (stage == "Init") || cleaned != bound || service.stops != wantStops || service.flushes != 0 {
+					t.Fatalf("启动回滚错误，已绑定 %v，已清理 %v，Stop %d 次，Flush %d 次", bound, cleaned, service.stops, service.flushes)
+				}
+			}()
+			_ = app.Start(t.Context(), RunOptions{Services: []string{"game"}})
 		})
 	}
 }
 
-type capabilityTestMod struct {
-	phase   string
-	stopped *bool
+type panicOwner struct{}
+
+func (*panicOwner) Start(cmod.Context) error { return nil }
+
+type panicService struct {
+	marker         string
+	stops, flushes int
 }
 
-func (*capabilityTestMod) Spec() CModSpec { return CModSpec{ID: "custom"} }
-func (m *capabilityTestMod) Validate(c CModContext) error {
-	if m.phase == "validate" {
-		c.CModProcedure()
-	}
-	return nil
-}
-func (m *capabilityTestMod) Start(c CModContext) error {
-	if m.phase == "start" {
-		c.CModProcedure()
-	}
-	return nil
-}
-func (m *capabilityTestMod) Stop(context.Context) error { *m.stopped = true; return nil }
-
-func TestServiceFactoryBusinessPanicIsNotConverted(t *testing.T) {
-	marker := "business panic"
-	defer func() {
-		if got := recover(); got != marker {
-			t.Fatalf("panic = %v", got)
-		}
-	}()
-	adapter := serviceAdapter{registration: ServiceRegistration{Spec: ServiceSpec{Name: "game"}, Factory: func(Context) (Service, error) { panic(marker) }}}
-	_ = adapter.Init(nil)
-}
+func (s *panicService) Init(context.Context) error  { panic(s.marker) }
+func (s *panicService) Stop(context.Context) error  { s.stops++; return nil }
+func (s *panicService) Flush(context.Context) error { s.flushes++; return nil }

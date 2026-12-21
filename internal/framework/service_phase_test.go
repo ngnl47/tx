@@ -102,8 +102,8 @@ func TestAllServicesInitializeBeforeStartupAndOpenTogether(t *testing.T) {
 			if _, err := firstAdmission.Enter(); !errors.Is(err, lifecycle.ErrNotReady) {
 				t.Fatal("组合启动未完成即接纳业务", err)
 			}
-			if server.runtime.instanceSnapshot().Status != "running" {
-				t.Fatal("基础设施状态尚未就绪")
+			if server.runtime.instanceSnapshot().Status != "starting" {
+				t.Fatal("后续服务尚未启动就公布了进程就绪")
 			}
 			return nil
 		}}
@@ -114,6 +114,9 @@ func TestAllServicesInitializeBeforeStartupAndOpenTogether(t *testing.T) {
 	}
 	if err = server.Start(t.Context(), RunOptions{Services: []string{"first", "second"}}); err != nil {
 		t.Fatal(err)
+	}
+	if server.runtime.instanceSnapshot().Status != "running" {
+		t.Fatal("全部服务就绪后未公布进程 Running")
 	}
 	if err = server.Stop(t.Context()); err != nil {
 		t.Fatal(err)

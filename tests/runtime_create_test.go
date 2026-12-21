@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/cmod"
 	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/txn"
 	"github.com/ngnl47/tx/modules/writeback"
@@ -29,9 +30,9 @@ func (c createWriteBackComponent) Start(ctx txserver.CModProcedureContext) error
 func (c createWriteBackComponent) Drain(ctx context.Context) error { return c.manager.Shutdown(ctx) }
 func (createWriteBackComponent) Stop(context.Context) error        { return nil }
 
-type createService func(context.Context) error
+type createService struct{ ctx context.Context }
 
-func (s createService) Init(ctx context.Context) error { return s(ctx) }
+func (s *createService) Init(ctx context.Context) error { s.ctx = ctx; return nil }
 
 // 首个共享 GD 操作直接创建，必须由正式 Provider 完成缓存与写回的惰性装配。
 func TestRuntimeFirstCreateInitializesEntityCache(t *testing.T) {
@@ -45,12 +46,10 @@ func TestRuntimeFirstCreateInitializesEntityCache(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var serviceCtx context.Context
-			app, err := txserver.New(txserver.Config{AppID: "first-create"}).CMods(mod).Services(txserver.ServiceRegistration{
-				Spec: txserver.ServiceSpec{Name: "game", Requires: []txserver.CModID{txserver.CModProcedure}},
-				Factory: func(txserver.Context) (txserver.Service, error) {
-					return createService(func(ctx context.Context) error { serviceCtx = ctx; return nil }), nil
-				},
+			service := &createService{}
+			app, err := txserver.New(txserver.Config{AppID: "first-create"}).Services(txserver.ServiceRegistration{
+				Spec:     txserver.ServiceSpec{Name: "game", Requires: []cmod.Requirement{mod}},
+				Instance: service,
 			}).Build()
 			if err != nil {
 				t.Fatal(err)
@@ -70,7 +69,7 @@ func TestRuntimeFirstCreateInitializesEntityCache(t *testing.T) {
 			}
 			root := &managedRoot{descriptor: descriptor}
 			failure := errors.New("rollback")
-			err = txruntime.Call(serviceCtx, entityProcedure(func(tx *txn.Tx) error {
+			err = txruntime.Call(service.ctx, entityProcedure(func(tx *txn.Tx) error {
 				if err := txruntime.Create(tx.Context(), root); err != nil {
 					return err
 				}
@@ -86,11 +85,11 @@ func TestRuntimeFirstCreateInitializesEntityCache(t *testing.T) {
 			} else if err != nil {
 				t.Fatalf("首次创建失败: %v", err)
 			}
-			cache, err := txruntime.EntityCache(serviceCtx)
+			cache, err := txruntime.EntityCache(service.ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, end := entitycache.Begin(serviceCtx)
+			ctx, end := entitycache.Begin(service.ctx)
 			defer end()
 			_, visible, err := cache.Snapshot(ctx, descriptor, root.RecordKey())
 			wantPending := 1

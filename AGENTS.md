@@ -32,7 +32,7 @@
 ## 当前传输与实体运行时边界
 
 - 活动示例为 txgame/txclient；txgameslg/txclientslg 已退役，仅保留历史记录。tx 不反向引用示例工程。
-- 每个逻辑服务自行装配服务级 CModNode；组合与拆分部署都经过 tx 的通信内核。Login 只挂 HTTP，Gate 不创建隐藏 Node。
+- 需要 Node 的服务在自身声明中选用 CModNode，由各服务实例独立装配。组合与拆分部署都经过 tx 的通信内核。Login 只挂 HTTP，Gate 不创建隐藏 Node。
 - tx 内部集群与传输包负责 Gate 收发、Registry/Locator、Node Route 和原生 Actor 邮箱。tx 的 `modules/actor/{call,lifecycle,location}` 只补 Call 完成、原生创建/显式销毁与正常退出确认；不恢复旧 Slot、actorhost、PlacementQuery 或 NATS 归属控制面。
 - 原子首次绑定返回获胜 NID；不按成员变化重新散列已有 UID。旧 NID 摘除且存在正常退出确认后才条件清理绑定，不因失联自动接管。发送前有限重定位，发送后不重投。
 - 普通 Tell 在停服时允许丢弃尚未开始的消息；已开始 Handler、已接纳 Procedure 和待写数据完成排水。接入/关闭确认、SID/Ack、短断回放与 JetStream 完成语义独立保留。
@@ -55,8 +55,8 @@
 
 ## JetStream 任务接线
 
-- 统一服务入口 的 CModTaskQueue 绑定预先部署的源文件流、durable 和独立死信文件流，不自动修改或删除共享资源；业务只取得 Publisher，持久投递确认不等于执行完成。
-- 消费晚于服务和 RPC 初始化。启用消费后，先关闭服务外部准入并排空消费回调，再关闭 Actor 准入、排水和写回；期间保留 Actor 与连接供已领取任务执行，超时保留资源重试。消费失败任务不 ACK，不能把回调结束或 Server.Stop 成功解释成所有任务业务成功。
+- 项目清单登记 [taskqueue.Catalog()](modules/taskqueue/catalog.go)。服务按需直接声明 `task-publisher` 和 `task-consumer`，由实例内的 `task-stream` 持有连接。只绑定预部署资源，不自动修改或删除共享流。发布者只借用 `tasks.Publisher`，持久投递确认不等于执行完成。
+- 宿主按通用 `cmod.Input` 协调消费与补漏。`OpenInput` 只准备资源，提交后才由 `StartInput` 启动领取。先关闭服务外部准入，停领并等待消费循环和本地 Handler 实际退出，再关闭 Actor 准入、排水和写回。等待超时保留 Actor 和依赖供重试。消费超时后不按迟到结果 ACK，不能把回调结束或 Server.Stop 成功解释成所有任务业务成功。
 - 永久业务拒绝由任务 Handler 返回 tasks.ErrRejected，消费适配器负责先转存死信后 ACK；业务补偿不放入 tx。MaxDeliver 已接入独立通知流恢复；满额、Broker 重启和同机 R3 故障已有验证，通知流不可写仍可能漏捕获。工程验证不等于跨物理机容灾或生产容量验收。
 
 - 有限 MaxDeliver 必须先配置专用文件通知流和恢复 durable；恢复先转存、再删源残留、最后确认通知。不能将源消息缺失解释为成功，不能在恢复运行中重建同名资源；不承诺通知流不可写时无捕获缺口。

@@ -9,7 +9,7 @@ import (
 
 func (server *Server) sessionIDCMod() CMod {
 	return &builtInCMod{
-		spec: CModSpec{ID: CModSessionID, Requires: []CModID{CModDiscovery}},
+		spec: CModSpec{ID: CModSessionID},
 		start: func(CModContext) error {
 			if server == nil || server.discovery == nil || server.runtime == nil {
 				return ErrSessionIDUnavailable

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"net"
 	"os"
 	"sync"
@@ -41,7 +42,8 @@ func wait[T any](t *testing.T, ch <-chan T) T {
 
 type fixture struct {
 	Options
-	ctx context.Context
+	ctx       context.Context
+	namespace string
 }
 
 func setup(t *testing.T) *fixture {
@@ -71,7 +73,7 @@ func setup(t *testing.T) *fixture {
 	})
 	l := locator.New(ctx, db, ns)
 	t.Cleanup(func() { l.Close() })
-	return &fixture{ctx: ctx, Options: Options{ID: "game-1", Name: "game", Address: "127.0.0.1:0", MeshAddress: "127.0.0.1:0", Registry: r, Locator: l, Codec: testCodec(t), Unmarshal: bon.Unmarshal}}
+	return &fixture{ctx: ctx, namespace: ns, Options: Options{ID: "game-1", Name: "game", Address: "127.0.0.1:0", MeshAddress: "127.0.0.1:0", Registry: r, Locator: l, Codec: testCodec(t), Unmarshal: bon.Unmarshal}}
 }
 
 func testCodec(t *testing.T) *packet.Codec {
@@ -79,6 +81,71 @@ func testCodec(t *testing.T) *packet.Codec {
 	codec, err := packet.New(packet.Config{Order: binary.BigEndian, RouteBytes: 4, SeqBytes: 4, BufferBytes: 4096})
 	check(t, err)
 	return codec
+}
+
+// 监听准备期间端口已独占，未公布的回滚不依赖 Serve 或正常退出证明。
+func TestPrepareRollbackReleasesBothListeners(t *testing.T) {
+	f := setup(t)
+	n := New(f.Options)
+	check(t, n.RegisterService(&pb.Health_ServiceDesc, pb.UnimplementedHealthServer{}))
+	check(t, n.Prepare(f.ctx))
+	t.Cleanup(func() { check(t, n.Destroy()) })
+	endpoints := []string{n.rpc.Addr(), n.mesh.Addr()}
+	for _, addr := range endpoints {
+		if l, err := net.Listen("tcp", addr); err == nil {
+			l.Close()
+			t.Fatalf("未占用监听端口 %s", addr)
+		}
+	}
+	check(t, n.Destroy())
+	for _, addr := range endpoints {
+		l, err := net.Listen("tcp", addr)
+		check(t, err)
+		check(t, l.Close())
+	}
+}
+
+// 使用独立读取方，避免用本地 Watch 缓存代替成员注销证明。
+func TestNodeDeregisterBeforeDestroy(t *testing.T) {
+	f := setup(t)
+	reader, err := registry.Open([]string{os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD")}, f.namespace)
+	check(t, err)
+	defer reader.Close()
+	n := New(f.Options)
+	check(t, n.RegisterService(&pb.Health_ServiceDesc, pb.UnimplementedHealthServer{}))
+	check(t, n.Start(f.ctx))
+	t.Cleanup(func() { check(t, n.Destroy()) })
+	if err = n.Deregister(f.ctx); !errors.Is(err, ErrIllegalOperation) {
+		t.Fatal("仍接纳业务时允许注销", err)
+	}
+	check(t, n.Close())
+	stopped, cancel := context.WithCancel(f.ctx)
+	cancel()
+	if err = n.Deregister(stopped); !errors.Is(err, context.Canceled) {
+		t.Fatal("未确认注销却返回成功", err)
+	}
+	checkMembers := func(state string) {
+		t.Helper()
+		for _, name := range []string{"node", "mesh"} {
+			members, err := reader.Services(f.ctx, name)
+			check(t, err)
+			if state == "" {
+				if len(members) != 0 {
+					t.Fatalf("%s 残留登记 %v", name, members)
+				}
+			} else if len(members) != 1 || members[0].State != state {
+				t.Fatalf("%s 实际登记 %v，预期状态 %q", name, members, state)
+			}
+		}
+	}
+	checkMembers(drpc.Hang.String())
+	check(t, n.Deregister(f.ctx))
+	checkMembers("")
+	for _, name := range []string{"node", "mesh"} {
+		check(t, f.Registry.Register(f.ctx, &registry.ServiceInstance{Name: name, ID: f.ID, State: drpc.Work.String()}))
+	}
+	check(t, n.Destroy())
+	checkMembers(drpc.Work.String())
 }
 
 // 在成员进入 Work 前先收到自身定位，收尾不能漏等，也不能删除权威记录。

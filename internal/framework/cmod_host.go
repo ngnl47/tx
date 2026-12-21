@@ -4,113 +4,96 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
+	"github.com/ngnl47/tx/cmod"
 	"github.com/ngnl47/tx/component"
-	"github.com/ngnl47/tx/lifecycle"
+	"github.com/ngnl47/tx/internal/assembly"
 )
 
 type cmodHost struct {
-	mods           []CMod
-	host           *component.Host
-	resolveErr     error
-	cleanupTimeout time.Duration
+	mods      []*plannedOwner
+	inputs    inputPhase
+	execution quiesceGroup[cmod.Quiescer]
+	nodes     []nodeProgress
+	*component.Host
 }
 
-func newCModHost(startup context.Context, runtime CModContext, graph cmodGraph) *cmodHost {
-	components := make([]component.Component, 0, len(graph.ordered))
-	roots := make([]component.Root, 0, len(graph.ordered))
-	for _, mod := range graph.ordered {
-		adapter := &cmodLifecycleComponent{mod: mod, runtime: runtime, startup: startup}
-		components = append(components, adapter)
-		roots = append(roots, component.Root{Source: "server", ID: component.ID(mod.Spec().ID)})
+func (plan *assemblyPlan) newHost(server *Server) *cmodHost {
+	host := &cmodHost{mods: plan.ordered, nodes: plan.nodes}
+	// 配置选择已经冻结启动顺序。宿主只登记资源所有者，不再解析一次依赖。
+	ordered := make([]component.Registration, 0, len(host.mods))
+	for _, owner := range host.mods {
+		if gate, ok := executionGate(owner.mod); ok {
+			host.execution.add(owner.id, gate)
+		}
+		entry := component.Registration{ID: component.ID(owner.id)}
+		switch current := owner.mod.(type) {
+		case *ownedCMod:
+			entry.Owner = current.owner
+		case runtimeCMod:
+			runtime := newCModContext(server)
+			runtime.scope = owner.scope
+			entry.Owner = &cmodLifecycleComponent{mod: current, runtime: runtime, views: owner.views}
+			owner.views = nil
+		}
+		ordered = append(ordered, entry)
 	}
-	resolved, err := component.Resolve(components, roots)
-	if err != nil {
-		return &cmodHost{resolveErr: fmt.Errorf("framework: prepare CMod host: %w", err)}
+	timeout := effectiveDrainTimeout(server.runtime.config.Runtime.Lifecycle.DrainTimeout)
+	host.Host = component.NewHost(server.runtime.lifecycle, ordered, timeout)
+	return host
+}
+
+// Start 仅把借用能力时的契约错误转为启动失败。
+// Server 回滚时按 Host 已记录的实际启动进度释放所有者。
+func (host *cmodHost) Start(ctx context.Context) (err error) {
+	defer RecoverCapability(&err)
+	return host.Host.Start(ctx)
+}
+
+// cmodHooks 只在实际所有者上查找可选阶段。正常退出确认仍由内部 Node 单独承担。
+func cmodHooks(mod CMod) any {
+	if current, ok := mod.(*ownedCMod); ok {
+		if entry, ok := current.owner.(*assembly.Entry); ok {
+			return entry.Module()
+		}
+		return current.owner
 	}
-	var timeout time.Duration
-	if current, ok := runtime.(*cmodContext); ok && current.runtime != nil {
-		timeout = current.runtime.config.Runtime.Lifecycle.DrainTimeout
-	}
-	return &cmodHost{host: component.NewHost(cmodRootLifecycle(runtime), resolved), mods: graph.ordered, cleanupTimeout: effectiveDrainTimeout(timeout)}
+	return mod
 }
 
 // open 等待全部服务绑定完成，再按既有依赖顺序开放通信入口。
 func (host *cmodHost) open(ctx context.Context) error {
-	for _, mod := range host.mods {
+	for _, owner := range host.mods {
 		if err := context.Cause(ctx); err != nil {
 			return err
 		}
-		if opener, ok := mod.(CModOpener); ok {
+		if opener, ok := cmodHooks(owner.mod).(cmod.Opener); ok {
 			if err := opener.Open(ctx); err != nil {
-				return fmt.Errorf("framework: open CMod %q: %w", mod.Spec().ID, err)
+				return fmt.Errorf("framework: open CMod %q: %w", owner.id, err)
 			}
 		}
 	}
 	return nil
 }
 
-func (host *cmodHost) start() error {
-	if host == nil {
-		return errors.New("framework: CMod host is nil")
-	}
-	if host.resolveErr != nil {
-		return host.resolveErr
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), host.cleanupTimeout)
-	defer cancel()
-	return host.host.Start(ctx)
-}
-
 func (host *cmodHost) quiesce(ctx context.Context) error {
 	if host == nil {
 		return nil
 	}
-	var errs []error
-	for i := len(host.mods) - 1; i >= 0; i-- {
-		if closer, ok := host.mods[i].(CModQuiescer); ok {
-			if err := closer.Quiesce(ctx); err != nil {
-				errs = append(errs, fmt.Errorf("framework: quiesce CMod %q: %w", host.mods[i].Spec().ID, err))
-			}
-		}
-	}
-	return errors.Join(errs...)
+	return host.execution.quiesce(ctx, "CMod")
 }
 
 func (host *cmodHost) waitQuiesced(ctx context.Context) error {
 	if host == nil {
 		return nil
 	}
-	var errs []error
-	for i := len(host.mods) - 1; i >= 0; i-- {
-		if closer, ok := host.mods[i].(CModQuiescer); ok {
-			if err := closer.WaitQuiesced(ctx); err != nil {
-				errs = append(errs, fmt.Errorf("framework: wait CMod %q: %w", host.mods[i].Spec().ID, err))
-			}
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func (host *cmodHost) drain(ctx context.Context) error {
-	if host == nil || host.host == nil {
-		return nil
-	}
-	return host.host.Drain(ctx)
-}
-
-func (host *cmodHost) stop(ctx context.Context) error {
-	if host == nil || host.host == nil {
-		return nil
-	}
-	return host.host.Stop(ctx)
+	return host.execution.wait(ctx, "CMod")
 }
 
 type cmodLifecycleComponent struct {
-	startup context.Context
-	mod     CMod
-	runtime CModContext
+	mod     runtimeCMod
+	runtime *cmodContext
+	views   []*assembly.Entry
 }
 
 // shutdownError 在关闭返回前汇总旁路结果；不因读取结果跳过排水或释放依赖。
@@ -119,38 +102,36 @@ func (host *cmodHost) shutdownError() error {
 		return nil
 	}
 	var errs []error
-	for _, mod := range host.mods {
-		if reporter, ok := mod.(CModShutdownReporter); ok {
+	for _, owner := range host.mods {
+		if reporter, ok := cmodHooks(owner.mod).(CModShutdownReporter); ok {
 			if err := reporter.ShutdownError(); err != nil {
-				errs = append(errs, fmt.Errorf("framework: CMod %q shutdown: %w", mod.Spec().ID, err))
+				errs = append(errs, fmt.Errorf("framework: CMod %q shutdown: %w", owner.id, err))
 			}
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (current *cmodLifecycleComponent) Spec() component.Spec {
-	spec := current.mod.Spec()
-	return component.Spec{
-		ID:       component.ID(spec.ID),
-		Requires: componentIDs(spec.Requires),
-		After:    componentIDs(spec.After),
+func (current *cmodLifecycleComponent) Validate() error {
+	if validator, ok := current.mod.(CModValidator); ok {
+		return validator.Validate(current.runtime)
 	}
+	return nil
 }
 
-func (current *cmodLifecycleComponent) Validate(runtime component.Context) error {
-	validator, ok := current.mod.(CModValidator)
-	if !ok {
-		return nil
-	}
-	return validator.Validate(current.context(runtime.Tasks()))
-}
-
-func (current *cmodLifecycleComponent) Start(runtime component.Context) error {
-	if err := context.Cause(current.startup); err != nil {
+func (current *cmodLifecycleComponent) Start(ctx component.Context) error {
+	runtime := *current.runtime
+	runtime.tasks = ctx.Tasks()
+	if err := current.mod.Start(&runtime); err != nil {
 		return err
 	}
-	return current.mod.Start(current.context(runtime.Tasks()))
+	for _, v := range current.views {
+		if err := v.Publish(); err != nil {
+			return err
+		}
+	}
+	current.views = nil
+	return nil
 }
 
 func (current *cmodLifecycleComponent) Drain(ctx context.Context) error {
@@ -169,32 +150,42 @@ func (current *cmodLifecycleComponent) Stop(ctx context.Context) error {
 	return stopper.Stop(ctx)
 }
 
-func (current *cmodLifecycleComponent) context(tasks lifecycle.Tasks) CModContext {
-	if runtime, ok := current.runtime.(*cmodContext); ok && runtime != nil {
-		return newCModContextWithTasks(runtime.server, tasks)
-	}
-	return current.runtime
+// nodeHandoff 只在内置 Node 装配时取出。项目模组沿用公开排水回调。
+type nodeHandoff interface {
+	DrainResponses(context.Context) error
+	ConfirmExit(context.Context) error
+	Deregister(context.Context) error
 }
 
-func cmodRootLifecycle(runtime CModContext) *lifecycle.WaitGroupContext {
-	current, ok := runtime.(*cmodContext)
-	if !ok || current == nil || current.runtime == nil {
-		return nil
-	}
-	return current.runtime.lifecycle
+// 每个实例的退出证明和登记撤销有各自的提交点。后续步骤失败不重发已经确认的动作。
+type nodeProgress struct {
+	id                 CModID
+	owner              nodeHandoff
+	confirmed, removed bool
 }
 
-// confirmExit 在整个进程的正常排水和业务收尾成功后执行，早于依赖释放。
-func (h *cmodHost) confirmExit(ctx context.Context) error {
-	if h == nil {
-		return nil
-	}
-	for _, mod := range h.mods {
-		if confirmer, ok := mod.(interface{ ConfirmExit(context.Context) error }); ok {
-			if err := confirmer.ConfirmExit(ctx); err != nil {
-				return fmt.Errorf("确认 %s 正常退出: %w", mod.Spec().ID, err)
-			}
+func (h *cmodHost) handoff(ctx context.Context, check func() error) error {
+	for i := range h.nodes {
+		n := &h.nodes[i]
+		if n.removed {
+			continue
 		}
+		if !n.confirmed {
+			if err := check(); err != nil {
+				return err
+			}
+			if err := n.owner.ConfirmExit(ctx); err != nil {
+				return fmt.Errorf("确认 %s 正常退出: %w", n.id, err)
+			}
+			n.confirmed = true
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		if err := n.owner.Deregister(ctx); err != nil {
+			return fmt.Errorf("撤销 %s 业务登记: %w", n.id, err)
+		}
+		n.removed = true
 	}
 	return nil
 }

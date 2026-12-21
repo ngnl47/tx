@@ -1,12 +1,14 @@
 package framework
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"sync"
 	"sync/atomic"
 
 	"github.com/ngnl47/tx/lifecycle"
-
+	"github.com/ngnl47/tx/meta"
 	"github.com/ngnl47/tx/modules/discovery"
 	"github.com/ngnl47/tx/modules/entitycache"
 	txrpc "github.com/ngnl47/tx/modules/rpc"
@@ -14,29 +16,37 @@ import (
 	"github.com/ngnl47/tx/sessionid"
 )
 
-type runtime struct {
-	// 启动装配与服务能力绑定，运行期不重新配置。
-	reportFatal       func(error)
-	serviceAccess     map[string]*runtimeAccess
-	servicePhases     map[string]*servicePhase
-	selectedCMods     map[CModID]struct{}
+// instanceRuntime 只保存一个服务实例的资源。进程身份、监听与根生命周期由宿主借出。
+type instanceRuntime struct {
+	*runtime
+	provider          *runtimeAccess
 	config            Config
-	lifecycle         *lifecycle.WaitGroupContext
+	selection         AssemblySelection
+	types             meta.TypeRegistry
+	writeBackModes    map[CModID]struct{}
 	storage           *storageRuntime
-	taskQueue         *taskRuntime
 	transaction       *txn.Runtime
 	commitParticipant txn.CommitParticipant
 
-	rpc       *txrpc.Host
-	directory *discovery.ServiceDirectory
-
-	accessClosed atomic.Bool
-
-	// 三组状态分别协调缓存关闭、发号器绑定及实例快照。
 	entityCacheMu       sync.Mutex
 	entityCache         *entitycache.Runtime
 	entityCacheDraining bool
 	entityCacheClosed   bool
+}
+
+type runtime struct {
+	instances []*instanceRuntime
+	// 启动装配与服务能力绑定，运行期不重新配置。
+	reportFatal   func(error)
+	serviceAccess map[string]*runtimeAccess
+	servicePhases map[string]*servicePhase
+	selectedCMods map[CModID]struct{}
+	config        Config
+	lifecycle     *lifecycle.WaitGroupContext
+	rpc           *txrpc.Host
+	directory     *discovery.ServiceDirectory
+
+	accessClosed atomic.Bool
 
 	sessionIDMu sync.RWMutex
 	sessionIDs  *sessionIDRuntime
@@ -92,7 +102,7 @@ func (runtime *runtime) setInstanceEndpoint(endpoint string) {
 	runtime.instanceMu.Unlock()
 }
 
-func (runtime *runtime) ensureStorage() *storageRuntime {
+func (runtime *instanceRuntime) ensureStorage() *storageRuntime {
 	if runtime == nil {
 		return nil
 	}
@@ -158,4 +168,15 @@ func cloneRuntimeInstance(instance discovery.Instance) discovery.Instance {
 	instance.Services = append([]string(nil), instance.Services...)
 	instance.Endpoints = maps.Clone(instance.Endpoints)
 	return instance
+}
+
+// 所有实例的独立 Submit 均结束后，服务才可执行最终快照或回滚。
+func (r *runtime) drainTransactions(ctx context.Context) error {
+	var errs []error
+	for _, inst := range r.instances {
+		if err := inst.transaction.Drain(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

@@ -1,6 +1,6 @@
 // Package rpc 提供进程共享的 gRPC 控制端点注册与生命周期。
 //
-// 业务调用和连接由 Due 管理；本包不定义业务封套、发送器或路由缓存。
+// 本包不定义业务封套、发送器或路由缓存。
 // CModRPC 只借出 Registrar，Host 的启动和关闭由进程装配层持有。
 package rpc
 
@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ngnl47/tx/internal/transport/grpcserver"
 	"github.com/ngnl47/tx/lifecycle"
 	txlog "github.com/ngnl47/tx/log"
 	"google.golang.org/grpc"
@@ -47,9 +48,8 @@ type Host struct {
 	started   bool
 	stopped   bool
 	serveDone chan struct{}
-	stopDone  chan struct{}
 	serveErr  error
-	stopErr   error
+	drain     grpcserver.Drain
 }
 
 // NewHost 在服务注册前绑定进程 endpoint，使调用方能够发布端口为零时实际选择的地址。
@@ -65,7 +65,6 @@ func NewHost(address string, options ...grpc.ServerOption) (*Host, error) {
 	return &Host{
 		listener: listener,
 		server:   grpc.NewServer(options...),
-		stopDone: make(chan struct{}),
 	}, nil
 }
 
@@ -118,8 +117,8 @@ func (host *Host) Start(root *lifecycle.WaitGroupContext, onFailure func(error))
 	host.mu.Unlock()
 
 	if err := root.Go(func(ctx context.Context) {
-		// 最终取消必须唤醒 Serve，宿主才能等完根任务后执行组件 Stop。
-		stop := context.AfterFunc(ctx, server.Stop)
+		// 回滚时根取消也要唤醒 Serve，复用正常排水，不能强断已接纳调用。
+		stop := context.AfterFunc(ctx, func() { _ = host.Stop(context.Background()) })
 		defer stop()
 		err := server.Serve(listener)
 		host.mu.Lock()
@@ -143,7 +142,7 @@ func (host *Host) Start(root *lifecycle.WaitGroupContext, onFailure func(error))
 	return nil
 }
 
-// Stop 关闭一次共享 listener。协议专属状态仍由注册该协议的服务负责。
+// Stop 停止接入并等待在途响应交付，超时可续等。协议专属状态仍由服务负责。
 func (host *Host) Stop(ctx context.Context) error {
 	if host == nil {
 		return nil
@@ -153,47 +152,25 @@ func (host *Host) Stop(ctx context.Context) error {
 	}
 	host.registrationMu.Lock()
 	host.mu.Lock()
-	if host.stopped {
-		done := host.stopDone
-		host.mu.Unlock()
-		host.registrationMu.Unlock()
-		select {
-		case <-done:
-			host.mu.Lock()
-			err := host.stopErr
-			host.mu.Unlock()
-			return err
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
 	host.stopped = true
-	started, server, listener, serveDone := host.started, host.server, host.listener, host.serveDone
+	serveDone := host.serveDone
 	host.mu.Unlock()
 	host.registrationMu.Unlock()
 
-	if started {
-		server.Stop()
+	if err := host.drain.Wait(ctx, host.server, host.listener); err != nil || serveDone == nil {
+		return err
 	}
-	var closeErr error
-	if listener != nil {
-		if err := listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			closeErr = err
-		}
+	select {
+	case <-serveDone:
+		return host.serveErr
+	default:
 	}
-	if serveDone != nil {
-		select {
-		case <-serveDone:
-		case <-ctx.Done():
-			closeErr = errors.Join(closeErr, ctx.Err())
-		}
+	select {
+	case <-serveDone:
+		return host.serveErr
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	host.mu.Lock()
-	host.stopErr = errors.Join(closeErr, host.serveErr)
-	close(host.stopDone)
-	err := host.stopErr
-	host.mu.Unlock()
-	return err
 }
 
 // Endpoint 返回实际绑定地址；NewHost 使用零端口时，返回值包含系统选择的端口。

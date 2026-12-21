@@ -19,6 +19,8 @@
 <a id="assembly"></a>
 ## 2. Service、CMod 与 Component
 
+> 以下记录吸收阶段的决策。SA1 首版曾采用显式构造与有序登记。[现行接线](../design.md#cmod-lifecycle)依据[声明式装配决策](0006-service-assembly.md)以每个服务实例的依赖图统一授权，切换进度见[实施计划](../IMPLEMENTATION_PLAN.md#service-assembly)。
+
 项目选择服务并提供业务构造参数。宿主从选中服务的直接依赖求闭包，按作用域创建和回收资源。**依赖闭包决定启动什么，直接声明决定调用者能取得什么。**
 
 | 对象 | 目标职责 | 可收敛的部分 |
@@ -57,7 +59,7 @@ Gate、Game、Pvp、Sched 组合时，共享一个 Cluster，分别创建 Game�
 
 [项目清单](../../../txgame/server/internal/app/registrations.go)直接收集服务声明。项目参数传给实际消费者，共享业务资源按一次启动管理。区服目录由实际消费者决定是否启用，避免仅凭选中 Mongo 就启动。Gate 组合本地邮箱，Game 声明消费回调，框架负责正确的启停时点。
 
-区分[应用的运行时绑定](../../../txgame/server/internal/operation/process.go)与集群资源访问。业务入口仍需要的运行时视图沿用[显式绑定与清理](../runtime-access.md)，由项目管理。tx 不设置进程全局默认 Provider。去掉捕获整个 Cluster 的项目 Provider，保留强类型能力入口。消息、事务与取消上下文仍按调用传递。
+区分[应用的操作范围](../../../txgame/server/internal/operation/operation.go)与集群资源访问。SA2-C 已将[运行时绑定](../runtime-access.md)收归目标实例的接收入口。tx 不设置进程全局默认 Provider。去掉捕获整个 Cluster 的项目 Provider，保留强类型能力入口。消息、事务与取消上下文仍按调用传递。
 
 保留[按闭包解析配置](../../../txgame/server/internal/config/framework.go)。先选择服务，再转换所需能力的配置，未选能力不创建外部资源。替换隐式初始化前核对 [`DUE_ETC` 多网卡与动态端口](../../../txgame/README.md#内部通信地址)、运行模式、包头、包长和日志。变更部署入口时同步调用方。WS、KCP、回放解包使用一致的配置，后一次启动不能复用前一次的可变状态。
 
@@ -107,7 +109,7 @@ Node 的 `Invoke`、Tasker、`goid` 以及未用负载均衡策略仅列为删�
 <a id="lifecycle"></a>
 ## 6. 启停与数据安全
 
-沿用[启动路径](../../internal/framework/server.go)和[关闭契约](../engineering-conventions.md#ec-08)。下图省略具体 Hook，表示必须保留的先后关系。
+沿用[启动路径](../../internal/framework/server.go)和[关闭契约](../engineering-conventions.md#ec-08)。下图记录 Due 吸收完成时的顺序。此后 [SA4-C](../IMPLEMENTATION_PLAN.md#sa4-c) 将退出证明与业务登记撤销前移至 Drained 之前，现行顺序见[统一关闭进度](../design.md#shutdown-progress)。
 
 ~~~text
 选择服务 → 求依赖闭包 → 转换并验证配置 → 按依赖启动 CMod

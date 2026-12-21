@@ -47,22 +47,28 @@ func (n *Node) MeshClient(target string) (*mesh.Client, error) {
 	return n.opts.Mesh.Client(target)
 }
 
-// Start 在两种监听器都已取得实际地址后登记。启动失败只回收本 Node 的资源。
+// Start 供独立运行的 Node 使用。服务宿主分两步准备和公布同批 Node。
 func (n *Node) Start(ctx context.Context) error {
+	if err := n.Prepare(ctx); err != nil {
+		return err
+	}
+	if err := Publish(ctx, n); err != nil {
+		return errors.Join(err, n.Destroy())
+	}
+	return nil
+}
+
+// Prepare 打开通信资源和本地执行入口，供服务启动钩子使用。此时尚无可分配的成员。
+func (n *Node) Prepare(ctx context.Context) error {
 	n.life.Lock()
 	if !n.configuring() {
 		n.life.Unlock()
 		return ErrIllegalOperation
 	}
 	n.sealed = true
-	err := n.start(ctx)
+	err := n.prepare(ctx)
 	if err != nil {
-		// 登记失败可能只是回执丢失。已经对外接纳的工作仍须完整收尾。
-		if n.State() == drpc.Work {
-			n.beginClose(false)
-		} else {
-			close(n.done)
-		}
+		close(n.done)
 	}
 	n.life.Unlock()
 	if err != nil {
@@ -71,7 +77,7 @@ func (n *Node) Start(ctx context.Context) error {
 	return nil
 }
 
-func (n *Node) start(ctx context.Context) error {
+func (n *Node) prepare(ctx context.Context) error {
 	o := n.opts
 	if o.Name == "" || o.Codec == nil {
 		return transport.ErrInvalidArgument
@@ -86,7 +92,7 @@ func (n *Node) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	n.rpc, err = drpc.ListenNode(o.Address, drpc.QueueOptions{}, provider{n})
+	n.rpc, err = drpc.PrepareNode(o.Address, drpc.QueueOptions{}, provider{n})
 	if err != nil {
 		return err
 	}
@@ -104,17 +110,24 @@ func (n *Node) start(ctx context.Context) error {
 			return err
 		}
 		m := registry.ServiceInstance{ID: o.ID, Name: "mesh", Kind: "mesh", Alias: o.Name, Endpoint: n.mesh.Endpoint(), Weight: 1}
+		registrar := mesh.BindRegistrar(n.mesh, o.BindContext)
 		for _, s := range n.services {
-			n.mesh.RegisterService(s.desc, s.impl)
+			registrar.RegisterService(s.desc, s.impl)
 			m.Services = append(m.Services, s.desc.ServiceName)
 		}
 		n.members = append(n.members, m)
 	}
-	// etcd 的 Watch 可能比 Register 返回更早看见 Work。
+	// 本地 Actor 可在 Start 中准备。公开的候选表仍为空。
 	n.queue = make(chan *request, 10240)
 	n.triggers = make(chan *request, 10240)
 	n.dispatcher.Go(n.dispatch)
 	n.state.Store(uint32(drpc.Work))
+	return nil
+}
+
+// 在成员提交后才启动接收循环。远端拿着已知端口也无法提前进入业务。
+func (n *Node) serve() {
+	n.rpc.Start()
 	if n.mesh != nil {
 		n.served = make(chan error, 1)
 		go func() {
@@ -123,12 +136,37 @@ func (n *Node) start(ctx context.Context) error {
 				err = nil
 			}
 			if err != nil {
-				log.Error("Node Mesh 监听异常", "nid", o.ID, "err", err)
+				log.Error("Node Mesh 监听异常", "nid", n.opts.ID, "err", err)
 			}
 			n.served <- err
 		}()
 	}
-	return n.publish(ctx, drpc.Work)
+}
+
+// Publish 由启动宿主独占调用。持有各 Node 的生命周期锁，防止远端调状态抢先公布。
+func Publish(parent context.Context, nodes ...*Node) error {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	batch := make([]registry.Publication, 0, len(nodes))
+	for _, n := range nodes {
+		n.life.Lock()
+		defer n.life.Unlock()
+		if n.State() != drpc.Work || n.published.Load() {
+			return ErrIllegalOperation
+		}
+		for i := range n.members {
+			n.members[i].State = drpc.Work.String()
+		}
+		batch = append(batch, registry.Publication{Registry: n.opts.Registry, Members: n.members})
+	}
+	if err := registry.Publish(ctx, batch); err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		n.published.Store(true)
+		n.serve()
+	}
+	return nil
 }
 
 func (n *Node) publish(parent context.Context, state drpc.State) error {
@@ -146,14 +184,32 @@ func (n *Node) publish(parent context.Context, state drpc.State) error {
 	return result
 }
 
-// shutdown 在所有实际退出义务完成后运行，停止投递生产者后才关闭队列。
-func (n *Node) shutdown() error {
+// Deregister 在本地工作结束后撤销 Node 和 Mesh 成员，保留物理资源。
+// 未确认时允许宿主续做，已完成后 Destroy 不再触碰同名成员。
+func (n *Node) Deregister(parent context.Context) error {
+	n.life.Lock()
+	defer n.life.Unlock()
+	if !n.published.Load() {
+		return nil
+	}
+	if n.State() != drpc.Shut {
+		return ErrIllegalOperation
+	}
 	var result error
 	for i := range n.members {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 		result = errors.Join(result, n.opts.Registry.Deregister(ctx, &n.members[i]))
 		cancel()
 	}
+	if result == nil {
+		n.published.Store(false)
+	}
+	return result
+}
+
+// shutdown 在所有实际退出义务完成后运行，停止投递生产者后才关闭队列。
+func (n *Node) shutdown() error {
+	result := n.Deregister(context.Background())
 	if n.rpc != nil {
 		result = errors.Join(result, n.rpc.Close())
 	}

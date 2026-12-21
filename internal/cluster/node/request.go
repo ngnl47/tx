@@ -52,7 +52,7 @@ type request struct {
 
 func (n *Node) request() *request {
 	r := n.pool.Get().(*request)
-	r.ctx = context.Background()
+	r.ctx = n.inbound
 	return r
 }
 

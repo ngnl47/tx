@@ -1,12 +1,16 @@
 # 启动绑定与显式执行上下文
 
-CMod 仍由项目显式声明，GD 元数据只选择存储模式，不自动启用 CMod。一个正常应用进程运行一个 `server.Server`，组合的子服务共享底层运行时和连接；各服务的 Context 是声明能力视图，并非独立运行时。
+CMod 仍由项目显式声明，GD 元数据只选择存储模式，不自动启用 CMod。同一个 `server.Server` 可组合多个服务。每个服务实例独立装配存储、事务、任务和 Cluster，持有本实例的连接与缓存。进程统一协调启动与关闭，按需提供发现身份、SessionID 发号与 RPC 监听。详见[资源归属图](design.md#runtime-ownership)。
 
 ## 启动绑定
 
-统一服务入口 的 `Context.Runtime()` 返回可绑定的 `tx/runtime.Provider`。在 Setup 中只能访问本次启动已启用的能力；在 Service Factory 中仍检查该服务的 Requires。它复用既有资源，排水期间有效，最终关闭后拒绝访问。tx 不保存全局默认 Provider，也不管理业务模块单例。
+`Context.Runtime()` 返回已绑定的 `tx/runtime.Provider`。服务 Init、后台任务和收尾共用本实例的直接授权。进程 `Setup` 只能使用进程级能力，不能从各服务依赖的并集借用存储、事务或缓存。
 
-项目在 Setup 把 Provider 绑定到 GD、Redis、Actor 调用等项目入口，清理回调在服务停止之后解除绑定。消息操作上下文在应用 Handler 外从当前消息派生，保留取消和期限；后台任务及加载沿用各自生命周期，不复用已结束请求。正常排水先等待邮箱与模块工作结束，再释放这些资源；超时不代表实际任务已经退出。
+[声明式装配内核](design.md#assembly-delivery)从同一份 `Plan.Direct()` 匹配服务字段并生成 Provider 的授权索引。模组只可借用自己直接依赖的能力。独立 WriteBack 只汇总同时直接依赖事务及相应存储的使用者，不能把两个使用者各自的一项声明拼成授权。当前验证范围见[授权用例](../internal/framework/runtime_access_plan_test.go)。
+
+通用写入、删除和回填在调用时按 `TypeSpec.Storage.Mode` 检查授权。显式 Mongo 读取和回填只访问 Mongo，仍允许对标记为 Fusion 的角色执行建角操作。排水期间保留依赖，最终关闭后，已经借出的框架读写器、Redis 客户端获取入口和事务执行视图拒绝新操作。已交付的原生句柄仍须遵守各自的使用期限。
+
+消息操作上下文在应用 Handler 外从当前消息派生，保留取消和期限；后台任务及加载沿用各自生命周期，不复用已结束请求。正常排水先等待邮箱与模块工作结束，再释放这些资源；超时不代表实际任务已经退出。
 
 `txruntime.Procedure(ctx)` 与 `CModProcedure()` 均返回同一类受限执行视图，只提供 Call/Submit；其动态值不暴露事务运行时的 Drain、配置或提交参与者绑定能力。这些管理操作由框架拥有。
 
@@ -18,7 +22,7 @@ CMod 仍由项目显式声明，GD 元数据只选择存储模式，不自动启
 
 ## 必须显式保留的执行边界
 
-`tx/runtime.Bind` 和现有显式 context API 继续用于 Actor 生命周期、事务、后台工作和独立工具。Actor 接收端绑定自身服务能力，不继承发送端 Provider；Provider 不跨 RPC 传输。
+[服务接收入口](design.md#instance-provider)在执行前绑定目标实例 Provider。生命周期和受管后台任务使用所属实例的授权。[主动输入](api-reference.md#task-cmods)包括 JetStream 消费，不会自动获得服务的授权。需要操作 GD 时，服务在自己的回调中用 `tx/runtime.Bind` 绑定本实例 Provider。Provider 不跨 RPC 传输。跨实例本地调用保留已有期限、取消与 Trace，屏蔽调用方的事务和缓存使用期。同实例继续沿用当前事务。Game 的[操作入口](../../txgame/server/internal/operation/operation.go)不再补充进程默认能力。独立工具仍可使用 `tx/runtime.Bind` 显式绑定。
 
 ```go
 reader := txruntime.FusionReader(ctx)
@@ -26,7 +30,7 @@ writer := txruntime.Writer(ctx)
 executor := txruntime.Procedure(ctx)
 ```
 
-应用在需要访问 GD 的 Handler 中派生期限并绑定本进程资源，模块内显式沿用 ctx；纯内存规则不需要无用途的 ctx。生成期启用 EntityCache 时，完整 Find 仅在有效 Procedure 内复用唯一对象并纳入记录锁与写回预留；普通读取使用 Snapshot，在相同记录锁内深复制，返回前释放使用权。
+应用在需要访问 GD 的 Handler 中沿用入口授权并派生期限，模块内显式沿用 ctx；纯内存规则不需要无用途的 ctx。生成期启用 EntityCache 时，完整 Find 仅在有效 Procedure 内复用唯一对象并纳入记录锁与写回预留；普通读取使用 Snapshot，在相同记录锁内深复制，返回前释放使用权。
 
 生成的 GD 查询统一显式 ctx。默认 Find/Snapshot 只使用当前 Provider，缺少 Provider 时返回错误，不存在生成包全局 Reader 或注册回退。独立工具和底层存储测试可以使用 `Load*(ctx, reader, ...)` 明确选择资源；它读取存储快照，不替代共享缓存查询。`txruntime.RedisReader/MongoReader/FusionReader(ctx)` 保留按模式取得已声明资源的入口。生成的原生 Actor Client 的显式 ctx 入口继续用于继承当前范围的调用与独立契约测试。
 
@@ -36,7 +40,7 @@ executor := txruntime.Procedure(ctx)
 
 [txgame 生成配置](../../txgame/gen/config.yml)关闭 `data.entityCache`。Role、Legion 和存储探针以 `@transaction` 的 `domain` 声明同步根。事务外 Snapshot 独立读取，在根事务及其子过程内 Find 复用本次 GD，Store 修改由根提交等待数据 Redis 确认。普通读取、同步提交和直接存取边界见[实体访问](entity-access.md)。
 
-以下为显式启用共享缓存的路径。使用 `@noEntityCache` 排除独占根。缓存按描述与完整 `RecordKey` 区分身份，组合服务共享同一应用缓存，不同应用运行时独立。
+以下为显式启用共享缓存的路径。使用 `@noEntityCache` 排除独占根。缓存按描述与完整 `RecordKey` 区分身份，同一实例内复用对象，组合部署的不同服务各有独立缓存。项目须为同一可写记录指定唯一数据所有者。
 
 ```text
 普通只读操作
@@ -96,7 +100,7 @@ EntityCache 使用 Otter 选择软容量候选；使用中、创建中、删除�
 
 高级查询直接使用官方 BSON、排序、投影、聚合与游标 API。取得句柄后，操作和错误由官方驱动处理，不再经过 tx 健康闸门，也不自动加入 Procedure、EntityCache 或 WriteBack。Mongo 原生读取看不到尚未落盘的缓存修改；原生写入不刷新缓存，不能用于旁路修改正在受管的同一实体。
 
-这里的薄封装只负责资源定位、能力检查和集合选择，不代理 Mongo 查询命令。官方句柄可以取得共享 Client；连接仍由宿主统一关闭，业务不得调用 `Client.Disconnect`。这是原生高级入口的调用约定，不是类型系统对管理方法的完全隔离，不为隐藏这些方法增加另一套查询接口。
+这里的薄封装只负责资源定位、能力检查和集合选择，不代理 Mongo 查询命令。官方句柄可以取得本实例的 Client。连接由实例的 Mongo 模组关闭，业务不得调用 `Client.Disconnect`。这是原生高级入口的调用约定，不是类型系统对管理方法的完全隔离，不为隐藏这些方法增加另一套查询接口。
 
 GD 原生解码使用 BSON 标签，必须为每条文档创建新对象，再按需取得 `Store()`；不要复用已跟踪修改的 GD 作为 Decode 目标。该路径不附加生成 Load 的字段加载标记，也不初始化缺失 map；投影结果宜使用专用查询结构，不得当作完整 GD 保存。`uint64` map 键可以使用完整无符号范围，BSON 数值本身仍受官方驱动与 BSON int64 范围约束。
 
@@ -105,17 +109,17 @@ GD 原生解码使用 BSON 标签，必须为每条文档创建新对象，再�
 
 ## 服务持久化收尾
 
-统一服务入口 的可选 ServiceFlusher.Flush(ctx) 在全部 Actor 与已登记后台任务排空后、CMod 排水前执行。它只表达服务拥有的数据必须完成持久化，不规定 World、网格、保存周期或后端。已成功的服务 Flush 不因其他服务/传输失败重复执行。
+统一服务入口的可选 ServiceFlusher.Flush(ctx) 在全部 Actor 与已登记后台任务排空后、CMod 排水前执行。服务在此完成自己负责的持久化、在途响应或会话退役，不把必要工作留到 Stop。已成功的服务 Flush 不因其他服务/传输失败重复执行。
 
 ```text
-停止外部准入 → 可靠任务排水 → 服务后台任务退出 → 完整 Node.Close
-  → Procedure 排水 → ServiceFlusher.Flush → CMod 排水与服务收尾
-  → 正常退出确认 → 注销、释放传输与存储资源
+停止外部准入 → 主动输入停领并等待本地 Handler → 关闭 Actor 准入 → 服务后台任务退出 → 完整 Node.Close
+  → 等业务 RPC 响应 → Procedure 排水 → ServiceFlusher.Flush → CMod 排水
+  → 正常退出确认 → 撤销业务登记 → Drained → 正常 Stop 释放资源
 ```
 
 Actor 卸载回调的错误会记录，但不能单独保证保存完成；需要保证最终写回的服务须保留失败对象，在 Flush 内重试并返回错误。正常 Flush 失败沿用 Stop 可重试边界，保留待写数据及其依赖，不将失败视为完成。致命租约丢失仍按既有强制终止路径处理；内存数据不因此获得宕机恢复保证。
 
-服务后台任务收尾先取消全部服务任务，再等待实际退出。等待期限取调用方剩余期限与 `runtime.lifecycle.drainTimeout` 的较小值；超时不执行后续 Flush 或释放服务依赖，Stop 的重试复用同一个完成信号。重试不会重新开放准入，也不会重复创建等待协程。
+服务后台任务收尾先取消全部服务任务，再等待实际退出。任务等待继承[本轮关闭的剩余预算](design.md#shutdown-progress)。任务未退出时保留依赖并暂停后续 Flush。显式续做复用原完成信号，保持准入关闭。
 
 ### 本地性能与使用限制
 
@@ -133,8 +137,8 @@ Go 的公开字段无法阻止调用方私自保存裸指针并在事务外修�
 
 ```text
 正常 Stop
-  -> 完成排水与持久化 -> Service.Stop（传输入口仍有效）
-  -> 取消根任务 -> 按关闭期限等待实际退出
+  -> 完成业务交接 -> Service.Stop（存储依赖仍有效）
+  -> 等控制响应 -> 取消根任务 -> 按关闭期限等待实际退出
   -> 解除绑定、关闭连接 -> 逆序 CMod.Stop -> Stopped
 启动失败
   -> 部分服务：Stop 唤醒资源等待 -> 限时等待服务任务
@@ -149,18 +153,19 @@ CMod 回滚与最终关闭、Service Flush、CMod Drain 和 Service Stop 均使�
 
 CMod 只取得 `lifecycle.Tasks` 受限视图，其 Go 回调同样拿不到 Cancel、Wait 或计数所有权。部分启动失败的组件只执行清理，不再调用要求完整启动的 Drain。
 
-启动阶段的框架错误应终止本次启动，不能开放业务准入或报告启动成功。失败清理用于释放已经取得的资源；有界等待和有限清理重试不代表恢复启动或继续运行部分子服务。运行期正常关闭仍须排空已接纳工作并完成持久化。
+已知启动错误时禁止继续开放准入或报告启动成功。若 `OpenInput` 期间出现错误，服务可能已接收工作，回滚时先关闭外部准入，再等主动输入和在途业务退出，随后才能执行最终写回。失败清理用于释放已经取得的资源；有界等待和有限清理重试不代表恢复启动或继续运行部分子服务。运行期正常关闭仍须排空已接纳工作并完成持久化。
 
-一个 Server 运行时只有一份 Procedure CMod，各子服务共享事务运行时。应用服务按依赖顺序借用该运行时；排水结束前保留写回所需的存储依赖。
+每个启用 Procedure 的实例各有事务执行器、异步额度和提交参与者。现有事务调试开关及进程内记录锁仍由进程协调。全部实例已接纳的事务结束后才能执行首个服务的最终 Flush，写回完成前保留各自的存储依赖。
 
 ### 启动错误传播与消费准备
 
 ```text
 CMod 准备连接、读取 ConsumerInfo、静态校验
   -> Setup / Service.Init -> RPC 与控制面监听 -> Service.Start
-  -> 检查启动错误 -> 开放业务准入 -> 启动任务消费 -> 提交启动成功
+  -> 检查启动错误 -> 开放业务准入 -> OpenInput 打开订阅
+  -> 进程发现 Running -> 公布 Work -> StartInput 启动领取
 
-启动期致命错误 / 传输入口非预期退出
+公布前发生致命错误或传输入口非预期退出
   -> Server 登记错误并取消启动操作 -> 停止后续阶段
   -> 有界清理已取得资源 -> Start 返回原始错误及清理错误
 ```
@@ -169,4 +174,4 @@ CMod 准备连接、读取 ConsumerInfo、静态校验
 
 项目 Gate 负责 due TCP/WebSocket 监听与物理连接。每条连接由宿主分配 CID，交给 tx 会话执行器。排水时，Gate 取消连接上下文并等待网络层与会话协程完成，之后才关闭路由器和邮箱。服务遇到不可恢复的运行错误可通过 `Context.ReportFatal(error)` 报告给 Server。
 
-任务 Prepare 不领取消息，Start 不重新读取或校验 ConsumerInfo；静态错误在开放准入前暴露，实际消费仍在业务就绪后开始。Broker 后续变化仍可使启动失败，不自动重建消费者或重启服务。
+`task-stream` 在 `Start` 期间连接并核对源流。仅发布时无需查询消费者。启用 `task-consumer` 时，其 `Start` 校验消费者、死信和所需补漏资源，暂不领取消息。`OpenInput` 准备订阅，失败时保留诊断并回收已取得的资源。公布成功后，`StartInput` 先启动已配置的补漏循环，再启动普通消费循环。拉取时的运行错误按消费契约处理，框架不自动重建消费者或重启服务。

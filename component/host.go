@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"reflect"
+	"slices"
+	"time"
 
 	"github.com/ngnl47/tx/lifecycle"
 )
@@ -15,11 +17,18 @@ var ErrHostStopped = errors.New("component: host is stopped")
 // ErrStopDeferred 表示工作或资源关闭尚未完成，依赖必须保留并允许重试。
 var ErrStopDeferred = errors.New("component: stop deferred")
 
-// Host 按已经解析的 Graph 管理组件生命周期。
+// Registration 将宿主内唯一的登记名与实际资源所有者分开。
+type Registration struct {
+	ID    ID
+	Owner Starter
+}
+
+// Host 按登记顺序管理生命周期。装配方先登记依赖，再登记借用它的所有者。
 type Host struct {
-	root    *lifecycle.WaitGroupContext
-	ownRoot bool
-	graph   Graph
+	root            *lifecycle.WaitGroupContext
+	ownRoot         bool
+	ordered         []Registration
+	rollbackTimeout time.Duration
 
 	// transition 串行化生命周期转换及其进度记录。
 	transition chan struct{}
@@ -27,9 +36,7 @@ type Host struct {
 	state      hostState
 	drained    int
 	stopErr    error
-
-	startOnce sync.Once
-	startErr  error
+	startErr   error
 }
 
 type hostState uint8
@@ -37,75 +44,103 @@ type hostState uint8
 const (
 	hostStateNew hostState = iota
 	hostStateStarted
-	hostStateFailed
+	hostStateStopping
 	hostStateStopped
 )
 
 type startedComponent struct {
-	entry graphEntry
+	entry Registration
 	tasks *lifecycle.ChildWaitGroupContext
 }
 
-// NewHost 创建组件生命周期宿主。root 为 nil 时，Host 创建并管理独立根生命周期。
-func NewHost(root *lifecycle.WaitGroupContext, graph Graph) *Host {
+// NewHost 固定登记顺序。root 为 nil 时由宿主管理根生命周期。
+// rollbackTimeout 仅限制启动失败后的清理时间。
+func NewHost(root *lifecycle.WaitGroupContext, ordered []Registration, rollbackTimeout time.Duration) *Host {
 	ownRoot := root == nil
-	if root == nil {
+	if ownRoot {
 		root = lifecycle.NewWaitGroupContext(context.Background())
 	}
-	return &Host{root: root, ownRoot: ownRoot, graph: graph, transition: make(chan struct{}, 1)}
+	return &Host{
+		root:            root,
+		ownRoot:         ownRoot,
+		ordered:         slices.Clone(ordered),
+		rollbackTimeout: rollbackTimeout,
+		transition:      make(chan struct{}, 1),
+	}
 }
 
-// Start 先校验全部组件，再按拓扑顺序启动。ctx 限定失败回滚的等待，后台任务使用独立生命周期。
+// Start 先统一预检，再逐项启动。取消在同步回调之间生效，不中断正在执行的回调。
 func (host *Host) Start(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if host == nil {
 		return errors.New("component: host is nil")
 	}
-	host.startOnce.Do(func() {
-		if err := host.enter(ctx); err != nil {
-			host.startErr = err
-			return
-		}
-		defer host.leave()
-		if host.state == hostStateStopped {
-			host.startErr = ErrHostStopped
-			return
-		}
-		host.startErr = host.start(ctx)
-		if host.startErr != nil {
-			host.state = hostStateFailed
-			return
-		}
-		host.state = hostStateStarted
-	})
-	return host.startErr
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// 已经取消的请求未进入启动阶段，不消耗本宿主的启动机会。
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	if err := host.enter(ctx); err != nil {
+		return err
+	}
+	defer host.leave()
+	if host.startErr != nil {
+		return host.startErr
+	}
+	switch host.state {
+	case hostStateStarted:
+		return nil
+	case hostStateStopping, hostStateStopped:
+		return ErrHostStopped
+	}
+
+	if err := host.start(ctx); err != nil {
+		// 启动可能已经超时。清理从此刻取得独立预算，后续 Stop 可续等未退出的任务。
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), host.rollbackTimeout)
+		defer cancel()
+		host.startErr = errors.Join(err, host.stop(rollback, "rollback"))
+		return host.startErr
+	}
+	host.state = hostStateStarted
+	return nil
 }
 
 func (host *Host) start(ctx context.Context) error {
-	validateContext := runtimeContext{root: host.root, tasks: host.root}
-	for _, entry := range host.graph.ordered {
-		if validator, ok := entry.component.(Validator); ok {
-			if err := validator.Validate(validateContext); err != nil {
-				return fmt.Errorf("component: validate %q: %w", entry.spec.ID, err)
+	seen := make(map[ID]struct{}, len(host.ordered))
+	for _, entry := range host.ordered {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+		if err := validateID(entry.ID); err != nil {
+			return err
+		}
+		if isNil(entry.Owner) {
+			return fmt.Errorf("component: owner %q is nil", entry.ID)
+		}
+		if _, exists := seen[entry.ID]; exists {
+			return fmt.Errorf("component: duplicate owner %q", entry.ID)
+		}
+		seen[entry.ID] = struct{}{}
+		if validator, ok := entry.Owner.(Validator); ok {
+			if err := validator.Validate(); err != nil {
+				return fmt.Errorf("component: validate %q: %w", entry.ID, err)
 			}
 		}
 	}
 
-	for _, entry := range host.graph.ordered {
-		current := startedComponent{
-			entry: entry,
-			tasks: lifecycle.NewChildWaitGroupContext(host.root),
+	for _, entry := range host.ordered {
+		if err := context.Cause(ctx); err != nil {
+			return err
 		}
-		startContext := runtimeContext{root: host.root, tasks: current.tasks}
-		host.started = append(host.started, current)
-		if err := entry.component.Start(startContext); err != nil {
-			startErr := fmt.Errorf("component: start %q: %w", entry.spec.ID, err)
-			return errors.Join(startErr, host.stop(ctx, "rollback"))
+		tasks := lifecycle.NewChildWaitGroupContext(host.root)
+		// Start 失败也可能已经取得资源，进入回调前就纳入逆序回滚。
+		host.started = append(host.started, startedComponent{entry: entry, tasks: tasks})
+		if err := entry.Owner.Start(runtimeContext{root: host.root, tasks: tasks}); err != nil {
+			return fmt.Errorf("component: start %q: %w", entry.ID, err)
 		}
 	}
-	return nil
+	return context.Cause(ctx)
 }
 
 // Drain 逆序冲刷组件，失败即停止；重试从失败组件继续，不重复已成功的组件。
@@ -120,16 +155,19 @@ func (host *Host) Drain(ctx context.Context) error {
 		return err
 	}
 	defer host.leave()
-	// 启动失败保留的是待清理的部分资源，不能执行只适用于完整启动的 Drain。
-	if host.state == hostStateFailed || host.state == hostStateStopped {
+	// 只有完整启动且尚未开始释放的所有者才能执行 Drain。
+	if host.state != hostStateStarted {
 		return nil
 	}
 	for host.drained < len(host.started) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		index := len(host.started) - 1 - host.drained
 		current := host.started[index]
-		if drainer, ok := current.entry.component.(Drainer); ok {
+		if drainer, ok := current.entry.Owner.(Drainer); ok {
 			if err := drainer.Drain(ctx); err != nil {
-				return fmt.Errorf("component: drain %q: %w", current.entry.spec.ID, err)
+				return fmt.Errorf("component: drain %q: %w", current.entry.ID, err)
 			}
 		}
 		host.drained++
@@ -156,7 +194,11 @@ func (host *Host) Stop(ctx context.Context) error {
 }
 
 func (host *Host) stop(ctx context.Context, operation string) error {
+	host.state = hostStateStopping
 	for len(host.started) > 0 {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(ErrStopDeferred, host.stopErr, err)
+		}
 		index := len(host.started) - 1
 		err := stopComponent(ctx, host.started[index], operation)
 		if errors.Is(err, ErrStopDeferred) {
@@ -179,21 +221,35 @@ func (host *Host) enter(ctx context.Context) error {
 	case host.transition <- struct{}{}:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return context.Cause(ctx)
 	}
 }
+
 func (host *Host) leave() { <-host.transition }
 
 func stopComponent(ctx context.Context, current startedComponent, operation string) error {
 	if err := current.tasks.CancelAndWait(ctx); err != nil {
-		return errors.Join(ErrStopDeferred, fmt.Errorf("component: wait for %q tasks: %w", current.entry.spec.ID, err))
+		return errors.Join(ErrStopDeferred, fmt.Errorf("component: wait for %q tasks: %w", current.entry.ID, err))
 	}
-	stopper, ok := current.entry.component.(Stopper)
+	stopper, ok := current.entry.Owner.(Stopper)
 	if !ok {
 		return nil
 	}
 	if err := stopper.Stop(ctx); err != nil {
-		return fmt.Errorf("component: %s %q: %w", operation, current.entry.spec.ID, err)
+		return fmt.Errorf("component: %s %q: %w", operation, current.entry.ID, err)
 	}
 	return nil
+}
+
+func isNil(value any) bool {
+	if value == nil {
+		return true
+	}
+	reflected := reflect.ValueOf(value)
+	switch reflected.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return reflected.IsNil()
+	default:
+		return false
+	}
 }

@@ -88,7 +88,7 @@ func PrepareRecovery(consumer jetstream.Consumer, info *jetstream.ConsumerInfo, 
 	if info.Config.Durable == "" || info.Config.AckPolicy != jetstream.AckExplicitPolicy || info.Config.MaxDeliver > 0 {
 		return nil, errors.New("taskqueue: recovery consumer requires durable explicit ack without max deliver")
 	}
-	return &PreparedConsumer{consumer: consumer, process: func(msg jetstream.Msg) error {
+	return &PreparedConsumer{consumer: consumer, process: func(_ *Worker, msg jetstream.Msg) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		return recovery.Process(ctx, msg)

@@ -2,9 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/ngnl47/tx/cmod"
+	"github.com/ngnl47/tx/modules/txn"
 )
 
 func TestCModProcedureBuilderRequiresWriteBack(t *testing.T) {
@@ -32,8 +36,8 @@ func TestCModProcedureDeclaresStableTopology(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build returned error: %v", err)
 	}
-	spec := mod.Spec()
-	if spec.ID != CModProcedure {
+	spec := mod.kernel.Spec()
+	if spec.ID != toFrameworkCModID(CModProcedure) {
 		t.Fatalf("CMod ID = %q", spec.ID)
 	}
 	if len(spec.Components) != 2 || spec.Components[0].Role != "transaction" || spec.Components[1].Role != "writeback" {
@@ -41,24 +45,16 @@ func TestCModProcedureDeclaresStableTopology(t *testing.T) {
 	}
 }
 
-func TestCModProcedureStartsBeforeServiceFactoryAndDrainsWriteBack(t *testing.T) {
+func TestCModProcedureStartsBeforeServiceInitAndDrainsWriteBack(t *testing.T) {
 	events := &procedureEvents{}
 	mod, err := NewCModProcedureBuilder().WriteBack(&procedureWriteBackFake{events: events}).Build()
 	if err != nil {
 		t.Fatalf("Build CModProcedure: %v", err)
 	}
 	server, err := New(Config{AppID: "ant-test"}).
-		CMods(mod).
 		Services(ServiceRegistration{
-			Spec: ServiceSpec{Name: "game", Requires: []CModID{CModProcedure}},
-			Factory: func(runtime Context) (Service, error) {
-				_ = runtime.CModProcedure()
-				events.add("factory")
-				return serviceFunc(func(context.Context) error {
-					events.add("service:start")
-					return nil
-				}), nil
-			},
+			Spec:     ServiceSpec{Name: "game", Requires: []cmod.Requirement{mod}},
+			Instance: &procedureService{events: events},
 		}).
 		Build()
 	if err != nil {
@@ -73,10 +69,28 @@ func TestCModProcedureStartsBeforeServiceFactoryAndDrainsWriteBack(t *testing.T)
 	if err := server.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop Ant server: %v", err)
 	}
-	want := []string{"writeback:validate", "writeback:start", "factory", "service:start", "writeback:drain", "writeback:stop"}
+	want := []string{"writeback:validate", "writeback:start", "service:init", "service:start", "writeback:drain", "writeback:stop"}
 	if got := events.values(); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("events = %v, want %v", got, want)
 	}
+}
+
+type procedureService struct {
+	CMods  struct{ Procedure txn.Executor }
+	events *procedureEvents
+}
+
+func (s *procedureService) Init(context.Context) error {
+	if s.CMods.Procedure == nil {
+		return errors.New("服务初始化前未取得事务能力")
+	}
+	s.events.add("service:init")
+	return nil
+}
+
+func (s *procedureService) Start(context.Context) error {
+	s.events.add("service:start")
+	return nil
 }
 
 type procedureWriteBackFake struct{ events *procedureEvents }

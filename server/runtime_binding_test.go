@@ -2,8 +2,9 @@ package server
 
 import (
 	"context"
-	txruntime "github.com/ngnl47/tx/runtime"
 	"testing"
+
+	txruntime "github.com/ngnl47/tx/runtime"
 )
 
 // 项目绑定在服务启动前可用，清理前仍可使用，停止后旧绑定拒绝访问。
@@ -18,12 +19,15 @@ func TestSetupRuntimeBindingLifecycle(t *testing.T) {
 			}
 			cleaned = true
 		}, nil
-	}).Services(ServiceRegistration{Spec: ServiceSpec{Name: "game"}, Factory: func(c Context) (Service, error) {
-		if bound == nil || c.Runtime().AppID() != bound.AppID() {
-			t.Error("服务启动前未绑定进程资源")
-		}
-		return &boundRuntimeService{}, nil
-	}}).Build()
+	}).Services(ServiceRegistration{
+		Spec: ServiceSpec{Name: "game"},
+		Instance: &initProbe{run: func(c Context) error {
+			if bound == nil || c.Runtime().AppID() != bound.AppID() {
+				t.Error("服务启动前未绑定进程资源")
+			}
+			return nil
+		}},
+	}).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,8 +47,3 @@ func TestSetupRuntimeBindingLifecycle(t *testing.T) {
 	}()
 	bound.AppID()
 }
-
-type boundRuntimeService struct{}
-
-func (*boundRuntimeService) Init(context.Context) error { return nil }
-func (*boundRuntimeService) Stop(context.Context) error { return nil }
