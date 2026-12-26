@@ -51,8 +51,8 @@ func TestRunOptionsPublishClonedInstanceEndpoints(t *testing.T) {
 	}
 	endpoints := map[string]string{"agent.tcp": "10.0.0.7:9000"}
 	if err := server.Start(context.Background(), RunOptions{
-		Services:          []string{"agent"},
-		InstanceEndpoints: endpoints,
+		Services:         []string{"agent"},
+		ServiceEndpoints: map[string]map[string]string{"agent": endpoints},
 	}); err != nil {
 		t.Fatalf("Start returned error: %v", err)
 	}

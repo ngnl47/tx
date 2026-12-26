@@ -1,0 +1,16 @@
+stage	version	service	initial	drain	wait	membersLeft	legacyRecordsLeft	exitProofs	exitCode
+0	old	sched	running	draining	drained	4	5	1	0
+0	old	gate	running	draining	drained	3	4	1	0
+0	old	login	running	draining	drained	2	4	1	0
+0	old	pvp	running	draining	drained	1	2	2	0
+0	old	game	running	draining	drained	0	0	3	0
+1	new	sched	running	draining	drained	4	0	4	0
+1	new	gate	running	draining	drained	3	0	4	0
+1	new	login	running	draining	drained	2	0	4	0
+1	new	pvp	running	draining	drained	1	0	5	0
+1	new	game	running	draining	drained	0	0	6	0
+2	old	sched	running	draining	drained	4	5	7	0
+2	old	gate	running	draining	drained	3	4	7	0
+2	old	login	running	draining	drained	2	4	7	0
+2	old	pvp	running	draining	drained	1	2	8	0
+2	old	game	running	draining	drained	0	0	9	0

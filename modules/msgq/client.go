@@ -4,15 +4,11 @@ import (
 	"context"
 	"errors"
 
-	"github.com/ngnl47/tx/internal/instanceconn"
 	"github.com/ngnl47/tx/modules/discovery"
+	"github.com/ngnl47/tx/modules/rpc"
 )
 
-var (
-	ErrSessionControlDialerNil    = errors.New("msgq: session control dialer is nil")
-	ErrSessionClientNil           = errors.New("msgq: session client is nil")
-	ErrSessionControlRouterClosed = errors.New("msgq: session control router is closed")
-)
+var ErrSessionClientNil = errors.New("msgq: session client is nil")
 
 // SessionClient 是 Gate 借用的本地邮箱入口，邮箱由宿主管理。
 type SessionClient interface {
@@ -26,19 +22,6 @@ type SessionClient interface {
 	// 活动流退出使用 MailboxStreamSession.Terminate；角色级退出使用路由器的
 	// TerminateLogicalSession，以协调活动接入和准入记录。
 	TerminateSession(context.Context, SessionHeader) error
-}
-
-// SessionControlConnection 由控制路由器复用和关闭，仅操作已有会话。
-type SessionControlConnection interface {
-	SessionControlClient
-	// Close 释放到目标实例的控制连接。
-	Close() error
-}
-
-// SessionControlDialer 建立到邮箱所属 Gate 的控制连接。
-type SessionControlDialer interface {
-	// DialSessionControl 返回由路由器拥有的连接；失败返回错误，不提供可用会话。
-	DialSessionControl(context.Context, discovery.Instance) (SessionControlConnection, error)
 }
 
 // NewLocalSessionClient 将进程内邮箱适配为 SessionClient。
@@ -61,18 +44,24 @@ func (c localSessionClient) OpenMailboxStream(ctx context.Context, request InitR
 	return openLocalMailboxSession(ctx, c.mailbox, request, onRevoke)
 }
 
-// SessionControlRouter 按角色已有归属向 Gate 发送会话控制请求。
+func (c localSessionClient) TerminateLogicalSession(ctx context.Context, roleID, sessionID int64) error {
+	return c.mailbox.TerminateLogicalSession(ctx, roleID, sessionID)
+}
+
+func (c localSessionClient) InspectSession(ctx context.Context, roleID int64) (AdmissionRecord, error) {
+	return c.mailbox.InspectSession(ctx, roleID)
+}
+
+// SessionControlRouter 仅定位和控制已有会话。目录与 Unary 客户端均由调用方实例持有。
 type SessionControlRouter struct {
 	serviceName string
 	directory   discovery.Directory
 	store       SessionStore
-	dialer      SessionControlDialer
-
-	connections *instanceconn.Cache[SessionControlConnection]
+	client      rpc.Client
 }
 
-// NewSessionControlRouter 绑定归属与服务目录，只为已有会话定位控制端点。
-func NewSessionControlRouter(serviceName string, directory discovery.Directory, store SessionStore, dialer SessionControlDialer) (*SessionControlRouter, error) {
+// NewSessionControlRouter 借用同一实例的目录和客户端。会话归属决定目标，服务名限制可用的 Gate。
+func NewSessionControlRouter(serviceName string, directory discovery.Directory, store SessionStore, client rpc.Client) (*SessionControlRouter, error) {
 	if serviceName == "" {
 		return nil, ErrServiceNameRequired
 	}
@@ -82,34 +71,8 @@ func NewSessionControlRouter(serviceName string, directory discovery.Directory, 
 	if store == nil {
 		return nil, ErrSessionStoreNil
 	}
-	if dialer == nil {
-		return nil, ErrSessionControlDialerNil
+	if client == nil {
+		return nil, errors.New("msgq: rpc client is nil")
 	}
-	return &SessionControlRouter{serviceName: serviceName, directory: directory, store: store, dialer: dialer, connections: instanceconn.New[SessionControlConnection](directory)}, nil
-}
-
-// Close 释放按目标实例复用的控制连接。
-func (r *SessionControlRouter) Close() error {
-	if r == nil {
-		return nil
-	}
-	return r.connections.Close()
-}
-
-func (r *SessionControlRouter) connection(ctx context.Context, instance discovery.Instance) (SessionControlConnection, error) {
-	client, err := r.connections.Get(ctx, instance, r.dialer.DialSessionControl)
-	if errors.Is(err, instanceconn.ErrClosed) {
-		return nil, ErrSessionControlRouterClosed
-	}
-	if errors.Is(err, instanceconn.ErrStaleInstance) {
-		return nil, ErrRouteUnavailable
-	}
-	return client, err
-}
-
-func (c localSessionClient) TerminateLogicalSession(ctx context.Context, roleID, sessionID int64) error {
-	return c.mailbox.TerminateLogicalSession(ctx, roleID, sessionID)
-}
-func (c localSessionClient) InspectSession(ctx context.Context, roleID int64) (AdmissionRecord, error) {
-	return c.mailbox.InspectSession(ctx, roleID)
+	return &SessionControlRouter{serviceName: serviceName, directory: directory, store: store, client: client}, nil
 }

@@ -12,20 +12,21 @@ import (
 	"time"
 
 	"github.com/ngnl47/tx/internal/cluster/gate"
+	"github.com/ngnl47/tx/internal/cluster/gatecmd/gatecmdtest"
 	"github.com/ngnl47/tx/internal/cluster/link"
 	"github.com/ngnl47/tx/internal/cluster/locator"
-	"github.com/ngnl47/tx/internal/cluster/registry"
+	"github.com/ngnl47/tx/internal/discovery/membership"
 	"github.com/ngnl47/tx/internal/transport/buffer"
 	"github.com/ngnl47/tx/internal/transport/client"
-	"github.com/ngnl47/tx/internal/transport/drpc"
 	"github.com/ngnl47/tx/internal/transport/network"
+	"github.com/ngnl47/tx/internal/transport/oneway"
 	"github.com/ngnl47/tx/internal/transport/packet"
 	"github.com/redis/go-redis/v9"
 )
 
 // 单个 SID 经两条真实 WS 连接接入。用本地邮箱流读取回放，避免在框架测试中复制登录协议。
 func TestGateMailboxResume(t *testing.T) {
-	etcd, addr := os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
+	etcd, addr := os.Getenv("TX_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
 	if etcd == "" || addr == "" {
 		t.Skip("需要专用 etcd 和 Redis")
 	}
@@ -38,7 +39,7 @@ func TestGateMailboxResume(t *testing.T) {
 		}
 	}
 	prefix := "tx-mailbox-" + rand.Text()
-	reg, err := registry.Open([]string{etcd}, prefix)
+	reg, err := membership.Open([]string{etcd}, prefix)
 	check(err)
 	t.Cleanup(func() { reg.Close() })
 	db := redis.NewClient(&redis.Options{Addr: addr, DB: 13})
@@ -74,8 +75,8 @@ func TestGateMailboxResume(t *testing.T) {
 				}
 			}
 		},
-		Push: func(ctx context.Context, kind drpc.Session, id int64, _ bool, frame []byte) (bool, error) {
-			if kind == drpc.User {
+		Push: func(ctx context.Context, kind oneway.Session, id int64, _ bool, frame []byte) (bool, error) {
+			if kind == oneway.User {
 				_, err := box.BroadcastRole(ctx, id, bytes.Clone(frame))
 				return true, err
 			}
@@ -94,10 +95,12 @@ func TestGateMailboxResume(t *testing.T) {
 			return gate.BatchPushResult{Accepted: int64(result.Delivered)}, err
 		},
 	}
-	g := gate.New(gate.Options{ID: gid, Address: "127.0.0.1:0", Server: ws, Registry: reg, Locator: loc, Connections: 1, Hooks: hooks})
+	g := gate.New(gate.Options{ID: gid, Address: "127.0.0.1:0", Server: ws, Members: reg, Locator: loc, Connections: 1, Hooks: hooks})
 	check(g.Start(ctx))
 	t.Cleanup(func() { g.Close() })
-	gates, err := link.OpenGates(ctx, reg, loc, link.ClientOptions(drpc.Node, "game", false), codec)
+	commands := gatecmdtest.New(t)
+	commands.Serve(t, gid, g.RegisterCommands)
+	gates, err := link.OpenGates(ctx, reg, loc, link.Options{ID: "game", Direction: oneway.NodeToGate, Codec: codec, Connections: oneway.DefaultConnections}, commands.Client)
 	check(err)
 	t.Cleanup(func() { gates.Close() })
 
@@ -140,13 +143,13 @@ func TestGateMailboxResume(t *testing.T) {
 		}
 	}
 	msg := func(body string) link.Message { return link.Message{Route: 7, Seq: 19, Data: []byte(body)} }
-	user := link.Target{Kind: drpc.User, ID: uid}
+	user := link.Target{Kind: oneway.User, ID: uid}
 	release, err := g.RetainUserBinding(uid)
 	check(err)
 	oldCID, old := attach(false)
 	done, err := box.SessionDone(sid)
 	check(err)
-	check(gates.Subscription(ctx, drpc.Conn, gid, []int64{oldCID}, "news", true))
+	check(gates.Subscription(ctx, oneway.Conn, gid, []int64{oldCID}, "news", true))
 	check(gates.Push(ctx, user, msg("待确认"), false, true))
 	read(old, 1, "待确认")
 	check(g.Disconnect(oldCID))
@@ -157,7 +160,7 @@ func TestGateMailboxResume(t *testing.T) {
 
 	// 远端确认只证明委托接纳。短断时既没有物理收件人，也没有客户端确认。
 	check(gates.Push(ctx, user, msg("角色"), false, true))
-	check(gates.Push(ctx, link.Target{Kind: drpc.Conn, GID: gid, ID: oldCID}, msg("迟到响应"), false, true))
+	check(gates.Push(ctx, link.Target{Kind: oneway.Conn, GID: gid, ID: oldCID}, msg("迟到响应"), false, true))
 	if n, err := gates.Publish(ctx, "news", msg("频道"), false, true); err != nil || n != 1 {
 		t.Fatalf("短断频道接纳数 %d，错误 %v", n, err)
 	}

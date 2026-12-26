@@ -1,5 +1,7 @@
 # DA5-C · 状态作用域与关闭契约
 
+> 历史验收。文中旧 Mesh 源码可在 tx 的 `8ac1871f2293` 查看，替代路径见 [GD3-C5](cluster-communication-gd3-c5-20261226.md)。
+
 2026-12-20，`feature/due-absorption`，Go 1.27.0，darwin/amd64。按 [ADR 0005](../adr/0005-due-absorption.md#ownership) 检查迁入后的状态所有者。DA4-D 已移除 Container，继续由宿主统一协调关闭。本轮修复两个启动与关闭交叠时的存量问题，保留通信协议、部署配置、进程 Running 时点和绑定等待计数。
 
 ## 两处先复现的故障
@@ -28,13 +30,13 @@ Control 收到排水请求
 | Packet 与运行模式 | [Cluster.Open](../../modules/cluster/resources.go)按本次配置创建 Codec，保存通信模式和监听地址。[两个同时存活的宿主](../../modules/cluster/resources_test.go)分别按 1024 和 4096 字节接收完整 SID 回放正文，验证内层路由、负序号和多一个字节时的提前拒绝。debug 与 pre-release 对应 Link 故障冷却配置 0 和 5 秒。该值是配置断言，未计时测重拨 |
 | 固定帧格式 | [protocol](../../protocol/packet.go)只为完整内存帧复用固定包头。Gate 借用所属 Cluster 的 Codec，[KCP](../../modules/network/kcp.go)和[独立客户端](../../client/client.go)按各自参数创建 Codec。没有需要在停服时重设的全局包长 |
 | 公布地址 | [部署配置](../../modules/cluster/deployment.go)在每次打开时读取。[连续两次启动](../../server/node_deployment_test.go)在同一目录改写配置，互换 Node 和 Mesh 的 localhost 与 127.0.0.1，独立查询 etcd，核对实际动态端口、TCP 可拨与退出注销。[Gate](../../modules/gate/gate_test.go)内部登记与玩家监听独立。未验证跨机或多物理网卡可达性 |
-| 日志 | [进程默认记录器](../../log/log.go)由启动装配，Writer 的提供者管理其寿命。实例解绑保留当前输出，上一轮解绑不覆盖新绑定。[并发验证](../../internal/framework/logging_test.go)在同一 Handler 下向无锁 Writer 写默认与命名日志，覆盖 JSON、console、身份及级别切换。[Mesh panic](../../internal/transport/mesh/mesh_test.go)保留服务端方法、身份和堆栈，调用端收到脱敏错误 |
+| 日志 | [进程默认记录器](../../log/log.go)由启动装配，Writer 的提供者管理其寿命。实例解绑保留当前输出，上一轮解绑不覆盖新绑定。[并发验证](../../internal/framework/logging_test.go)在同一 Handler 下向无锁 Writer 写默认与命名日志，覆盖 JSON、console、身份及级别切换。Mesh panic（`internal/transport/mesh/mesh_test.go`）保留服务端方法、身份和堆栈，调用端收到脱敏错误 |
 | 观测身份 | [实际进程入口](../../../txgame/server/cmd/server/identity_test.go)按 debug、test 连续启动并在服务工厂注入失败。检查新的发现 ID、环境、服务名、日志级别、Actor 与下行计时开关。每次回滚后解除 process_info、Trace Provider 和 Gate 采样器。[OTLP 回环](../../../txgame/server/internal/telemetry/trace_test.go)另核对指标、日志、导出资源的身份一致性。进程累计指标保留，未承诺同一进程同时绑定多套观测身份 |
 
 ## 关闭与持久化
 
 - [Run 与并发 Stop](../../internal/framework/run_shutdown_test.go)共用实际关闭结果。超时不等于回调已返回，后续阶段不重新获得完整期限。[启动回滚](../../server/service_node_shutdown_test.go)等待原 Hook，已完成的服务收尾不会重复执行。
-- [Node 注销](../../server/shutdown_result_test.go)及 [Gate 注销](../../../txgame/server/services/gate/shutdown_test.go)失败仍能上报。Hang 登记错误不阻止必要写回，写回失败保留依赖。核对[正常退出确认顺序](../../server/node_location_shutdown_test.go)和[已开工 Actor](../../../txgame/server/services/tests/duegame/formal_shutdown_test.go)。
+- [Node 注销](../../server/shutdown_result_test.go)及 [Gate 注销](../../../txgame/server/services/gate/shutdown_test.go)失败仍能上报。Hang 登记错误不阻止必要写回，写回失败保留依赖。核对[正常退出确认顺序](../../server/node_location_shutdown_test.go)和[已开工 Actor](../../../txgame/server/services/tests/gamecluster/formal_shutdown_test.go)。
 - [写回子进程](../../../txgame/server/internal/writeback/process_shutdown_test.go)覆盖正常、短暂失败恢复、重试耗尽非零退出。[内核关闭](../../tests/kernel_shutdown_test.go)与 Fusion 事务回滚、调度排水和 Save 恢复分别取证。
 
 ## 验证范围

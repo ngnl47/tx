@@ -16,7 +16,7 @@ func TestProtocEntryRejectsWrongCompilerVersion(t *testing.T) {
 	}
 	t.Setenv("PROTOC", compiler)
 	t.Setenv("GO_BIN", filepath.Join(t.TempDir(), "must-not-run-go"))
-	cmd := exec.Command("bash", "../cmd/protoc/run.sh", "actor")
+	cmd := exec.Command("bash", "../cmd/protoc/run.sh", "gatecmd")
 	output, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatal("旧版 protoc 未被拒绝")

@@ -18,7 +18,7 @@ func TestNamespaceBindings(t *testing.T) {
 	defer cancel()
 	client := redis.NewClient(&redis.Options{Addr: testRedis(t), DB: 13})
 	t.Cleanup(func() { _ = client.Close() })
-	prefix := "due-namespace-test-" + rand.Text()
+	prefix := "locator-namespace-test-" + rand.Text()
 	const uid int64 = math.MaxInt64
 	locators := []*Locator{
 		New(ctx, client, prefix+"-user"),
@@ -98,7 +98,7 @@ func TestUIDWatch(t *testing.T) {
 	defer cancel()
 	client := redis.NewClient(&redis.Options{Addr: testRedis(t), DB: 13})
 	t.Cleanup(func() { _ = client.Close() })
-	prefix := "due-uid-watch-" + rand.Text()
+	prefix := "locator-uid-watch-" + rand.Text()
 	l := New(ctx, client, prefix)
 	t.Cleanup(func() { _ = l.Close() })
 	const uid int64 = math.MaxInt64

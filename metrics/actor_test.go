@@ -50,11 +50,11 @@ func TestActorHistogramScopeAndAllocations(t *testing.T) {
 	defer SetActorMetrics(false)
 	a := ActorMethod{Service: "sample", Kind: "role", Method: "Role.A", Command: "A"}
 	b := ActorMethod{Service: "sample", Kind: "role", Method: "Role.B", Command: "B"}
-	for _, ch := range []ActorChannel{Gate, KCP, Direct, Mesh, Tell, Local} {
+	for _, ch := range []ActorChannel{Gate, KCP, Direct, Unary, Tell, Local} {
 		r := a.On(ch)
 		b.On(ch)
 		async := ch == Tell || ch == Local
-		external := !async && ch != Mesh
+		external := !async && ch != Unary
 		if r.HandlerStart().IsZero() == async {
 			t.Fatalf("通道 %s 的执行计时开关错误", channelNames[ch])
 		}

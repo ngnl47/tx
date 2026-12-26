@@ -59,8 +59,8 @@ func RequireSource(ctx context.Context, allowed Source) error {
 }
 
 // Enter 在原生路由的可信接收入口核验传输身份，再建立来源。
-// Gate/集群 Tell 在 Next 前调用；本地 Tell 在仅本地开放的生成入口调用。
-// SetValue 使用原生 Context，使 Next 保留来源及原生响应目标。
+// Gate 与集群 Tell 在查找本代实例前调用，本地 Tell 在本地生成入口调用。
+// 通过原生 Context 传递来源，入箱后保留原响应目标。
 func Enter(c actor.Context, source Source) error {
 	valid := false
 	var received time.Time

@@ -19,7 +19,6 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	SessionControlService_InspectSession_FullMethodName          = "/tx.msgq.v1.SessionControlService/InspectSession"
 	SessionControlService_TerminateLogicalSession_FullMethodName = "/tx.msgq.v1.SessionControlService/TerminateLogicalSession"
 )
 
@@ -27,9 +26,8 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// SessionControlService 仅撤销或检查已有会话，不传输业务下行。
+// SessionControlService 只允许向所属 Gate 撤销指定 SID。查询直接读取权威许可。
 type SessionControlServiceClient interface {
-	InspectSession(ctx context.Context, in *InspectSessionRequest, opts ...grpc.CallOption) (*AdmissionRecord, error)
 	TerminateLogicalSession(ctx context.Context, in *LogicalSessionRequest, opts ...grpc.CallOption) (*Empty, error)
 }
 
@@ -39,16 +37,6 @@ type sessionControlServiceClient struct {
 
 func NewSessionControlServiceClient(cc grpc.ClientConnInterface) SessionControlServiceClient {
 	return &sessionControlServiceClient{cc}
-}
-
-func (c *sessionControlServiceClient) InspectSession(ctx context.Context, in *InspectSessionRequest, opts ...grpc.CallOption) (*AdmissionRecord, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(AdmissionRecord)
-	err := c.cc.Invoke(ctx, SessionControlService_InspectSession_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func (c *sessionControlServiceClient) TerminateLogicalSession(ctx context.Context, in *LogicalSessionRequest, opts ...grpc.CallOption) (*Empty, error) {
@@ -65,9 +53,8 @@ func (c *sessionControlServiceClient) TerminateLogicalSession(ctx context.Contex
 // All implementations must embed UnimplementedSessionControlServiceServer
 // for forward compatibility.
 //
-// SessionControlService 仅撤销或检查已有会话，不传输业务下行。
+// SessionControlService 只允许向所属 Gate 撤销指定 SID。查询直接读取权威许可。
 type SessionControlServiceServer interface {
-	InspectSession(context.Context, *InspectSessionRequest) (*AdmissionRecord, error)
 	TerminateLogicalSession(context.Context, *LogicalSessionRequest) (*Empty, error)
 	mustEmbedUnimplementedSessionControlServiceServer()
 }
@@ -79,9 +66,6 @@ type SessionControlServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedSessionControlServiceServer struct{}
 
-func (UnimplementedSessionControlServiceServer) InspectSession(context.Context, *InspectSessionRequest) (*AdmissionRecord, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method InspectSession not implemented")
-}
 func (UnimplementedSessionControlServiceServer) TerminateLogicalSession(context.Context, *LogicalSessionRequest) (*Empty, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method TerminateLogicalSession not implemented")
 }
@@ -104,24 +88,6 @@ func RegisterSessionControlServiceServer(s grpc.ServiceRegistrar, srv SessionCon
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&SessionControlService_ServiceDesc, srv)
-}
-
-func _SessionControlService_InspectSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(InspectSessionRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(SessionControlServiceServer).InspectSession(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: SessionControlService_InspectSession_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(SessionControlServiceServer).InspectSession(ctx, req.(*InspectSessionRequest))
-	}
-	return interceptor(ctx, in, info, handler)
 }
 
 func _SessionControlService_TerminateLogicalSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -149,10 +115,6 @@ var SessionControlService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "tx.msgq.v1.SessionControlService",
 	HandlerType: (*SessionControlServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
-		{
-			MethodName: "InspectSession",
-			Handler:    _SessionControlService_InspectSession_Handler,
-		},
 		{
 			MethodName: "TerminateLogicalSession",
 			Handler:    _SessionControlService_TerminateLogicalSession_Handler,

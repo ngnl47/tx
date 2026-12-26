@@ -6,7 +6,7 @@ import (
 	"sync"
 
 	"github.com/ngnl47/tx/internal/transport"
-	"github.com/ngnl47/tx/internal/transport/drpc"
+	"github.com/ngnl47/tx/internal/transport/oneway"
 	"github.com/ngnl47/tx/log"
 )
 
@@ -94,7 +94,7 @@ func (g *Gate) RetainUserBinding(uid int64) (func(context.Context) error, error)
 }
 
 func (g *Gate) cleanupIfIdle(ctx context.Context, uid int64, l *bindingLock) error {
-	if l.retained != 0 || g.sessions.find(drpc.User, uid) != nil {
+	if l.retained != 0 || g.sessions.find(oneway.User, uid) != nil {
 		return nil
 	}
 	return g.opts.Locator.UnbindGate(ctx, uid, g.opts.ID)
@@ -114,7 +114,7 @@ func (p provider) Bind(ctx context.Context, cid, uid int64) error {
 	if cid <= 0 || uid <= 0 {
 		return transport.ErrInvalidArgument
 	}
-	c, err := p.lookup(drpc.Conn, cid)
+	c, err := p.lookup(oneway.Conn, cid)
 	if err != nil {
 		return err
 	}
@@ -135,7 +135,7 @@ func (p provider) Bind(ctx context.Context, cid, uid int64) error {
 
 	l := p.bindings.lock(uid)
 	defer l.unlock()
-	if p.sessions.find(drpc.User, uid) != c {
+	if p.sessions.find(oneway.User, uid) != c {
 		return transport.ErrNotFoundSession
 	}
 	if err := p.opts.Locator.BindGate(ctx, uid, p.opts.ID); err != nil {
@@ -143,7 +143,7 @@ func (p provider) Bind(ctx context.Context, cid, uid int64) error {
 		p.cleanup(uid, l)
 		return err
 	}
-	if p.sessions.find(drpc.User, uid) != c {
+	if p.sessions.find(oneway.User, uid) != c {
 		if err := p.cleanupIfIdle(ctx, uid, l); err != nil {
 			return err
 		}
@@ -153,8 +153,8 @@ func (p provider) Bind(ctx context.Context, cid, uid int64) error {
 	p.tasks.Go(func() {
 		l := p.bindings.lock(uid)
 		defer l.unlock()
-		if p.sessions.find(drpc.User, uid) == c {
-			_ = p.nodes.Trigger(p.sending, drpc.Reconnected, cid, uid)
+		if p.sessions.find(oneway.User, uid) == c {
+			_ = p.nodes.Trigger(p.sending, oneway.Reconnected, cid, uid)
 		}
 	})
 	return nil
@@ -164,7 +164,7 @@ func (p provider) Bind(ctx context.Context, cid, uid int64) error {
 func (p provider) changeUser(ctx context.Context, c *connection, prev int64) error {
 	l := p.bindings.lock(prev)
 	defer l.unlock()
-	if p.sessions.find(drpc.User, prev) != c {
+	if p.sessions.find(oneway.User, prev) != c {
 		return transport.ErrNotFoundSession
 	}
 	if l.retained == 0 {
@@ -174,21 +174,4 @@ func (p provider) changeUser(ctx context.Context, c *connection, prev int64) err
 	}
 	p.sessions.unbind(c, prev)
 	return nil
-}
-
-func (p provider) Unbind(ctx context.Context, uid int64) error {
-	if p.current() == drpc.Shut {
-		return net.ErrClosed
-	}
-	if uid <= 0 {
-		return transport.ErrInvalidArgument
-	}
-	l := p.bindings.lock(uid)
-	defer l.unlock()
-	c := p.sessions.find(drpc.User, uid)
-	if c == nil {
-		return transport.ErrNotFoundSession
-	}
-	p.sessions.unbind(c, uid)
-	return p.cleanupIfIdle(ctx, uid, l)
 }

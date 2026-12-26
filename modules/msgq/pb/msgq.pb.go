@@ -21,67 +21,6 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// SessionHeader 标识一条具体的客户端连接。
-type SessionHeader struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RoleId        int64                  `protobuf:"varint,1,opt,name=role_id,json=roleId,proto3" json:"role_id,omitempty"`
-	SessionId     int64                  `protobuf:"varint,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	ConnectionId  int64                  `protobuf:"varint,3,opt,name=connection_id,json=connectionId,proto3" json:"connection_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SessionHeader) Reset() {
-	*x = SessionHeader{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SessionHeader) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SessionHeader) ProtoMessage() {}
-
-func (x *SessionHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SessionHeader.ProtoReflect.Descriptor instead.
-func (*SessionHeader) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{0}
-}
-
-func (x *SessionHeader) GetRoleId() int64 {
-	if x != nil {
-		return x.RoleId
-	}
-	return 0
-}
-
-func (x *SessionHeader) GetSessionId() int64 {
-	if x != nil {
-		return x.SessionId
-	}
-	return 0
-}
-
-func (x *SessionHeader) GetConnectionId() int64 {
-	if x != nil {
-		return x.ConnectionId
-	}
-	return 0
-}
-
 type LogicalSessionRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RoleId        int64                  `protobuf:"varint,1,opt,name=role_id,json=roleId,proto3" json:"role_id,omitempty"`
@@ -92,7 +31,7 @@ type LogicalSessionRequest struct {
 
 func (x *LogicalSessionRequest) Reset() {
 	*x = LogicalSessionRequest{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[1]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -104,7 +43,7 @@ func (x *LogicalSessionRequest) String() string {
 func (*LogicalSessionRequest) ProtoMessage() {}
 
 func (x *LogicalSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[1]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -117,7 +56,7 @@ func (x *LogicalSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogicalSessionRequest.ProtoReflect.Descriptor instead.
 func (*LogicalSessionRequest) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{1}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *LogicalSessionRequest) GetRoleId() int64 {
@@ -134,134 +73,6 @@ func (x *LogicalSessionRequest) GetSessionId() int64 {
 	return 0
 }
 
-type InspectSessionRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RoleId        int64                  `protobuf:"varint,1,opt,name=role_id,json=roleId,proto3" json:"role_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *InspectSessionRequest) Reset() {
-	*x = InspectSessionRequest{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *InspectSessionRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*InspectSessionRequest) ProtoMessage() {}
-
-func (x *InspectSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use InspectSessionRequest.ProtoReflect.Descriptor instead.
-func (*InspectSessionRequest) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *InspectSessionRequest) GetRoleId() int64 {
-	if x != nil {
-		return x.RoleId
-	}
-	return 0
-}
-
-type AdmissionRecord struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	SessionId          int64                  `protobuf:"varint,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	TicketOrder        int64                  `protobuf:"varint,2,opt,name=ticket_order,json=ticketOrder,proto3" json:"ticket_order,omitempty"`
-	Ready              bool                   `protobuf:"varint,3,opt,name=ready,proto3" json:"ready,omitempty"`
-	Header             *SessionHeader         `protobuf:"bytes,4,opt,name=header,proto3" json:"header,omitempty"`
-	Attached           bool                   `protobuf:"varint,5,opt,name=attached,proto3" json:"attached,omitempty"`
-	ExpiresAtUnixMilli int64                  `protobuf:"varint,6,opt,name=expires_at_unix_milli,json=expiresAtUnixMilli,proto3" json:"expires_at_unix_milli,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
-}
-
-func (x *AdmissionRecord) Reset() {
-	*x = AdmissionRecord{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AdmissionRecord) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AdmissionRecord) ProtoMessage() {}
-
-func (x *AdmissionRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AdmissionRecord.ProtoReflect.Descriptor instead.
-func (*AdmissionRecord) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *AdmissionRecord) GetSessionId() int64 {
-	if x != nil {
-		return x.SessionId
-	}
-	return 0
-}
-
-func (x *AdmissionRecord) GetTicketOrder() int64 {
-	if x != nil {
-		return x.TicketOrder
-	}
-	return 0
-}
-
-func (x *AdmissionRecord) GetReady() bool {
-	if x != nil {
-		return x.Ready
-	}
-	return false
-}
-
-func (x *AdmissionRecord) GetHeader() *SessionHeader {
-	if x != nil {
-		return x.Header
-	}
-	return nil
-}
-
-func (x *AdmissionRecord) GetAttached() bool {
-	if x != nil {
-		return x.Attached
-	}
-	return false
-}
-
-func (x *AdmissionRecord) GetExpiresAtUnixMilli() int64 {
-	if x != nil {
-		return x.ExpiresAtUnixMilli
-	}
-	return 0
-}
-
 type Empty struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -270,7 +81,7 @@ type Empty struct {
 
 func (x *Empty) Reset() {
 	*x = Empty{}
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[4]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -282,7 +93,7 @@ func (x *Empty) String() string {
 func (*Empty) ProtoMessage() {}
 
 func (x *Empty) ProtoReflect() protoreflect.Message {
-	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[4]
+	mi := &file_modules_msgq_proto_msgq_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -295,7 +106,7 @@ func (x *Empty) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Empty.ProtoReflect.Descriptor instead.
 func (*Empty) Descriptor() ([]byte, []int) {
-	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{4}
+	return file_modules_msgq_proto_msgq_proto_rawDescGZIP(), []int{1}
 }
 
 var File_modules_msgq_proto_msgq_proto protoreflect.FileDescriptor
@@ -303,29 +114,13 @@ var File_modules_msgq_proto_msgq_proto protoreflect.FileDescriptor
 const file_modules_msgq_proto_msgq_proto_rawDesc = "" +
 	"\n" +
 	"\x1dmodules/msgq/proto/msgq.proto\x12\n" +
-	"tx.msgq.v1\"l\n" +
-	"\rSessionHeader\x12\x17\n" +
-	"\arole_id\x18\x01 \x01(\x03R\x06roleId\x12\x1d\n" +
-	"\n" +
-	"session_id\x18\x02 \x01(\x03R\tsessionId\x12#\n" +
-	"\rconnection_id\x18\x03 \x01(\x03R\fconnectionId\"O\n" +
+	"tx.msgq.v1\"O\n" +
 	"\x15LogicalSessionRequest\x12\x17\n" +
 	"\arole_id\x18\x01 \x01(\x03R\x06roleId\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x02 \x01(\x03R\tsessionId\"0\n" +
-	"\x15InspectSessionRequest\x12\x17\n" +
-	"\arole_id\x18\x01 \x01(\x03R\x06roleId\"\xeb\x01\n" +
-	"\x0fAdmissionRecord\x12\x1d\n" +
-	"\n" +
-	"session_id\x18\x01 \x01(\x03R\tsessionId\x12!\n" +
-	"\fticket_order\x18\x02 \x01(\x03R\vticketOrder\x12\x14\n" +
-	"\x05ready\x18\x03 \x01(\bR\x05ready\x121\n" +
-	"\x06header\x18\x04 \x01(\v2\x19.tx.msgq.v1.SessionHeaderR\x06header\x12\x1a\n" +
-	"\battached\x18\x05 \x01(\bR\battached\x121\n" +
-	"\x15expires_at_unix_milli\x18\x06 \x01(\x03R\x12expiresAtUnixMilli\"\a\n" +
-	"\x05Empty2\xba\x01\n" +
-	"\x15SessionControlService\x12P\n" +
-	"\x0eInspectSession\x12!.tx.msgq.v1.InspectSessionRequest\x1a\x1b.tx.msgq.v1.AdmissionRecord\x12O\n" +
+	"session_id\x18\x02 \x01(\x03R\tsessionId\"\a\n" +
+	"\x05Empty2h\n" +
+	"\x15SessionControlService\x12O\n" +
 	"\x17TerminateLogicalSession\x12!.tx.msgq.v1.LogicalSessionRequest\x1a\x11.tx.msgq.v1.EmptyB-Z+github.com/ngnl47/tx/modules/msgq/pb;msgqpbb\x06proto3"
 
 var (
@@ -340,25 +135,19 @@ func file_modules_msgq_proto_msgq_proto_rawDescGZIP() []byte {
 	return file_modules_msgq_proto_msgq_proto_rawDescData
 }
 
-var file_modules_msgq_proto_msgq_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_modules_msgq_proto_msgq_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_modules_msgq_proto_msgq_proto_goTypes = []any{
-	(*SessionHeader)(nil),         // 0: tx.msgq.v1.SessionHeader
-	(*LogicalSessionRequest)(nil), // 1: tx.msgq.v1.LogicalSessionRequest
-	(*InspectSessionRequest)(nil), // 2: tx.msgq.v1.InspectSessionRequest
-	(*AdmissionRecord)(nil),       // 3: tx.msgq.v1.AdmissionRecord
-	(*Empty)(nil),                 // 4: tx.msgq.v1.Empty
+	(*LogicalSessionRequest)(nil), // 0: tx.msgq.v1.LogicalSessionRequest
+	(*Empty)(nil),                 // 1: tx.msgq.v1.Empty
 }
 var file_modules_msgq_proto_msgq_proto_depIdxs = []int32{
-	0, // 0: tx.msgq.v1.AdmissionRecord.header:type_name -> tx.msgq.v1.SessionHeader
-	2, // 1: tx.msgq.v1.SessionControlService.InspectSession:input_type -> tx.msgq.v1.InspectSessionRequest
-	1, // 2: tx.msgq.v1.SessionControlService.TerminateLogicalSession:input_type -> tx.msgq.v1.LogicalSessionRequest
-	3, // 3: tx.msgq.v1.SessionControlService.InspectSession:output_type -> tx.msgq.v1.AdmissionRecord
-	4, // 4: tx.msgq.v1.SessionControlService.TerminateLogicalSession:output_type -> tx.msgq.v1.Empty
-	3, // [3:5] is the sub-list for method output_type
-	1, // [1:3] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	0, // 0: tx.msgq.v1.SessionControlService.TerminateLogicalSession:input_type -> tx.msgq.v1.LogicalSessionRequest
+	1, // 1: tx.msgq.v1.SessionControlService.TerminateLogicalSession:output_type -> tx.msgq.v1.Empty
+	1, // [1:2] is the sub-list for method output_type
+	0, // [0:1] is the sub-list for method input_type
+	0, // [0:0] is the sub-list for extension type_name
+	0, // [0:0] is the sub-list for extension extendee
+	0, // [0:0] is the sub-list for field type_name
 }
 
 func init() { file_modules_msgq_proto_msgq_proto_init() }
@@ -372,7 +161,7 @@ func file_modules_msgq_proto_msgq_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_modules_msgq_proto_msgq_proto_rawDesc), len(file_modules_msgq_proto_msgq_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -2,7 +2,7 @@
 //
 // Gate 内的 Server 持有邮箱。当前 CID 通过本地句柄读取下行、提交累计 Ack 和续期。
 // 短断后可凭原 SID 和最后 Ack 恢复未确认的下行。Redis 保存归属与接入记录。
-// 业务下行经 Due 进入 Gate 的本地邮箱，跨 Gate 撤销由 SessionControlRouter 定向到旧宿主。
+// 业务下行进入 Gate 的本地邮箱，跨 Gate 撤销由 SessionControlRouter 定向到旧宿主。
 package msgq
 
 import (

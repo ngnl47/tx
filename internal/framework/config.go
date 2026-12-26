@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ngnl47/tx/internal/instanceconn"
 	"github.com/ngnl47/tx/modules/discovery"
 	"github.com/ngnl47/tx/modules/entitycache"
 	"github.com/ngnl47/tx/modules/txn"
@@ -18,8 +17,7 @@ import (
 // Config 是项目解析本地配置源后得到的框架配置。
 // 私有装配内核不读取 YAML、环境变量或命令行参数。
 type Config struct {
-	// ConnectionsPerTarget 配置每个远端目标的发送连接数，零值使用 5。
-	ConnectionsPerTarget int
+	UnaryMetrics bool
 	// AppID 是当前应用的稳定身份，用于隔离同一基础设施上的不同项目。
 	AppID string
 	// Storage 描述 Redis 和 MongoDB 的连接路由。
@@ -133,20 +131,17 @@ type RunOptions struct {
 	Services []string
 	// InstanceVersion 是当前实例发布的代码或镜像版本。
 	InstanceVersion string
-	// InstanceEndpoint 是发布到服务发现的内部业务 RPC 地址。
+	// InstanceEndpoint 是各实例的默认业务 RPC 公布地址，可通过 ServiceEndpoints 的 rpc 项分别指定。
 	InstanceEndpoint string
-	// InstanceEndpoints 是当前实例按稳定名称发布的客户端或项目公开地址。
-	InstanceEndpoints map[string]string
-	// RPCListen 是进程共享 gRPC Host 的监听地址。
+	// ServiceEndpoints 按服务名隔离公布端点，内层按用途索引。
+	ServiceEndpoints map[string]map[string]string
+	// RPCListen 是各实例独立监听的地址。组合部署使用动态端口，或留空按各自地址监听。
 	RPCListen string
 	// ControlListen 是健康检查和排水控制面的监听地址。
 	ControlListen string
 }
 
 func (config Config) Validate() error {
-	if _, err := instanceconn.Count(config.ConnectionsPerTarget); err != nil {
-		return err
-	}
 	if strings.TrimSpace(config.AppID) == "" {
 		return fmt.Errorf("framework: app ID is required")
 	}

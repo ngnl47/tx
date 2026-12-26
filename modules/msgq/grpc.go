@@ -14,7 +14,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// RegisterSessionControlService 只发布已有会话控制端点；下行、订阅和回放由 Due Gate 与本地邮箱完成。
+// RegisterSessionControlService 登记指定 SID 的撤销入口。独立注册时也须核对调用目标与邮箱所属 Gate 一致。
+// 下行、订阅和回放由 Gate 与本地邮箱完成。
 func RegisterSessionControlService(registrar grpc.ServiceRegistrar, mailbox *Server) error {
 	if registrar == nil || mailbox == nil {
 		return ErrServerNil
@@ -26,20 +27,6 @@ func RegisterSessionControlService(registrar grpc.ServiceRegistrar, mailbox *Ser
 type sessionControlService struct {
 	msgqpb.UnimplementedSessionControlServiceServer
 	mailbox *Server
-}
-
-func emptyResponse(err error) (*msgqpb.Empty, error) {
-	if err != nil {
-		return nil, mailboxStatusError(err)
-	}
-	return &msgqpb.Empty{}, nil
-}
-
-func headerFromProto(header *msgqpb.SessionHeader) SessionHeader {
-	if header == nil {
-		return SessionHeader{}
-	}
-	return SessionHeader{RoleID: header.GetRoleId(), SessionID: header.GetSessionId(), ConnectionID: header.GetConnectionId()}
 }
 
 func mailboxStatusError(err error) error {

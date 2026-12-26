@@ -103,7 +103,7 @@ BON 批次从各工程本地主干建立，没有合入 Protobuf feature，也�
 | txgame | master `e993311` | `40f61b8` |
 | txclient | main `1e1e47b` | `5c0b657` |
 
-Protobuf 迁移暂停，进度留在 `feature/protobuf-client`；不把其中的 P1/P2 结果当作 BON 新分支验证。Due 基座交付索引见 [基线](acceptance/due-v268-delivery-baseline-20261128.md)。不重开 N2/N3。
+旧 `feature/protobuf-client` 保留 P1/P2 历史进度，不计入 BON 验证。2026-12-25，`pb-BD` 独立验证已收口，后续优先接入标准 Protobuf + D-K8s，正式接入待排期，进度见[跨语言通信协议与序列化](IMPLEMENTATION_PLAN.md#protocol-serialization)。Due 基座交付索引见 [基线](acceptance/due-v268-delivery-baseline-20261128.md)。不重开 N2/N3。
 
 ## 当前事实与固定契约
 

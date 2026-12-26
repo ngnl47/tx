@@ -84,7 +84,7 @@ func (s *directRPCService) Init(context.Context) error {
 	return nil
 }
 
-// Login 不需要监听。Gate 只有项目模组能访问 RPC，Notify 直接取得同一个监听地址。
+// Login 不需要监听。Gate 只有项目模组能访问 RPC，Notify 直接取得自己的监听地址。
 func TestAssemblyOptionalRPCWithoutDiscovery(t *testing.T) {
 	for _, names := range [][]string{{"login"}, {"gate"}, {"gate", "notify"}, {"notify", "gate"}} {
 		t.Run(strings.Join(names, "+"), func(t *testing.T) {
@@ -120,7 +120,7 @@ func TestAssemblyOptionalRPCWithoutDiscovery(t *testing.T) {
 				t.Fatalf("模组取得的 RPC 端点 %q", probe.endpoint)
 			}
 			if slices.Contains(names, "notify") {
-				if notify.endpoint != probe.endpoint {
+				if notify.endpoint == "" || notify.endpoint == probe.endpoint {
 					t.Fatalf("服务取得的 RPC 端点 %q，模组取得 %q", notify.endpoint, probe.endpoint)
 				}
 			} else if notify.CMods.RPC != nil {
@@ -145,7 +145,7 @@ func (s *loginProbe) Init(ctx context.Context) error {
 }
 
 // 同名项目资源按服务独立登记，各自只取得直接依赖。
-// 只有已选的 RPC 才能为发现登记提供监听地址，发号的间接依赖不能授予目录访问权。
+// Login 不公布同进程其他实例的 RPC，发号的间接依赖不能授予目录访问权。
 func TestAssemblyOptionalRPCAndInstanceGrants(t *testing.T) {
 	endpoint := os.Getenv("TX_ETCD_ENDPOINT")
 	if endpoint == "" {
@@ -186,11 +186,7 @@ func TestAssemblyOptionalRPCAndInstanceGrants(t *testing.T) {
 				t.Fatal(err)
 			}
 			published, borrowed := login.published, gate.endpoint
-			want := endpointHint
-			if withRPC {
-				want = borrowed
-			}
-			if owners != len(names) || published != want || (borrowed != "") != withRPC {
+			if owners != len(names) || published != "" || (borrowed != "") != withRPC {
 				t.Fatalf("项目组件启动 %d 次，RPC 借用 %q，发现登记 %q", owners, borrowed, published)
 			}
 		})

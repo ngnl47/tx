@@ -14,7 +14,7 @@ type assemblyPlan struct {
 	services  []Spec
 	instances []*instanceRuntime
 	ordered   []*plannedOwner
-	nodes     []nodeProgress
+	hosts     []entityProgress
 	process   map[CModID]struct{}
 }
 
@@ -63,7 +63,7 @@ func (server *Server) assemble(ctx context.Context, options RunOptions, services
 		plan.services = append(plan.services, spec)
 		inst := &instanceRuntime{types: server.types, writeBackModes: writeBackModes(spec)}
 		plan.instances = append(plan.instances, inst)
-		available := make(map[CModID]CMod)
+		available := map[CModID]CMod{CModRPC: &unaryHostCMod{inst: inst, options: options}, CModRPCClient: inst.rpcClientCMod()}
 		for _, m := range inst.storageCMods() {
 			available[m.Spec().ID] = m
 		}
@@ -109,14 +109,14 @@ func (server *Server) assemble(ctx context.Context, options RunOptions, services
 			local[name] = true
 			localIDs = append(localIDs, string(id))
 			if owner == nil {
-				// 只有内置 Node 的实际所有者有权签发退出证明。项目模组即使有同名方法也不参与。
+				// 只有内置实体宿主的实际所有者有权签发退出证明。项目模组即使有同名方法也不参与。
 				switch name {
-				case "due-node":
-					n, ok := mod.(nodeHandoff)
+				case CModEntityHost:
+					n, ok := mod.(entityHandoff)
 					if !ok || scope == nil || isNilInterface(n) {
-						return nil, fmt.Errorf("framework: service %q 缺少 Node 交接能力", spec.Name)
+						return nil, fmt.Errorf("framework: service %q 缺少实体交接能力", spec.Name)
 					}
-					plan.nodes = append(plan.nodes, nodeProgress{id: id, owner: n})
+					plan.hosts = append(plan.hosts, entityProgress{id: id, owner: n})
 				case CModProcedure:
 					if proc, ok := mod.(*procedureCMod); !ok || proc == nil || scope == nil {
 						return nil, fmt.Errorf("framework: service %q 缺少事务收尾能力", spec.Name)

@@ -15,7 +15,7 @@ import (
 func TestBindNodeIfAbsent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	prefix := "due-bind-probe-" + rand.Text()
+	prefix := "locator-bind-probe-" + rand.Text()
 	client := redis.NewClient(&redis.Options{Addr: testRedis(t), DB: 13})
 	t.Cleanup(func() { _ = client.Close() })
 	key := fmt.Sprintf("%s:locate:user:99:node", prefix)
@@ -32,7 +32,11 @@ func TestBindNodeIfAbsent(t *testing.T) {
 	}
 	const callers = 16
 	start := make(chan struct{})
-	results := make(chan string, callers)
+	type result struct {
+		owner   string
+		created bool
+	}
+	results := make(chan result, callers)
 	var wg sync.WaitGroup
 	for i := range callers {
 		// 各调用方独立 Locator；只有 Redis 用户绑定是共享状态。
@@ -40,11 +44,15 @@ func TestBindNodeIfAbsent(t *testing.T) {
 		t.Cleanup(func() { _ = l.Close() })
 		wg.Go(func() {
 			<-start
-			owner, err := l.BindNodeIfAbsent(ctx, 99, "game", fmt.Sprintf("game-%d", i%2))
+			self := fmt.Sprintf("game-%d", i%2)
+			owner, created, err := l.ClaimNode(ctx, 99, "game", self)
 			if err != nil {
 				t.Error(err)
 			}
-			results <- owner
+			if created && owner != self {
+				t.Errorf("宿主 %q 误认自己新建了 %q 的绑定", self, owner)
+			}
+			results <- result{owner, created}
 		})
 	}
 	close(start)
@@ -54,10 +62,17 @@ func TestBindNodeIfAbsent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	created := 0
 	for got := range results {
-		if got != owner || got == "" {
-			t.Fatalf("首次竞争返回不同宿主: got=%q owner=%q", got, owner)
+		if got.owner != owner || got.owner == "" {
+			t.Fatalf("首次竞争返回不同宿主: got=%q owner=%q", got.owner, owner)
 		}
+		if got.created {
+			created++
+		}
+	}
+	if created != 1 {
+		t.Fatalf("同宿主并发重入也只能收到一次新建确认，实际 %d 次", created)
 	}
 	l := New(ctx, client, prefix)
 	defer l.Close()

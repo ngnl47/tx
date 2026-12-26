@@ -1,0 +1,218 @@
+{
+  "singleProcess": [
+    {
+      "order": [
+        "login",
+        "gate",
+        "game",
+        "pvp",
+        "sched"
+      ],
+      "instances": 5,
+      "processes": 1,
+      "messaging": 3,
+      "unary": 4,
+      "entityHostServices": [
+        "game",
+        "pvp",
+        "sched"
+      ],
+      "messagingServices": [
+        "game",
+        "gate",
+        "pvp"
+      ],
+      "endpointServices": [
+        "game",
+        "gate",
+        "pvp",
+        "sched"
+      ],
+      "actions": [
+        1,
+        2
+      ],
+      "restoredNewCID": true,
+      "registrationsAtDrained": 0,
+      "exits": [
+        "game",
+        "pvp",
+        "sched"
+      ],
+      "sidRetired": true,
+      "exitCode": 0,
+      "containersStopped": 4,
+      "levels": {
+        "INFO": 9
+      }
+    },
+    {
+      "order": [
+        "sched",
+        "pvp",
+        "game",
+        "gate",
+        "login"
+      ],
+      "instances": 5,
+      "processes": 1,
+      "messaging": 3,
+      "unary": 4,
+      "entityHostServices": [
+        "game",
+        "pvp",
+        "sched"
+      ],
+      "messagingServices": [
+        "game",
+        "gate",
+        "pvp"
+      ],
+      "endpointServices": [
+        "game",
+        "gate",
+        "pvp",
+        "sched"
+      ],
+      "actions": [
+        1,
+        2
+      ],
+      "restoredNewCID": true,
+      "registrationsAtDrained": 0,
+      "exits": [
+        "game",
+        "pvp",
+        "sched"
+      ],
+      "sidRetired": true,
+      "exitCode": 0,
+      "containersStopped": 4,
+      "levels": {
+        "INFO": 9
+      }
+    }
+  ],
+  "replacements": {
+    "sched": {
+      "stoppedAheadMs": 12219,
+      "ownerRetainedWithProof": true,
+      "overdueBeforeRestartMs": 1176,
+      "sameAddress": true,
+      "newInstance": true,
+      "sameArchive": true,
+      "countDelta": 1,
+      "taskBeforeManagementRPC": true,
+      "rebound": true,
+      "cancelledPreserved": true,
+      "deduplicated": true,
+      "containersStopped": 4
+    },
+    "lobby": {
+      "sameAddress": true,
+      "newInstance": true,
+      "sameArchive": true,
+      "ticket": "session_ended",
+      "restore": "session_ended",
+      "ready": 0,
+      "ticketRemainingMs": 291858,
+      "admissionUnchanged": true,
+      "reloginSameRole": true,
+      "changedSID": true,
+      "ping": true,
+      "containersStopped": 4
+    }
+  },
+  "activeGate": {
+    "drain": "state=draining",
+    "wait": "state=drained",
+    "originalSIDRetired": true,
+    "roleRetired": true,
+    "ticketWatermarkRetained": true,
+    "gateLocationRetired": true,
+    "remaining": 3,
+    "peerUnchanged": true,
+    "reloginBeforePhysicalStop": true,
+    "gameRetained": true,
+    "bagVerified": true,
+    "afterStopSIDUnchanged": true,
+    "afterStopPeerUnchanged": true,
+    "exitCode": 0
+  },
+  "traces": [
+    {
+      "topology": "split1",
+      "processes": 5,
+      "exporters": 5,
+      "batches": 6,
+      "traceCount": 32,
+      "spanCount": 126,
+      "rpcPairs": 27,
+      "business": {
+        "gate-a": {
+          "echo": 17,
+          "actions": [
+            1,
+            2
+          ],
+          "left": true
+        },
+        "gate-b": {
+          "echo": 17,
+          "actions": [
+            1,
+            2
+          ],
+          "left": true
+        }
+      }
+    },
+    {
+      "topology": "combo1",
+      "processes": 4,
+      "exporters": 4,
+      "batches": 5,
+      "traceCount": 32,
+      "spanCount": 126,
+      "rpcPairs": 27,
+      "business": {
+        "gate-a": {
+          "echo": 17,
+          "actions": [
+            1,
+            2
+          ],
+          "left": true
+        },
+        "gate-b": {
+          "echo": 17,
+          "actions": [
+            1,
+            2
+          ],
+          "left": true
+        }
+      }
+    },
+    {
+      "topology": "take1",
+      "processes": 5,
+      "exporters": 4,
+      "batches": 7,
+      "traceCount": 12,
+      "spanCount": 38,
+      "rpcPairs": 11,
+      "business": {
+        "takeover": {
+          "oldClosed": true,
+          "oldSIDGone": true,
+          "newAttached": true,
+          "sameGame": true,
+          "newSID": true,
+          "oldEndedCount": 0,
+          "echo": 17
+        }
+      }
+    }
+  ]
+}

@@ -52,7 +52,7 @@ func Gate() GateSampler {
 	return GateSampler{}
 }
 
-// Provider 供宿主在 HTTP 和 Mesh 装配期复用同一采样策略。
+// Provider 供宿主在 HTTP 和业务 Unary 装配期复用同一采样策略。
 func Provider() trace.TracerProvider {
 	if s := active.Load(); s != nil {
 		return s.provider

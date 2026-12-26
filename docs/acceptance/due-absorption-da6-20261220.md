@@ -71,11 +71,11 @@ done
 
 ## 5. 排水与交付判断
 
-[正式宿主](../../server/node_location_shutdown_test.go)、[已开工 Actor](../../../txgame/server/services/tests/duegame/formal_shutdown_test.go)、[Submit](../../../txgame/server/services/game/modules/submit_storage_test.go)及[内核回归](../../tests/kernel_shutdown_test.go)分别覆盖关闭准入、在途工作与 Procedure、服务 Flush、正常退出确认及依赖释放。等待超时不会另起一轮排水。Hang 登记失败仍执行必要写回，注销错误须传回。Actor 的 unloaded 日志只用于观察状态，实际完成证据来自等待返回、退出记录与进程结果。
+[正式宿主](../../server/node_location_shutdown_test.go)、[已开工 Actor](../../../txgame/server/services/tests/gamecluster/formal_shutdown_test.go)、[Submit](../../../txgame/server/services/game/modules/submit_storage_test.go)及[内核回归](../../tests/kernel_shutdown_test.go)分别覆盖关闭准入、在途工作与 Procedure、服务 Flush、正常退出确认及依赖释放。等待超时不会另起一轮排水。Hang 登记失败仍执行必要写回，注销错误须传回。Actor 的 unloaded 日志只用于观察状态，实际完成证据来自等待返回、退出记录与进程结果。
 
 [受控写回故障](../../../txgame/server/internal/writeback/process_shutdown_test.go)覆盖正常、恢复、耗尽。正常及恢复退出 0。最终三轮仍有未确认项时，子进程在退出前核对未确认数据及所需依赖仍在、没有正常退出记录，退出码 1。三轮限于本次 Shutdown，不限制后台 Flush 的总次数。
 
-**原 Fatalf 路径。** [Node Mesh](../../internal/cluster/node/server.go#L119)的 Serve 异常记录并交给关闭流程汇总，[宿主](../../server/cmod_node.go)传回错误。旧 Container 和该处直接退出入口均已移除。[同步 Fusion 提交](../../storage/redis/scripts/commit_fusion.lua)先在数据 Redis 写入变更、修订和 Dirty Index。当前成功响应所依赖的提交不只存于 Game 内存。这里结合源码和正常关闭实测，未注入 Mesh 监听故障。监听异常后成员仍可能处于 Work，既有 [reportFatal](../../internal/framework/server.go#L351) 的故障退出策略也仍需生命周期专项复核。本次没有恢复该专项或做容量压测。
+**原 Fatalf 路径。** [Node Mesh](../../internal/cluster/node/server.go#L119)的 Serve 异常记录并交给关闭流程汇总，宿主（当时的 `server/cmod_node.go`）传回错误。旧 Container 和该处直接退出入口均已移除。[同步 Fusion 提交](../../storage/redis/scripts/commit_fusion.lua)先在数据 Redis 写入变更、修订和 Dirty Index。当前成功响应所依赖的提交不只存于 Game 内存。这里结合源码和正常关闭实测，未注入 Mesh 监听故障。监听异常后成员仍可能处于 Work，既有 [reportFatal](../../internal/framework/server.go#L351) 的故障退出策略也仍需生命周期专项复核。本次没有恢复该专项或做容量压测。
 
 ## 6. 普通与 race 清单
 
@@ -92,6 +92,6 @@ done
 
 两组通过集合逐项相同。独立枚举跳过的 TestJetStreamConsumerProcess、TestNetworkCrashChild 由对应父用例启动。etcd 压缩恢复在专用实例补验。生成子包的 15 个内部用例未重复计数。另对五模块执行 `go test -c -mod=readonly -o /dev/null ./...`，对宿主、通信、服务入口与客户端执行定向 `go vet`。全包编译和定向执行分列。
 
-- [单邮箱与换代](../../internal/cluster/node/actor_test.go)、[Call 等待与结果](../../server/actor_call_test.go)、[Gate 混合投递](../../internal/cluster/gate/delivery_test.go)、[确认推送换址与超时](../../internal/cluster/link/gate_test.go)通过。[旧 CID 的迟到 Ack](../../modules/msgq/gate_test.go#L146) 被拒绝，未确认帧仍由新 CID 回放。覆盖首次绑定、满载拒绝、旧实例执行权隔离、异常完成与部分投递成功。上述分支为包级验收，未将普通制品成功接入推断为故障注入成功。
+- [单邮箱与换代](../../internal/actorruntime/actor_test.go)、[Call 等待与结果](../../server/actor_call_test.go)、[Gate 混合投递](../../internal/cluster/gate/delivery_test.go)、[确认推送换址与超时](../../internal/cluster/link/gate_test.go)通过。[旧 CID 的迟到 Ack](../../modules/msgq/gate_test.go#L146) 被拒绝，未确认帧仍由新 CID 回放。覆盖首次绑定、满载拒绝、旧实例执行权隔离、异常完成与部分投递成功。上述分支为包级验收，未将普通制品成功接入推断为故障注入成功。
 - 从 [DA4-D 的 1,153 项](evidence/da4-d-20261220/pass.tsv) 去掉 `txgame-server/internal/cluster` 的 `TestMembershipShutdownErrors`，合并[新增的 62 项](evidence/da6-20261220/pass-added.tsv)即可还原本轮选例。原项目级汇总已随 DA5-B 移除，注销失败、与最终写回同时报错及不重复注销由 [Gate](../../../txgame/server/services/gate/shutdown_test.go)和[宿主](../../server/shutdown_result_test.go)验证。
 - 清单按“包路径、制表符、测试名、LF”逐行排序，SHA-256 为 `a6567ca3e52b1dc1032f086e19232cf6d4ba43e80da5170a4efdc87ec61d29be`。发布需包含未跟踪的新增源码及[许可](../../third_party/due/LICENSE)。本轮未制作对外发行包。

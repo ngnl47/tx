@@ -41,7 +41,7 @@ func (server *Server) drainIngress(ctx context.Context) error {
 	var hostErr, tasksErr error
 	if host != nil {
 		hostErr = host.drain(ctx)
-		// 先通知全部服务任务退出，再等原 Node Hook，避免 Hook 等待自己的任务。
+		// 先通知全部服务任务退出，再等 ActorRuntime 关闭钩子，避免 Hook 等待自己的任务。
 		tasksErr = host.quiesceTasks(ctx)
 	}
 	drainErr := errors.Join(quiesceErr, managementErr, discoveryErr, hostErr, tasksErr)
@@ -331,23 +331,22 @@ func (server *Server) finishWork(ctx context.Context, ingressErr error) error {
 	}
 
 	// 执行结束后 gRPC 可能仍在编码或发送。会话退役和最终快照必须等业务 RPC 收尾。
-	if runtime != nil && runtime.rpc != nil {
-		if err := runtime.rpc.Stop(ctx); err != nil {
-			if ctx.Err() != nil || !fatal {
-				return errors.Join(errStopDeferred, err)
+	if runtime != nil {
+		for _, inst := range runtime.instances {
+			if inst.rpc == nil {
+				continue
 			}
-			errs = append(errs, err)
+			txlog.DebugContext(ctx, "rpc host drain started", "instanceID", inst.id, "endpoint", inst.rpcEndpoint)
+			err := inst.rpc.Stop(ctx)
+			txlog.DebugContext(ctx, "rpc host drain returned", "instanceID", inst.id, "endpoint", inst.rpcEndpoint, "err", err)
+			if err != nil {
+				if ctx.Err() != nil || !fatal {
+					return errors.Join(errStopDeferred, err)
+				}
+				errs = append(errs, err)
+			}
 		}
 	}
-	// Mesh 只在公布后开始服务。更早的回滚可能尚未构造 Node。
-	if ready && cmodHost != nil {
-		for _, n := range cmodHost.nodes {
-			if err := n.owner.DrainResponses(ctx); err != nil {
-				return errors.Join(errStopDeferred, err)
-			}
-		}
-	}
-
 	// Submit 在独立执行上下文运行，不属于服务 Tasks；最终业务快照前必须等它完成。
 	// 此时 Handler 与后台任务已退出，关闭根事务准入不会阻断它们的正常提交。
 	if runtime != nil {

@@ -3,6 +3,7 @@ set -euo pipefail
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 go_bin="${GO_BIN:-go}"
+packages=(control msgq gatecmd)
 
 usage() {
     cat <<'EOF'
@@ -11,6 +12,7 @@ usage() {
 可生成包:
   control modules/control/proto/control.proto
   msgq   modules/msgq/proto/msgq.proto
+  gatecmd internal/cluster/gatecmd/commands.proto
 
 示例:
   ./cmd/protoc/run.sh control
@@ -29,12 +31,12 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 fi
 
 if [[ "${1:-}" == "--list" ]]; then
-    printf '%s\n' control msgq
+    printf '%s\n' "${packages[@]}"
     exit 0
 fi
 
 if [[ $# -eq 0 || "${1:-}" == "--all" ]]; then
-    set -- control msgq
+    set -- "${packages[@]}"
 fi
 
 if [[ -n "${PROTOC:-}" ]]; then
@@ -79,6 +81,9 @@ for package_name in "$@"; do
             ;;
         msgq)
             proto_files+=("modules/msgq/proto/msgq.proto")
+            ;;
+        gatecmd)
+            proto_files+=("internal/cluster/gatecmd/commands.proto")
             ;;
         *)
             printf '未知 proto 包: %s\n' "$package_name" >&2

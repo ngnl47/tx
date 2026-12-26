@@ -1,0 +1,261 @@
+{
+  "combined": {
+    "game-pvp": {
+      "instances": 5,
+      "rooms": [
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ],
+      "rankChecks": 2,
+      "waitSeconds": 611.22,
+      "mongoLevels": [
+        1,
+        1
+      ],
+      "stopPreserved": true
+    },
+    "pvp-game": {
+      "instances": 5,
+      "rooms": [
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ]
+    }
+  },
+  "ownership": {
+    "before": false,
+    "afterShutdown": true,
+    "oldOwnerRetainedUntilAccess": true,
+    "candidateCount": 2,
+    "responses": [
+      "ready",
+      "session_ended"
+    ],
+    "activationCounts": [
+      0,
+      1
+    ],
+    "winnerOwnsRole": true
+  },
+  "dualGate": {
+    "a": {
+      "sameSID": true,
+      "changedCID": true,
+      "replaySequence": [
+        4,
+        5,
+        6
+      ]
+    },
+    "b": {
+      "sameSID": true,
+      "changedCID": true,
+      "replaySequence": [
+        9,
+        10,
+        11
+      ]
+    }
+  },
+  "lobby": {
+    "beforeAck": 6,
+    "ack": 10,
+    "replay": [
+      7,
+      8,
+      9
+    ]
+  },
+  "perSID": {
+    "messages": "backlog_overflow",
+    "bytes": "backlog_overflow"
+  },
+  "perGate": {
+    "pending": {
+      "sessions": 2,
+      "charged": 3182,
+      "reclaimed": 0
+    },
+    "reclaimed": {
+      "sessions": 1,
+      "charged": 1748,
+      "reclaimed": 1
+    },
+    "submitCleared": {
+      "sessions": 1,
+      "charged": 0,
+      "reclaimed": 1
+    },
+    "final": [
+      {
+        "sessions": 1,
+        "charged": 0,
+        "reclaimed": 1
+      },
+      {
+        "sessions": 1,
+        "charged": 0,
+        "reclaimed": 0
+      }
+    ]
+  },
+  "sched": {
+    "global": [
+      0,
+      1,
+      1
+    ],
+    "1001": [
+      0,
+      1,
+      1
+    ]
+  },
+  "handoff": {
+    "changedGame": true,
+    "sameRole": true,
+    "level": [
+      1,
+      2,
+      2
+    ],
+    "revisionDelta": 1,
+    "beforeDueReadRelativeMs": [
+      -2189,
+      -1223
+    ],
+    "finalReadRelativeMs": [
+      8,
+      1283
+    ],
+    "mongoLevel": [
+      0,
+      0,
+      2,
+      2
+    ],
+    "itemsMatch": true,
+    "settled": 1,
+    "inflight": 0,
+    "dirtyAfterStop": 0
+  },
+  "room": {
+    "actions": [
+      [
+        "FightRoom_Act",
+        1
+      ],
+      [
+        "PVP_Act",
+        2
+      ],
+      [
+        "PVP_Act",
+        3
+      ],
+      [
+        "PVP_Act",
+        4
+      ]
+    ],
+    "wrongRoomActions": 1,
+    "roomAtEnd": [
+      1,
+      1
+    ],
+    "roleBeforeStop": [
+      1,
+      0
+    ],
+    "roleAfterStop": [
+      1,
+      1
+    ],
+    "control": {
+      "game": {
+        "drain": "state=draining",
+        "wait-drained": "state=drained"
+      },
+      "arena": {
+        "drain": "state=draining",
+        "wait-drained": "state=drained"
+      },
+      "gate": {
+        "drain": "state=draining",
+        "wait-drained": "state=drained"
+      },
+      "login": {
+        "drain": "state=draining",
+        "wait-drained": "state=drained"
+      }
+    }
+  },
+  "battleHosts": {
+    "singlePlayer": {
+      "red1": {
+        "online": {
+          "ok": true,
+          "code": "",
+          "elapsed": 0.043,
+          "inc": 1,
+          "sameRoom": true,
+          "ready": true
+        },
+        "offline": {
+          "ok": false,
+          "code": "deadline_exceeded",
+          "elapsed": 5.003,
+          "inc": 1,
+          "sameRoom": true,
+          "ready": false
+        }
+      },
+      "green1": {
+        "online": {
+          "ok": true,
+          "code": "",
+          "elapsed": 0.042,
+          "inc": 1,
+          "sameRoom": true,
+          "ready": true
+        },
+        "offline": {
+          "ok": false,
+          "code": "deadline_exceeded",
+          "elapsed": 5.003,
+          "inc": 1,
+          "sameRoom": true,
+          "ready": false
+        }
+      }
+    },
+    "distinctEndpoints": true,
+    "retiredResume": {
+      "p1": {
+        "code": "deadline_exceeded",
+        "generationBefore": 2,
+        "generationAfter": 3,
+        "inputReady": false
+      },
+      "p2": {
+        "code": "deadline_exceeded",
+        "generationBefore": 1,
+        "generationAfter": 2,
+        "inputReady": false
+      }
+    },
+    "newRoomEndObservedAfterDeadlineMs": 13
+  }
+}

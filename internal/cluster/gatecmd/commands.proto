@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package tx.gate.v1;
+option go_package = "github.com/ngnl47/tx/internal/cluster/gatecmd";
+
+import "google/protobuf/empty.proto";
+
+// 仅承载需要 Gate 确认的请求。目标实例由实例客户端写入 Unary 元数据。
+service Commands {
+  rpc Bind(Binding) returns (google.protobuf.Empty);
+  rpc Subscribe(Subscription) returns (google.protobuf.Empty);
+  rpc Unsubscribe(Subscription) returns (google.protobuf.Empty);
+  rpc IsOnline(Target) returns (Online);
+  rpc Push(Unicast) returns (google.protobuf.Empty);
+  rpc Multicast(Batch) returns (Receipt);
+  rpc Broadcast(Batch) returns (Receipt);
+  rpc Publish(Batch) returns (Receipt);
+}
+
+enum Kind {
+  UNSPECIFIED = 0;
+  CONN = 1;
+  USER = 2;
+}
+
+message Binding {
+  int64 cid = 1;
+  int64 uid = 2;
+}
+
+message Target {
+  Kind kind = 1;
+  int64 id = 2;
+}
+
+message Subscription {
+  Kind kind = 1;
+  repeated int64 ids = 2;
+  string channel = 3;
+}
+
+message Online { bool online = 1; }
+
+// frame 是带 Route、Seq 的完整客户端帧，业务正文保持原编码。
+message Unicast {
+  Kind kind = 1;
+  int64 id = 2;
+  bytes frame = 3;
+  bool disconnect = 4;
+}
+
+message Batch {
+  Kind kind = 1;
+  repeated int64 ids = 2;
+  string channel = 3;
+  bytes frame = 4;
+  bool disconnect = 5;
+}
+
+// 成功时直接返回，处理失败时随 gRPC 状态返回已知接纳数。
+// 仅明确缺失且零接纳的单播才允许发起方重新定位。
+message Receipt {
+  int64 accepted = 1;
+  bool session_missing = 2;
+}

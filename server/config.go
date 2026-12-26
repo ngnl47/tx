@@ -15,14 +15,12 @@ import (
 
 // Config 是项目配置源转换后的 Server 强类型配置。
 type Config struct {
-	// Cluster 提供本实例的成员登记、实体定位和通信配置。
+	// Cluster 只提供配置。定位与单向通信按本实例的模组声明分别装配。
 	Cluster cluster.Config
-	// NodeUnmarshal 解码当前项目的业务正文。
+	// NodeUnmarshal 为本实例 Actor 解码业务正文。只使用强类型输入时可省略。
 	NodeUnmarshal func([]byte, any) error
-	// NodeFailures 在每个选中的 Node 启动时按服务名绑定本地失败观测。
+	// NodeFailures 在启用单向通信时按服务名绑定本地失败观测。
 	NodeFailures func(service string) func(reason string)
-	// ConnectionsPerTarget 配置每个远端目标的发送连接数，零值使用 5。
-	ConnectionsPerTarget int
 	// AppID 是当前应用在共享基础设施中的稳定隔离标识。
 	AppID string
 	// Storage 描述可由本进程选择的 Redis 和 MongoDB 连接路由。
@@ -136,11 +134,11 @@ type RunOptions struct {
 	Services []string
 	// InstanceVersion 是发布版本或镜像版本，用于可观测和运维识别。
 	InstanceVersion string
-	// InstanceEndpoint 是发布到服务发现的业务 RPC 地址。
+	// InstanceEndpoint 是各实例的默认业务 RPC 公布地址，可通过 ServiceEndpoints 的 rpc 项分别指定。
 	InstanceEndpoint string
-	// InstanceEndpoints 是当前实例按稳定名称发布的客户端或项目公开地址。
-	InstanceEndpoints map[string]string
-	// RPCListen 是共享 gRPC Host 的本地监听地址。
+	// ServiceEndpoints 按服务名隔离公布端点，内层按用途索引。
+	ServiceEndpoints map[string]map[string]string
+	// RPCListen 是各实例独立监听的地址。组合部署使用动态端口，或留空按各自地址监听。
 	RPCListen string
 	// ControlListen 是独立运维控制面的本地监听地址；空值表示禁用。
 	ControlListen string
@@ -153,8 +151,8 @@ func (config Config) Validate() error {
 
 func (config Config) toFramework() framework.Config {
 	return framework.Config{
-		AppID:                config.AppID,
-		ConnectionsPerTarget: config.ConnectionsPerTarget,
+		UnaryMetrics: config.Cluster.UnaryMetrics,
+		AppID:        config.AppID,
 		Storage: framework.StorageConfig{
 			Redis:   config.Storage.Redis,
 			MongoDB: config.Storage.MongoDB,
@@ -195,12 +193,12 @@ func (config Config) toFramework() framework.Config {
 
 func (options RunOptions) toFramework() framework.RunOptions {
 	return framework.RunOptions{
-		ObserveInstance:   options.ObserveInstance,
-		Services:          options.Services,
-		InstanceVersion:   options.InstanceVersion,
-		InstanceEndpoint:  options.InstanceEndpoint,
-		InstanceEndpoints: options.InstanceEndpoints,
-		RPCListen:         options.RPCListen,
-		ControlListen:     options.ControlListen,
+		ObserveInstance:  options.ObserveInstance,
+		Services:         options.Services,
+		InstanceVersion:  options.InstanceVersion,
+		InstanceEndpoint: options.InstanceEndpoint,
+		ServiceEndpoints: options.ServiceEndpoints,
+		RPCListen:        options.RPCListen,
+		ControlListen:    options.ControlListen,
 	}
 }

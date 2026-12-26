@@ -1,0 +1,42 @@
+split1	2	game/SERVER Gate FightRoom_Create > game/INTERNAL Role.Create > game/CLIENT pvp.Fightroom/Create > pvp/SERVER pvp.Fightroom/Create > pvp/INTERNAL Fightroom.Create	28e020dd03e3,bbe4990f31d6
+split1	7	game/SERVER Gate FightRoom_Current > game/INTERNAL Role.CurrentRoom > game/CLIENT pvp.Fightroom/Membership > pvp/SERVER pvp.Fightroom/Membership > pvp/INTERNAL Fightroom.Membership	11254eed2433,388dad3a1267,4cd41a094655,86c8802ff1e1,c61d7bbdddad,f11273b84e93,fd8d12f2b8a0
+split1	2	game/SERVER Gate FightRoom_Enter > game/INTERNAL Role.EnterRoom > game/CLIENT pvp.Fightroom/Enter > pvp/SERVER pvp.Fightroom/Enter > pvp/INTERNAL Fightroom.Enter	a01704c52f24,eb11ec70ca97
+split1	2	game/SERVER Gate FightRoom_Leave > game/INTERNAL Role.LeaveRoom > game/CLIENT pvp.Fightroom/Leave > pvp/SERVER pvp.Fightroom/Leave > pvp/INTERNAL Fightroom.Leave	0a3565f93607,ef5c26e871a4
+split1	2	game/SERVER Gate FightRoom_StartFight > game/INTERNAL Role.StartFight > game/CLIENT pvp.Fightroom/StartFight > pvp/SERVER pvp.Fightroom/StartFight > pvp/INTERNAL Fightroom.StartFight	404e0aec9781,c0c177de829e
+split1	2	game/SERVER Gate System_Ping > game/INTERNAL Role.Ping	613d309296c6,b97def8f081a
+split1	1	game/SERVER Gate System_SubscribeNotify > game/INTERNAL Role.SubscribeNotify > game/CLIENT tx.gate.v1.Commands/Subscribe > gate-a/SERVER tx.gate.v1.Commands/Subscribe	397426831a62
+split1	1	game/SERVER Gate System_SubscribeNotify > game/INTERNAL Role.SubscribeNotify > game/CLIENT tx.gate.v1.Commands/Subscribe > gate-b/SERVER tx.gate.v1.Commands/Subscribe	92cbe805a489
+split1	1	gate-a/CLIENT game.Account/CreateRole > game/SERVER game.Account/CreateRole > game/INTERNAL Account.CreateRole > game/CLIENT game.Role/CompleteCreation > game/SERVER game.Role/CompleteCreation > game/INTERNAL Role.CompleteCreation	cedc4915f3ff
+split1	1	gate-a/CLIENT game.Account/SelectRole > game/SERVER game.Account/SelectRole > game/INTERNAL Account.SelectRole	ce2f71c672b0
+split1	1	gate-a/CLIENT game.Role/Enter > game/SERVER game.Role/Enter > game/INTERNAL Role.Enter > game/CLIENT tx.gate.v1.Commands/Bind > gate-a/SERVER tx.gate.v1.Commands/Bind	4089a5ab01a0
+split1	1	gate-b/CLIENT game.Account/CreateRole > game/SERVER game.Account/CreateRole > game/INTERNAL Account.CreateRole > game/CLIENT game.Role/CompleteCreation > game/SERVER game.Role/CompleteCreation > game/INTERNAL Role.CompleteCreation	a959195c4b25
+split1	1	gate-b/CLIENT game.Account/SelectRole > game/SERVER game.Account/SelectRole > game/INTERNAL Account.SelectRole	a958f641c542
+split1	1	gate-b/CLIENT game.Role/Enter > game/SERVER game.Role/Enter > game/INTERNAL Role.Enter > game/CLIENT tx.gate.v1.Commands/Bind > gate-b/SERVER tx.gate.v1.Commands/Bind	2ab52251741d
+split1	3	login/SERVER Login /v1/sessions	72ac21d89779,818ea54d24c1,a1b081597f25
+split1	4	pvp/SERVER Gate PVP_Act > pvp/INTERNAL Fightroom.Play	385a33484b22,5e1c2c1b2a78,8bcffed86d6a,f13046219cd3
+combo1	1	gate-a/CLIENT game.Account/CreateRole > host/SERVER game.Account/CreateRole > host/INTERNAL Account.CreateRole > host/CLIENT game.Role/CompleteCreation > host/SERVER game.Role/CompleteCreation > host/INTERNAL Role.CompleteCreation	2f1c14fc00f6
+combo1	1	gate-a/CLIENT game.Account/SelectRole > host/SERVER game.Account/SelectRole > host/INTERNAL Account.SelectRole	5ba660b1e340
+combo1	1	gate-a/CLIENT game.Role/Enter > host/SERVER game.Role/Enter > host/INTERNAL Role.Enter > host/CLIENT tx.gate.v1.Commands/Bind > gate-a/SERVER tx.gate.v1.Commands/Bind	04b9ab6b9ef1
+combo1	1	gate-b/CLIENT game.Account/CreateRole > host/SERVER game.Account/CreateRole > host/INTERNAL Account.CreateRole > host/CLIENT game.Role/CompleteCreation > host/SERVER game.Role/CompleteCreation > host/INTERNAL Role.CompleteCreation	3c0add5b472a
+combo1	1	gate-b/CLIENT game.Account/SelectRole > host/SERVER game.Account/SelectRole > host/INTERNAL Account.SelectRole	81a8e9785ba7
+combo1	1	gate-b/CLIENT game.Role/Enter > host/SERVER game.Role/Enter > host/INTERNAL Role.Enter > host/CLIENT tx.gate.v1.Commands/Bind > gate-b/SERVER tx.gate.v1.Commands/Bind	d7c11680210a
+combo1	2	host/SERVER Gate FightRoom_Create > host/INTERNAL Role.Create > host/CLIENT pvp.Fightroom/Create > host/SERVER pvp.Fightroom/Create > host/INTERNAL Fightroom.Create	03303e014ced,1efe4d11b325
+combo1	7	host/SERVER Gate FightRoom_Current > host/INTERNAL Role.CurrentRoom > host/CLIENT pvp.Fightroom/Membership > host/SERVER pvp.Fightroom/Membership > host/INTERNAL Fightroom.Membership	00f334954bf0,903c2086b281,9591a1a4bda3,c078f822b664,c5e091842940,d03c9719b79a,f62defd3c13e
+combo1	2	host/SERVER Gate FightRoom_Enter > host/INTERNAL Role.EnterRoom > host/CLIENT pvp.Fightroom/Enter > host/SERVER pvp.Fightroom/Enter > host/INTERNAL Fightroom.Enter	24b345057d39,6d856fbf2ab1
+combo1	2	host/SERVER Gate FightRoom_Leave > host/INTERNAL Role.LeaveRoom > host/CLIENT pvp.Fightroom/Leave > host/SERVER pvp.Fightroom/Leave > host/INTERNAL Fightroom.Leave	0254d6116f05,b3f17c96c206
+combo1	2	host/SERVER Gate FightRoom_StartFight > host/INTERNAL Role.StartFight > host/CLIENT pvp.Fightroom/StartFight > host/SERVER pvp.Fightroom/StartFight > host/INTERNAL Fightroom.StartFight	4653da2dc82a,fb94a20a9bf9
+combo1	4	host/SERVER Gate PVP_Act > host/INTERNAL Fightroom.Play	0193292cb98e,101e95026c33,47c183488973,fe9c02adacef
+combo1	2	host/SERVER Gate System_Ping > host/INTERNAL Role.Ping	09e67ed8c95b,a8ec6e429b56
+combo1	1	host/SERVER Gate System_SubscribeNotify > host/INTERNAL Role.SubscribeNotify > host/CLIENT tx.gate.v1.Commands/Subscribe > gate-a/SERVER tx.gate.v1.Commands/Subscribe	91112f761be4
+combo1	1	host/SERVER Gate System_SubscribeNotify > host/INTERNAL Role.SubscribeNotify > host/CLIENT tx.gate.v1.Commands/Subscribe > gate-b/SERVER tx.gate.v1.Commands/Subscribe	e2a18778494f
+combo1	3	login/SERVER Login /v1/sessions	0c753419eca7,530b01aeef01,6cb994cf3a99
+take1	2	game/SERVER Gate System_Ping > game/INTERNAL Role.Ping	5222d9f4137c,e14ae9481275
+take1	1	game/SERVER Gate System_SubscribeNotify > game/INTERNAL Role.SubscribeNotify > game/CLIENT tx.gate.v1.Commands/Subscribe > gate-a/SERVER tx.gate.v1.Commands/Subscribe	16058db704ef
+take1	1	game/SERVER Gate System_SubscribeNotify > game/INTERNAL Role.SubscribeNotify > game/CLIENT tx.gate.v1.Commands/Subscribe > gate-b/SERVER tx.gate.v1.Commands/Subscribe	aa1c8dcedd6b
+take1	1	gate-a/CLIENT game.Account/CreateRole > game/SERVER game.Account/CreateRole > game/INTERNAL Account.CreateRole > game/CLIENT game.Role/CompleteCreation > game/SERVER game.Role/CompleteCreation > game/INTERNAL Role.CompleteCreation	48d1c88d42ff
+take1	1	gate-a/CLIENT game.Account/SelectRole > game/SERVER game.Account/SelectRole > game/INTERNAL Account.SelectRole	2a06b20fa3a6
+take1	1	gate-a/CLIENT game.Role/Enter > game/SERVER game.Role/Enter > game/INTERNAL Role.Enter > game/CLIENT tx.gate.v1.Commands/Bind > gate-a/SERVER tx.gate.v1.Commands/Bind	a4a5f320d3b5
+take1	1	gate-b/CLIENT game.Account/SelectRole > game/SERVER game.Account/SelectRole > game/INTERNAL Account.SelectRole	0aa82e690220
+take1	1	gate-b/CLIENT game.Role/Enter > game/SERVER game.Role/Enter > game/INTERNAL Role.Enter > game/CLIENT tx.gate.v1.Commands/Bind > gate-b/SERVER tx.gate.v1.Commands/Bind	d653683b26e1
+take1	1	gate-b/CLIENT tx.msgq.v1.SessionControlService/TerminateLogicalSession > gate-a/SERVER tx.msgq.v1.SessionControlService/TerminateLogicalSession	b5dcb3f7d156
+take1	2	login/SERVER Login /v1/sessions	19b3db9c6f41,4f13fae33c09

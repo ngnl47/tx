@@ -1,7 +1,6 @@
-// Package rpc 提供进程共享的 gRPC 控制端点注册与生命周期。
+// Package rpc 提供服务实例的业务 Unary 登记与定向调用。
 //
-// 本包不定义业务封套、发送器或路由缓存。
-// CModRPC 只借出 Registrar，Host 的启动和关闭由进程装配层持有。
+// 服务借用登记与调用能力，实例装配层负责资源的启动和关闭。
 package rpc
 
 import (
@@ -9,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -24,7 +24,8 @@ var (
 	errHostStopped         = errors.New("rpc: host is stopped")
 )
 
-// Registrar 是共享 gRPC Host 面向服务的一侧，进程启动和停止仍由 server 装配层私有管理。
+// Registrar 仅提供本实例的协议登记和监听地址。回调内同步登记生成的 Unary 服务，
+// 不保留登记器。回调或校验失败时整批作废，已成功的其他批次不受影响。
 type Registrar interface {
 	Register(func(grpc.ServiceRegistrar) error) error
 	Endpoint() string
@@ -32,11 +33,59 @@ type Registrar interface {
 
 var _ Registrar = (*Host)(nil)
 
-// serviceRegistrar 只借出协议登记能力，不暴露共享服务器的关闭入口。
-type serviceRegistrar struct{ grpc.ServiceRegistrar }
+type serviceDeclaration struct {
+	desc *grpc.ServiceDesc
+	impl any
+}
 
-// Host 持有同一进程内各服务共享的普通 gRPC listener。
-// 各服务在 Start 前注册协议，Host 负责对外服务和关闭。
+// 先收集本批声明。grpc-go 对重复服务、实现不符和迟到登记会直接 Fatal。
+type serviceBatch []serviceDeclaration
+
+func (b *serviceBatch) RegisterService(desc *grpc.ServiceDesc, impl any) {
+	*b = append(*b, serviceDeclaration{desc, impl})
+}
+
+// gRPC 按 /服务/方法 解析路由，名称不能改变分段。
+func validRPCName(name string) bool {
+	return name != "" && name == strings.TrimSpace(name) && !strings.Contains(name, "/")
+}
+
+// 调用方持有 registrationMu。使用 gRPC 已登记服务的快照同时检查批内重名。
+func (b serviceBatch) install(server *grpc.Server) error {
+	names := server.GetServiceInfo()
+	for _, item := range b {
+		d := item.desc
+		if d == nil || !validRPCName(d.ServiceName) {
+			return errors.New("rpc: invalid service name")
+		}
+		if len(d.Streams) != 0 || len(d.Methods) == 0 {
+			return fmt.Errorf("rpc: service %q must contain only Unary methods", d.ServiceName)
+		}
+		if _, exists := names[d.ServiceName]; exists {
+			return fmt.Errorf("rpc: duplicate service %q", d.ServiceName)
+		}
+		names[d.ServiceName] = grpc.ServiceInfo{}
+		handler := reflect.TypeOf(d.HandlerType)
+		impl := reflect.ValueOf(item.impl)
+		if handler == nil || handler.Kind() != reflect.Pointer || handler.Elem().Kind() != reflect.Interface ||
+			!impl.IsValid() || (impl.Kind() == reflect.Pointer && impl.IsNil()) || !impl.Type().Implements(handler.Elem()) {
+			return fmt.Errorf("rpc: invalid implementation %T for service %q", item.impl, d.ServiceName)
+		}
+		methods := make(map[string]bool, len(d.Methods))
+		for _, m := range d.Methods {
+			if !validRPCName(m.MethodName) || m.Handler == nil || methods[m.MethodName] {
+				return fmt.Errorf("rpc: invalid or duplicate method %s/%s", d.ServiceName, m.MethodName)
+			}
+			methods[m.MethodName] = true
+		}
+	}
+	for _, item := range b {
+		server.RegisterService(item.desc, item.impl)
+	}
+	return nil
+}
+
+// Host 独占本实例的业务监听，Start 后不再接受协议登记。
 type Host struct {
 	listener net.Listener
 	server   *grpc.Server
@@ -52,7 +101,7 @@ type Host struct {
 	drain     grpcserver.Drain
 }
 
-// NewHost 在服务注册前绑定进程 endpoint，使调用方能够发布端口为零时实际选择的地址。
+// NewHost 在登记协议前绑定监听地址。即使未启动，调用方也要调用 Stop 回收监听。
 func NewHost(address string, options ...grpc.ServerOption) (*Host, error) {
 	address = strings.TrimSpace(address)
 	if address == "" {
@@ -68,7 +117,7 @@ func NewHost(address string, options ...grpc.ServerOption) (*Host, error) {
 	}, nil
 }
 
-// Register 在 Host 开始服务前添加一个生成的 gRPC 服务。
+// Register 在 Host 启动前登记一批 Unary 服务，与其他登记和启停互斥。
 func (host *Host) Register(register func(grpc.ServiceRegistrar) error) error {
 	if host == nil || register == nil {
 		return errHostRegistrationNil
@@ -87,7 +136,11 @@ func (host *Host) Register(register func(grpc.ServiceRegistrar) error) error {
 	}
 	server := host.server
 	host.mu.Unlock()
-	return register(serviceRegistrar{server})
+	var batch serviceBatch
+	if err := register(&batch); err != nil {
+		return err
+	}
+	return batch.install(server)
 }
 
 // Start 启动全部已注册协议，并将服务任务登记到 root。
@@ -124,7 +177,7 @@ func (host *Host) Start(root *lifecycle.WaitGroupContext, onFailure func(error))
 		host.mu.Lock()
 		if err != nil && !errors.Is(err, grpc.ErrServerStopped) && ctx.Err() == nil && !host.stopped {
 			host.serveErr = fmt.Errorf("rpc: host serve: %w", err)
-			txlog.Error("shared gRPC host stopped unexpectedly", "err", err)
+			txlog.ErrorContext(ctx, "业务 RPC 监听异常退出", "endpoint", listener.Addr().String(), "err", err)
 		}
 		failure := host.serveErr
 		close(done)

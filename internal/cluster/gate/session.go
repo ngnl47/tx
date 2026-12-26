@@ -5,8 +5,8 @@ import (
 	"sync/atomic"
 
 	"github.com/ngnl47/tx/internal/transport"
-	"github.com/ngnl47/tx/internal/transport/drpc"
 	"github.com/ngnl47/tx/internal/transport/network"
+	"github.com/ngnl47/tx/internal/transport/oneway"
 )
 
 // connection 与 CID 同寿命，换连接不复用句柄。同一 CID 的身份变更依次执行。
@@ -33,16 +33,16 @@ func newSessions() sessions {
 	}
 }
 
-func validKind(kind drpc.Session) bool { return kind == drpc.Conn || kind == drpc.User }
+func validKind(kind oneway.Session) bool { return kind == oneway.Conn || kind == oneway.User }
 
-func (s *sessions) table(kind drpc.Session) map[int64]*connection {
-	if kind == drpc.Conn {
+func (s *sessions) table(kind oneway.Session) map[int64]*connection {
+	if kind == oneway.Conn {
 		return s.conns
 	}
 	return s.users
 }
 
-func (s *sessions) find(kind drpc.Session, id int64) *connection {
+func (s *sessions) find(kind oneway.Session, id int64) *connection {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.table(kind)[id]

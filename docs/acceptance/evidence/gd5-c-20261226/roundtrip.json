@@ -1,0 +1,254 @@
+{
+  "artifacts": {
+    "old": {
+      "archive": "6d31b1c1f95b6a7c265d741a465a87d456e3738b6df1e4e7936d60a8020b43b7",
+      "server": "c66abd744347c160e120dc2a64a8268db7c0415b2b05aca9db124a8a4063d80a",
+      "dataVersion": "71ec5865a7c8b1b792b3c11c3e29fbbb65313589e33c3fa1ac0d164c3dd0fe99",
+      "snapshot": "06d25c2f3d6e576ce0c5f2ec82251bb1a3ce3b7d1b48a518c582a73ef097386c"
+    },
+    "new": {
+      "archive": "eba3f3eda42fc7fe917f1adc8174adb79d0e72727c9173dcbebae43a6225b301",
+      "server": "c5896a8898c6826dee47a6ea923bc80cf40a4a40eda176e110e67c36aa17dbf9",
+      "dataVersion": "71ec5865a7c8b1b792b3c11c3e29fbbb65313589e33c3fa1ac0d164c3dd0fe99",
+      "snapshot": "19d701feae172f8f7d4ad2bcca3079386606acc2435ad5f906894b949c4e5fa6"
+    }
+  },
+  "containers": {
+    "etcd": {
+      "idDigest": "2004eb4eac252e10",
+      "started": "2026-12-26T13:00:00.85756531Z"
+    },
+    "mongo": {
+      "idDigest": "d8439f15161d991a",
+      "started": "2026-12-26T12:59:59.56503712Z"
+    },
+    "nats": {
+      "idDigest": "d4993ab939ec2ae1",
+      "started": "2026-12-26T13:00:00.172064998Z"
+    },
+    "redis": {
+      "idDigest": "1d7f308c73f95fe5",
+      "started": "2026-12-26T12:59:58.976326785Z"
+    }
+  },
+  "namespaceDigest": "28d817a5202a357f",
+  "sharedEndpoints": true,
+  "containersStopped": 4,
+  "stages": [
+    {
+      "stage": 0,
+      "version": "old",
+      "created": 1,
+      "roleDigest": "b41aaa1989b66759",
+      "level": 1,
+      "items": {
+        "1": 1
+      },
+      "revision": "480122715711141326",
+      "ticketOrder": 16,
+      "sid": 17,
+      "gateDigest": "09ef810dd77262b6",
+      "gameOwnerDigest": "350e6f9f51f697d6",
+      "gameExitFound": true,
+      "issuer": {
+        "cluster": "c1e465ea69502e05",
+        "key": "4d93b94ddcce0907",
+        "created": 16,
+        "revision": 17,
+        "version": 2
+      },
+      "drained": {
+        "sidRemoved": true,
+        "gateRemoved": true,
+        "gameRetained": true,
+        "ticketOrder": 16,
+        "mongoLevel": 0,
+        "mongoItems": {},
+        "dirty": 1
+      }
+    },
+    {
+      "stage": 1,
+      "version": "new",
+      "created": 0,
+      "roleDigest": "b41aaa1989b66759",
+      "level": 2,
+      "items": {
+        "1": 2
+      },
+      "revision": "480122715711141328",
+      "ticketOrder": 52,
+      "sid": 53,
+      "gateDigest": "3cf4eae275bdaee1",
+      "gameOwnerDigest": "5b66fbaf5b445e6b",
+      "gameExitFound": true,
+      "issuer": {
+        "cluster": "c1e465ea69502e05",
+        "key": "4d93b94ddcce0907",
+        "created": 16,
+        "revision": 53,
+        "version": 4
+      },
+      "drained": {
+        "sidRemoved": true,
+        "gateRemoved": true,
+        "gameRetained": true,
+        "ticketOrder": 52,
+        "mongoLevel": 0,
+        "mongoItems": {},
+        "dirty": 1
+      }
+    },
+    {
+      "stage": 2,
+      "version": "old",
+      "created": 0,
+      "roleDigest": "b41aaa1989b66759",
+      "level": 3,
+      "items": {
+        "1": 3
+      },
+      "revision": "480122715711141330",
+      "ticketOrder": 82,
+      "sid": 83,
+      "gateDigest": "f01d70b3a4c9fab3",
+      "gameOwnerDigest": "9bef900c40f6a29c",
+      "gameExitFound": true,
+      "issuer": {
+        "cluster": "c1e465ea69502e05",
+        "key": "4d93b94ddcce0907",
+        "created": 16,
+        "revision": 83,
+        "version": 6
+      },
+      "drained": {
+        "sidRemoved": true,
+        "gateRemoved": true,
+        "gameRetained": true,
+        "ticketOrder": 82,
+        "mongoLevel": 3,
+        "mongoItems": {
+          "1": 3
+        },
+        "dirty": 0
+      }
+    }
+  ],
+  "transitions": [
+    {
+      "origin": "old",
+      "next": "new",
+      "oldClient": {
+        "ticket": "session_ended",
+        "ticketRemainingMs": 273950,
+        "restore": "session_ended",
+        "ended": 1,
+        "restoreAttempts": 1,
+        "ready": 0,
+        "oldSIDRetired": true,
+        "admissionUnchanged": true
+      },
+      "retiredAdmissionDigest": "6abcffadd1a8e80a",
+      "job": "gd5-c-old",
+      "cancelledJob": "gd5-c-old-cancel",
+      "executionDigest": "f663fe8912b186aa",
+      "runAtMs": 1798290027105,
+      "stoppedAtMs": 1798290012602,
+      "nextStartMs": 1798290028039,
+      "pendingAfterDueMs": 785,
+      "afterRecovery": "done",
+      "cancelled": "cancelled",
+      "ownerMatches": true,
+      "count": [
+        0,
+        1,
+        1
+      ],
+      "sameExecutionOnRegister": true,
+      "replaySkipped": true,
+      "verifiedAgainAtRollback": {
+        "executionDigest": "f663fe8912b186aa",
+        "count": 2,
+        "replaySkipped": true
+      }
+    },
+    {
+      "origin": "new",
+      "next": "old",
+      "oldClient": {
+        "ticket": "session_ended",
+        "ticketRemainingMs": 273451,
+        "restore": "session_ended",
+        "ended": 1,
+        "restoreAttempts": 1,
+        "ready": 0,
+        "oldSIDRetired": true,
+        "admissionUnchanged": true
+      },
+      "retiredAdmissionDigest": "b4c54a9e4ab507ee",
+      "job": "gd5-c-new",
+      "cancelledJob": "gd5-c-new-cancel",
+      "executionDigest": "9c856f83d4dbb657",
+      "runAtMs": 1798290056929,
+      "stoppedAtMs": 1798290042760,
+      "nextStartMs": 1798290057818,
+      "pendingAfterDueMs": 754,
+      "afterRecovery": "done",
+      "cancelled": "cancelled",
+      "ownerMatches": true,
+      "count": [
+        1,
+        2,
+        2
+      ],
+      "sameExecutionOnRegister": true,
+      "replaySkipped": true
+    }
+  ],
+  "observations": [
+    {
+      "relativeToTicketExpiryMs": -232325,
+      "relativeToSaveMs": -472175,
+      "currentAttached": true,
+      "oldSessionsAbsent": 2,
+      "preservedExits": 6,
+      "rankCount": 2,
+      "completed": 2,
+      "cancelled": 2,
+      "originalSchedule": true,
+      "mongoLevel": 0,
+      "saveClaims": 0
+    },
+    {
+      "relativeToTicketExpiryMs": 7849,
+      "relativeToSaveMs": -232001,
+      "currentAttached": true,
+      "oldSessionsAbsent": 2,
+      "preservedExits": 6,
+      "rankCount": 2,
+      "completed": 2,
+      "cancelled": 2,
+      "originalSchedule": true,
+      "mongoLevel": 0,
+      "saveClaims": 0
+    }
+  ],
+  "save": {
+    "firstMutationStartMs": 1798290005846,
+    "dueAtMs": 1798290605850,
+    "scheduleSame": true,
+    "scheduleDigest": "92ae38ce2b1e56cd",
+    "beforeWindowMs": [
+      -2285,
+      -1379
+    ],
+    "afterWindowMs": [
+      7675,
+      8524
+    ],
+    "sameSID": true,
+    "saveComplete": 1,
+    "inflight": 0,
+    "dirty": 0
+  }
+}

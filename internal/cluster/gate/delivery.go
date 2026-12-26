@@ -6,9 +6,10 @@ import (
 	"net"
 	"sync/atomic"
 
+	"github.com/ngnl47/tx/internal/discovery/membership"
 	"github.com/ngnl47/tx/internal/transport"
 	"github.com/ngnl47/tx/internal/transport/buffer"
-	"github.com/ngnl47/tx/internal/transport/drpc"
+	"github.com/ngnl47/tx/internal/transport/oneway"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -22,7 +23,7 @@ const (
 
 type BatchPushRequest struct {
 	Operation  BatchOperation
-	Kind       drpc.Session
+	Kind       oneway.Session
 	Targets    []int64
 	Channel    string
 	Disconnect bool
@@ -37,15 +38,31 @@ type BatchPushResult struct {
 }
 
 type SubscriptionRequest struct {
-	Kind        drpc.Session
+	Kind        oneway.Session
 	Targets     []int64
 	Channel     string
 	Unsubscribe bool
 }
 
+// receive 仅接收通过方向和命令校验的普通下行。复用确认命令的本地投递，
+// 对端不等待接纳结果。连接断开不撤销已经交给 Gate 的投递。
+func (p provider) receive(_ string, _ oneway.Direction, f oneway.Frame) {
+	ctx := context.Background()
+	switch f.Cmd {
+	case oneway.Push:
+		_ = p.Push(ctx, f.Kind, f.Target, f.Disconnect, f.Body)
+	case oneway.Multicast:
+		_, _ = p.Multicast(ctx, f.Kind, f.Targets, f.Disconnect, f.Body)
+	case oneway.Broadcast:
+		_, _ = p.Broadcast(ctx, f.Kind, f.Disconnect, f.Body)
+	case oneway.Publish:
+		_, _ = p.Publish(ctx, f.Channel, f.Disconnect, f.Body)
+	}
+}
+
 // Push 在查找物理连接前委托。接管或拒绝均终止分派，避免绕过 SID 邮箱。
-func (p provider) Push(ctx context.Context, k drpc.Session, id int64, disconnect bool, b *buffer.Buffer) error {
-	if p.current() == drpc.Shut {
+func (p provider) Push(ctx context.Context, k oneway.Session, id int64, disconnect bool, b *buffer.Buffer) error {
+	if p.current() == membership.Shut {
 		b.Release()
 		return net.ErrClosed
 	}
@@ -59,7 +76,7 @@ func (p provider) Push(ctx context.Context, k drpc.Session, id int64, disconnect
 	c, err := p.lookup(k, id)
 	if err != nil {
 		b.Release()
-		if k == drpc.User && errors.Is(err, transport.ErrNotFoundSession) {
+		if k == oneway.User && errors.Is(err, transport.ErrNotFoundSession) {
 			p.tasks.Go(func() {
 				l := p.bindings.lock(id)
 				defer l.unlock()
@@ -83,11 +100,11 @@ func send(c *connection, b *buffer.Buffer, disconnect bool) error {
 	return nil
 }
 
-func (p provider) Multicast(ctx context.Context, k drpc.Session, ids []int64, d bool, b *buffer.Buffer) (int64, error) {
+func (p provider) Multicast(ctx context.Context, k oneway.Session, ids []int64, d bool, b *buffer.Buffer) (int64, error) {
 	return p.batch(ctx, BatchPushRequest{Operation: BatchMulticast, Kind: k, Targets: ids, Disconnect: d}, b)
 }
 
-func (p provider) Broadcast(ctx context.Context, k drpc.Session, d bool, b *buffer.Buffer) (int64, error) {
+func (p provider) Broadcast(ctx context.Context, k oneway.Session, d bool, b *buffer.Buffer) (int64, error) {
 	return p.batch(ctx, BatchPushRequest{Operation: BatchBroadcast, Kind: k, Disconnect: d}, b)
 }
 
@@ -132,9 +149,10 @@ func handled(ids []int64) map[int64]bool {
 	return set
 }
 
-// batch 物理候选为空也必须调用委托。只把剩余份额交给原生发送，整批只结算一次。
+// batch 物理候选为空也必须调用委托。只把剩余份额交给原生发送。
+// 部分失败时同时返回已接纳数与错误，整批只记录一次失败。
 func (p provider) batch(ctx context.Context, r BatchPushRequest, b *buffer.Buffer) (int64, error) {
-	if p.current() == drpc.Shut {
+	if p.current() == membership.Shut {
 		b.Release()
 		return 0, net.ErrClosed
 	}
@@ -167,10 +185,10 @@ func (p provider) batch(ctx context.Context, r BatchPushRequest, b *buffer.Buffe
 	}
 	if n > 0 {
 		p.failure("batch_partial")
-		return n, nil
+	} else {
+		p.failure("batch")
 	}
-	p.failure("batch")
-	return 0, errors.Join(err, nativeErr)
+	return n, errors.Join(err, nativeErr)
 }
 
 func sendBatch(list []*connection, b *buffer.Buffer, disconnect bool) (int64, error) {
@@ -201,17 +219,9 @@ func sendBatch(list []*connection, b *buffer.Buffer, disconnect bool) (int64, er
 	return accepted.Load(), err
 }
 
-func (p provider) Subscribe(ctx context.Context, k drpc.Session, ids []int64, name string) error {
-	return p.subscription(ctx, SubscriptionRequest{Kind: k, Targets: ids, Channel: name})
-}
-
-func (p provider) Unsubscribe(ctx context.Context, k drpc.Session, ids []int64, name string) error {
-	return p.subscription(ctx, SubscriptionRequest{Kind: k, Targets: ids, Channel: name, Unsubscribe: true})
-}
-
 // subscription 按请求的身份排除已接管目标，物理订阅只存到本次连接结束。
 func (p provider) subscription(ctx context.Context, r SubscriptionRequest) error {
-	if p.current() == drpc.Shut {
+	if p.current() == membership.Shut {
 		return net.ErrClosed
 	}
 	if len(r.Targets) == 0 {
@@ -231,9 +241,14 @@ func (p provider) subscription(ctx context.Context, r SubscriptionRequest) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	table := s.table(r.Kind)
+	var missing bool
 	for _, id := range r.Targets {
+		if exclude[id] {
+			continue
+		}
 		c := table[id]
-		if exclude[id] || c == nil {
+		if c == nil {
+			missing = true
 			continue
 		}
 		if r.Unsubscribe {
@@ -248,6 +263,9 @@ func (p provider) subscription(ctx context.Context, r SubscriptionRequest) error
 		}
 		s.channels[r.Channel][c] = struct{}{}
 		c.topics[r.Channel] = struct{}{}
+	}
+	if missing {
+		return errors.Join(err, transport.ErrNotFoundSession)
 	}
 	return err
 }

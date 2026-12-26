@@ -15,12 +15,12 @@ const (
 	Direct ActorChannel = iota
 	KCP
 	Gate
-	Mesh
+	Unary
 	Tell
 	Local
 )
 
-var channelNames = [...]string{"direct", "kcp", "gate", "mesh", "tell", "local"}
+var channelNames = [...]string{"direct", "kcp", "gate", "unary", "tell", "local"}
 
 // ActorStage 只区分固定的失败阶段，不使用错误文本作为标签。
 type ActorStage uint8
@@ -44,8 +44,8 @@ var (
 	actorHandler     = actorHistogram("handler", "Tell 和本地单向 Handler 实际执行秒数。", actorLabels)
 	actorProtocol    = actorHistogram("protocol", "外部协议接入至分派返回的秒数，不含响应提交。", actorLabels)
 	actorSubmit      = actorHistogram("submit", "外部响应提交到本地出口的秒数。", []string{"service", "channel"})
-	actorHandled     = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tx_actor_handled_total", Help: "外部和 Mesh 的 Handler 实际返回次数，含业务错误。"}, actorLabels)
-	actorSubmissions = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tx_actor_submissions_total", Help: "外部和 Mesh 的本地响应提交次数，含提交失败。"}, actorLabels)
+	actorHandled     = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tx_actor_handled_total", Help: "外部和业务 Unary 的 Handler 实际返回次数，含业务错误。"}, actorLabels)
+	actorSubmissions = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tx_actor_submissions_total", Help: "外部和业务 Unary 的本地响应提交次数，含提交失败。"}, actorLabels)
 	actorFailures    = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tx_actor_failures_total", Help: "Actor 路径按阶段统计的失败次数。"}, append(actorLabels, "stage"))
 	actorCreated     = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tx_actor_activations_total", Help: "通信 Actor 成功激活次数。"}, []string{"service", "kind"})
 	actorRemoved     = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tx_actor_removals_total", Help: "通信 Actor 实际移除次数。"}, []string{"service", "kind"})
@@ -105,7 +105,7 @@ func (m *ActorMethod) On(ch ActorChannel) *ActorRoute {
 			r.handled = actorHandled.WithLabelValues(labels...)
 			r.submissions = actorSubmissions.WithLabelValues(labels...)
 			r.wait = actorWait.WithLabelValues(service, m.Kind, channelNames[ch])
-			if ch != Mesh {
+			if ch != Unary {
 				r.submit = actorSubmit.WithLabelValues(service, channelNames[ch])
 				r.protocol = actorProtocol.WithLabelValues(labels...)
 			}

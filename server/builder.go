@@ -138,7 +138,7 @@ func (builder *Builder) Build() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	clusters := make(map[string]*clusterCMod)
+	adapters := make(map[string]*serviceAdapter)
 	options := make([]framework.Option, 0, 4)
 	if builder.configProvider != nil {
 		options = append(options, framework.WithCModConfigProvider(func(selection framework.AssemblySelection) (framework.Config, error) {
@@ -146,7 +146,7 @@ func (builder *Builder) Build() (*Server, error) {
 			if err != nil {
 				return framework.Config{}, err
 			}
-			clusters[selection.ServiceNames()[0]].configure(config)
+			adapters[selection.ServiceNames()[0]].configure(config)
 			return config.toFramework(), nil
 		}))
 	}
@@ -169,15 +169,13 @@ func (builder *Builder) Build() (*Server, error) {
 		registration.Spec.Requires = slices.Clone(registration.Spec.Requires)
 		registration.Spec.Defaults = slices.Clone(registration.Spec.Defaults)
 		// 每个实例持有自己的集群连接和默认事务执行器，配置转换不创建外部资源。
-		cluster := &clusterCMod{}
-		cluster.configure(builder.config)
-		clusters[registration.Spec.Name] = cluster
-		defaults := []cmod.Requirement{assembly.Default{Requirement: &ProcedureRegistration{kernel: framework.NewFusionProcedure()}, Requires: []cmod.Unit{"fusion-storage"}}}
-		frameworkServices = append(frameworkServices, &serviceAdapter{
-			registration: registration, cluster: cluster, defaults: defaults, catalog: catalog,
-		})
+		defaults := []cmod.Requirement{OneWayOptions{}, assembly.Default{Requirement: &ProcedureRegistration{kernel: framework.NewFusionProcedure()}, Requires: []cmod.Unit{"fusion-storage"}}}
+		adapter := &serviceAdapter{registration: registration, defaults: defaults, catalog: catalog}
+		adapter.configure(builder.config)
+		adapters[registration.Spec.Name] = adapter
+		frameworkServices = append(frameworkServices, adapter)
 	}
-	options = append(options, framework.WithService(frameworkServices...), framework.WithNodePublication(publishNodes))
+	options = append(options, framework.WithService(frameworkServices...), framework.WithActorInputPublication(publishActorInputs))
 	kernel, err := framework.New(builder.config.toFramework(), options...)
 	if err != nil {
 		return nil, fmt.Errorf("server: build server: %w", err)

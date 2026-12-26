@@ -10,7 +10,7 @@ import (
 
 	"github.com/ngnl47/tx/internal/cluster/link"
 	"github.com/ngnl47/tx/internal/transport"
-	"github.com/ngnl47/tx/internal/transport/drpc"
+	"github.com/ngnl47/tx/internal/transport/oneway"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -25,7 +25,7 @@ func (f intercept) ProcessHook(next redis.ProcessHook) redis.ProcessHook { retur
 // 首次写入已经到达 Redis，但响应尚未返回。替换连接必须能摘除原连接，
 // 迟到的失败不能撤销新绑定。没有替换时，清理则必须最终完成。
 func TestGateBindInterrupted(t *testing.T) {
-	for _, mode := range []string{"replace", "disconnect"} {
+	for _, mode := range []string{"replace", "disconnect", "close"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setup(t)
 			entered, resume := make(chan struct{}), make(chan struct{})
@@ -66,9 +66,25 @@ func TestGateBindInterrupted(t *testing.T) {
 				}
 				check(t, wait(t, b))
 				f.owner(t, 42, f.ID)
-				if online, err := f.down.IsOnline(f.ctx, link.Target{Kind: drpc.User, ID: 42}); err != nil || !online {
+				if online, err := f.down.IsOnline(f.ctx, link.Target{Kind: oneway.User, ID: 42}); err != nil || !online {
 					t.Fatal(online, err)
 				}
+			} else if mode == "close" {
+				done := make(chan error, 1)
+				go func() { done <- f.g.Close() }()
+				wait(t, first.Done())
+				check(t, f.Locator.BindGate(f.ctx, 42, "new"))
+				select {
+				case err := <-done:
+					t.Fatal("绑定仍在等待 Redis 回执，Gate 已退出", err)
+				default:
+				}
+				release()
+				if err := wait(t, a); err == nil {
+					t.Fatal("已失效的绑定返回成功")
+				}
+				check(t, wait(t, done))
+				f.owner(t, 42, "new")
 			} else {
 				done := make(chan error, 1)
 				go func() { done <- f.g.Disconnect(first.ID()) }()
@@ -97,7 +113,8 @@ func TestGateBindingLifetime(t *testing.T) {
 	check(t, f.down.BindGate(f.ctx, f.ID, c.ID(), 298))
 	f.owner(t, 42, f.ID)
 	f.owner(t, 298, f.ID)
-	check(t, f.down.UnbindGate(f.ctx, 298))
+	check(t, f.g.Disconnect(c.ID()))
+	f.g.tasks.Wait()
 	f.owner(t, 298, "")
 	// 解绑失败后，重试不能扣减在此期间新取得的资格。
 	ctx, cancel := context.WithCancel(f.ctx)
@@ -117,6 +134,7 @@ func TestGateBindingLifetime(t *testing.T) {
 	}
 	wg.Wait()
 	f.owner(t, 42, f.ID)
+	_, c = f.dial(t, nil)
 	check(t, f.down.BindGate(f.ctx, f.ID, c.ID(), 42))
 	check(t, b(f.ctx))
 	f.owner(t, 42, f.ID)

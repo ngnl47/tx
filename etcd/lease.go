@@ -1,6 +1,7 @@
 package etcd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -117,4 +118,41 @@ func (l *Lease) finish(err error) {
 		l.cancel()
 		close(l.done)
 	})
+}
+
+// ReplaceWithBatch 将一条准备登记原子替换为同租约的一批新键。比较准备修订和租约，
+// 新键必须全部不存在。应答丢失时，只有本批不可复用的键和值才能证明提交成功。
+func (l *Lease) ReplaceWithBatch(ctx context.Context, previous KeyValue, batch []KeyValue) (int64, error) {
+	if len(batch) == 0 {
+		return 0, errors.New("etcd: empty publication")
+	}
+	conditions := []clientv3.Cmp{
+		clientv3.Compare(clientv3.ModRevision(previous.Key), "=", previous.ModRevision),
+		clientv3.Compare(clientv3.LeaseValue(previous.Key), "=", int64(l.id)),
+	}
+	ops := []clientv3.Op{clientv3.OpDelete(previous.Key)}
+	for _, entry := range batch {
+		conditions = append(conditions, clientv3.Compare(clientv3.CreateRevision(entry.Key), "=", 0))
+		ops = append(ops, clientv3.OpPut(entry.Key, string(entry.Value), clientv3.WithLease(l.id)))
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		return 0, cause
+	}
+	op, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	result, err := l.client.raw.Txn(op).If(conditions...).Then(ops...).Commit()
+	if err == nil && result.Succeeded {
+		return result.Header.Revision, nil
+	}
+	verify, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer stop()
+	var revision int64
+	for _, entry := range batch {
+		got, ok, readErr := l.client.Get(verify, entry.Key)
+		if readErr != nil || !ok || got.LeaseID != l.ID() || !bytes.Equal(got.Value, entry.Value) || got.CreateRevision != got.ModRevision || revision != 0 && got.ModRevision != revision {
+			return 0, errors.Join(errors.New("etcd: unconfirmed batch publication"), err, readErr)
+		}
+		revision = got.ModRevision
+	}
+	return revision, nil
 }

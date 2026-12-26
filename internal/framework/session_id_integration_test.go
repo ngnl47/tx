@@ -13,6 +13,7 @@ import (
 	txetcd "github.com/ngnl47/tx/etcd"
 	"github.com/ngnl47/tx/modules/discovery"
 	"github.com/ngnl47/tx/sessionid"
+	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
 func TestSessionIDServerRestartWithEtcd(t *testing.T) {
@@ -23,7 +24,7 @@ func TestSessionIDServerRestartWithEtcd(t *testing.T) {
 	var previousInstance string
 	var previousHandle sessionid.Allocator
 	for range 2 {
-		server, handle := startSessionIDEtcdServer(t, ctx, endpoint, prefix)
+		server, handle := startSessionIDEtcdServer(t, ctx, endpoint, prefix, nil)
 		instanceID := server.Context().Instance().ID
 		if instanceID == "" || instanceID == previousInstance {
 			t.Fatalf("restart reused instance ID %q", instanceID)
@@ -145,11 +146,48 @@ func TestSessionIDDiscoveryClientOwnershipWithEtcd(t *testing.T) {
 	}
 }
 
+// 同批登记必须沿用发号器所观察的租约，失租后已持有的发号入口也不可继续使用。
+func TestPublishedInstanceLeaseLossStopsSessionIDs(t *testing.T) {
+	endpoint, prefix, observer := sessionIDEtcdEnvironment(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	server, handle := startSessionIDEtcdServer(t, ctx, endpoint, prefix, discovery.ErrRuntimeIdentityLost)
+	runtime := server.discovery
+	stopped := server.stopDone
+	snap, err := observer.Snapshot(ctx, prefix+"/instances/")
+	if err != nil || len(snap.Values) != 1 || snap.Values[0].LeaseID == 0 {
+		t.Fatalf("实例公布异常 %+v %v", snap, err)
+	}
+	if _, err := handle.AllocateSessionID(ctx); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := clientv3.New(clientv3.Config{Endpoints: []string{endpoint}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Revoke(ctx, clientv3.LeaseID(snap.Values[0].LeaseID)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-runtime.Done():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if !errors.Is(runtime.Err(), discovery.ErrRuntimeIdentityLost) {
+		t.Fatalf("未能识别失租 %v", runtime.Err())
+	}
+	if id, err := handle.AllocateSessionID(ctx); id != 0 || !errors.Is(err, ErrSessionIDUnavailable) {
+		t.Fatalf("失租后发号 %d %v", id, err)
+	}
+	waitClosed(t, stopped)
+}
+
 func TestSessionIDAllocationDoesNotChangeMemberDirectory(t *testing.T) {
 	endpoint, prefix, observer := sessionIDEtcdEnvironment(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	server, handle := startSessionIDEtcdServer(t, ctx, endpoint, prefix)
+	server, handle := startSessionIDEtcdServer(t, ctx, endpoint, prefix, nil)
 	root := prefix + "/"
 	// 在快照和 CAS 之间明确插入一次发号，避免仅靠并行时序证明隔离。
 	snapshot, err := observer.Snapshot(ctx, root)
@@ -185,7 +223,7 @@ func TestSessionIDAllocationDoesNotChangeMemberDirectory(t *testing.T) {
 			}
 		})
 	}
-	instanceID := server.Context().Instance().ID
+	instanceID := server.runtime.instances[0].id
 	close(start)
 	group.Wait()
 	close(ids)
@@ -217,7 +255,7 @@ func TestSessionIDAllocationDoesNotChangeMemberDirectory(t *testing.T) {
 	}
 }
 
-func startSessionIDEtcdServer(t *testing.T, ctx context.Context, endpoint, prefix string) (*Server, sessionid.Allocator) {
+func startSessionIDEtcdServer(t *testing.T, ctx context.Context, endpoint, prefix string, wantStopErr error) (*Server, sessionid.Allocator) {
 	t.Helper()
 	var handle sessionid.Allocator
 	server := newDiscoveryIdentityTestServer(t, endpoint, prefix, "127.0.0.1:9190", testService{
@@ -230,8 +268,8 @@ func startSessionIDEtcdServer(t *testing.T, ctx context.Context, endpoint, prefi
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		if err := server.Stop(cleanupCtx); err != nil {
-			t.Errorf("stop server: %v", err)
+		if err := server.Stop(cleanupCtx); !errors.Is(err, wantStopErr) {
+			t.Errorf("关闭返回 %v，期望 %v", err, wantStopErr)
 		}
 	})
 	if err := server.Start(ctx, RunOptions{Services: []string{"login"}, InstanceEndpoint: "127.0.0.1:9190"}); err != nil {

@@ -6,9 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ngnl47/tx/lifecycle"
-
 	"github.com/ngnl47/tx/cmod"
+	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/server"
@@ -56,7 +55,7 @@ func TestNodeStartupRollbackNeverStrandsOwner(t *testing.T) {
 				return nil
 			}}
 			app, err := fixtureProject("inbox", input).New(server.Config{AppID: "rollback", Cluster: gate.config}).Services(
-				nodeRegistration("game", &nodeFixture{init: func(n *actor.Node, _ server.Context) error {
+				nodeRegistration("game", &nodeFixture{init: func(n *actor.Runtime, _ server.Context) error {
 					nid = n.ID()
 					return nil
 				}}),
@@ -91,7 +90,7 @@ func TestNodeStartupRollbackNeverStrandsOwner(t *testing.T) {
 					t.Error(err)
 				}
 			}()
-			if got, err := gate.Authority().Resolve(ctx, uid, "game", true); err != nil || got != replacement.CMods.Node.ID() {
+			if got, err := gate.Authority().Resolve(ctx, uid, "game", true); err != nil || got != replacement.CMods.ActorRuntime.ID() {
 				t.Fatalf("替代实例无法接管 uid=%d，owner=%q err=%v", uid, got, err)
 			}
 		})

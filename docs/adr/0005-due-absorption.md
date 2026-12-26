@@ -52,7 +52,7 @@ Gate、Game、Pvp、Sched 组合时，共享一个 Cluster，分别创建 Game�
 | 所有者 | 创建、借用与释放 |
 | --- | --- |
 | tx 进程宿主 | 选择服务，创建依赖图、根生命周期和共享能力，协调启动回滚、排水及最终释放。进程 InstanceID 与服务 GID/NID 各有作用 |
-| 进程级 CModCluster | [宿主组件](../../server/cmod_cluster.go)持有[进程资源](../../modules/cluster/resources.go)，包括成员登记、Locator、正常退出记录、Mesh 及其专用连接。保留现有发现、发号、实体定位各自的键空间与生命周期 |
+| 进程级 CModCluster | 宿主组件（当时的 `server/cmod_cluster.go`）持有[进程资源](../../modules/cluster/resources.go)，包括成员登记、Locator、正常退出记录、Mesh 及其专用连接。保留现有发现、发号、实体定位各自的键空间与生命周期 |
 | 服务级资源 | Node 由宿主管理。服务管理自己的业务模块、监听和后台任务。借用方先退出，创建方最后关闭共享连接。Locator 使用外部 Redis 时只释放自身订阅与任务 |
 | 项目组合根 | 负责服务选择、配置转换、业务快照、时区、任务回调与[区服目录](../../../txgame/server/services/directory.go)。仅在实际需要的组合中构造，保留共享与解除绑定的时机 |
 | 独立工具 | [调度探针](../../../txgame/server/tools/acceptance/sched-probe/main.go)和[归属查询](../../../txgame/server/tools/acceptance/account-observe/ownership.go)可单独打开所需客户端并自行关闭。无需启动本地服务或登记 Node，不授予管理集群的权限 |
@@ -61,7 +61,7 @@ Gate、Game、Pvp、Sched 组合时，共享一个 Cluster，分别创建 Game�
 
 区分[应用的操作范围](../../../txgame/server/internal/operation/operation.go)与集群资源访问。SA2-C 已将[运行时绑定](../runtime-access.md)收归目标实例的接收入口。tx 不设置进程全局默认 Provider。去掉捕获整个 Cluster 的项目 Provider，保留强类型能力入口。消息、事务与取消上下文仍按调用传递。
 
-保留[按闭包解析配置](../../../txgame/server/internal/config/framework.go)。先选择服务，再转换所需能力的配置，未选能力不创建外部资源。替换隐式初始化前核对 [`DUE_ETC` 多网卡与动态端口](../../../txgame/README.md#内部通信地址)、运行模式、包头、包长和日志。变更部署入口时同步调用方。WS、KCP、回放解包使用一致的配置，后一次启动不能复用前一次的可变状态。
+保留[按闭包解析配置](../../../txgame/server/internal/config/framework.go)。先选择服务，再转换所需能力的配置，未选能力不创建外部资源。替换隐式初始化前核对 [`TX_CLUSTER_CONFIG` 多网卡与动态端口](../../../txgame/README.md#内部通信地址)、运行模式、包头、包长和日志。变更部署入口时同步调用方。WS、KCP、回放解包使用一致的配置，后一次启动不能复用前一次的可变状态。
 
 <a id="packages"></a>
 ## 4. 包依赖与跨仓类型
@@ -88,7 +88,7 @@ txe2e/                            正式制品编排、取证与判定
 
 [原生 Context](../../../due-for-tx/cluster/node/context.go) 包含包内方法，[协议模板](../../../txgen/gen/templates/protocol.go.tmpl)和 [Actor 模板](../../../txgen/gen/templates/actors.go.tmpl)迁移前直接使用 Kind、投递及 Mesh 类型。包路径变化会改变类型身份。生成代码只能引用 tx 公开契约，不能导入 `tx/internal`。成套更新模板、夹具、生成物和消费方，禁止手改生成物或让新旧内核长期并存。
 
-**构造代码随私有类型迁入。** [DA4-C](../acceptance/due-absorption-da4-c-20261220.md) 已将原生 Node 的构造、开放和释放收归 [tx 宿主](../../server/cmod_node.go)。DA5-A 接管进程资源。DA5-B 删除项目持有者和工厂，宿主自动接线退出确认。项目只提供[通信配置与策略](../../../txgame/server/internal/config/framework.go)。若先隐藏实现、稍后再迁移工厂，跨仓编译就会中断。切换时将必须访问私有类型的构造与释放代码一起移入 tx，应用传递配置和策略。先保持原选择、创建次数和启停时机，再由宿主统一推导声明和资源作用域。无需过渡用的公开原生构造器。
+**构造代码随私有类型迁入。** [DA4-C](../acceptance/due-absorption-da4-c-20261220.md) 已将原生 Node 的构造、开放和释放收归 tx 宿主（当时的 `server/cmod_node.go`）。DA5-A 接管进程资源。DA5-B 删除项目持有者和工厂，宿主自动接线退出确认。项目只提供[通信配置与策略](../../../txgame/server/internal/config/framework.go)。若先隐藏实现、稍后再迁移工厂，跨仓编译就会中断。切换时将必须访问私有类型的构造与释放代码一起移入 tx，应用传递配置和策略。先保持原选择、创建次数和启停时机，再由宿主统一推导声明和资源作用域。无需过渡用的公开原生构造器。
 
 底层专属断言随实现迁入 tx。txgen 保留通过生成包验证的路由来源、接入权限、分派和错误交付，应用验证真实接线。不为[原生测试夹具](../../../txgen/tests/testdata/native/origin_entries.go.txt)扩大正式接口。
 

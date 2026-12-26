@@ -161,7 +161,7 @@ func TestFrameworkDiscoveryAutomaticIdentityAssignsDistinctInstanceIDs(t *testin
 	}
 }
 
-func TestFrameworkDiscoveryAutomaticIdentityIsSharedAcrossServices(t *testing.T) {
+func TestFrameworkDiscoveryAutomaticIdentityIsDistinctAcrossServices(t *testing.T) {
 	endpoint := os.Getenv("TX_ETCD_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("set TX_ETCD_ENDPOINT to run the etcd integration test")
@@ -178,8 +178,8 @@ func TestFrameworkDiscoveryAutomaticIdentityIsSharedAcrossServices(t *testing.T)
 	if first.instanceID == "" || second.instanceID == "" {
 		t.Fatalf("service InstanceID values = %q, %q", first.instanceID, second.instanceID)
 	}
-	if first.instanceID != second.instanceID {
-		t.Fatalf("service InstanceID values differ: %q, %q", first.instanceID, second.instanceID)
+	if first.instanceID == second.instanceID {
+		t.Fatalf("service InstanceID values duplicated: %q, %q", first.instanceID, second.instanceID)
 	}
 }
 

@@ -1,4 +1,4 @@
-// Package call 将节点单次执行结果交给 Mesh 或直连入口。取消只结束等待，不重投。
+// Package call 将节点单次执行结果交给 Unary 或直连入口。取消只结束等待，不重投。
 package call
 
 import (
@@ -11,6 +11,18 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
+
+// ActorService 由生成的 Actor 服务嵌入。宿主按本地登记类型识别执行入口，
+// 使已领取的任务能在执行入口关闭前提交调用。实例核验和实体授权仍须独立执行。
+type ActorService struct{}
+
+func (ActorService) actorService() {}
+
+// IsActorService 根据服务端实现识别 Actor 入口，不接受调用方指定的标志。
+func IsActorService(impl any) bool {
+	_, ok := impl.(interface{ actorService() })
+	return ok
+}
 
 // Request 由可信接收端在解包和准入后构造。实体目标由本代句柄决定。
 type Request struct {
@@ -44,7 +56,7 @@ type callEntry struct {
 //	接纳 → 消费者完成一次 → 交给仍在等待的调用方或留在单次缓冲中
 func Do(ctx context.Context, a *actor.Actor, req Request) ([]byte, error) {
 	source := SourceOf(ctx)
-	channel := metrics.Mesh
+	channel := metrics.Unary
 	if source == Client {
 		channel = req.DirectChannel
 	}
@@ -60,10 +72,10 @@ func Do(ctx context.Context, a *actor.Actor, req Request) ([]byte, error) {
 	}
 
 	done := make(chan actor.Result, 1)
-	mesh := channel == metrics.Mesh
-	// 仅采样的 Mesh 需要跨协程交接时间，通道发送先于等待方读取。
+	unary := channel == metrics.Unary
+	// 仅采样的 Unary 需要跨协程交接时间，通道发送先于等待方读取。
 	var handoff *time.Time
-	if mesh && span != nil {
+	if unary && span != nil {
 		handoff = new(time.Time)
 	}
 	skipped := req.NotStarted
@@ -90,7 +102,7 @@ func Do(ctx context.Context, a *actor.Actor, req Request) ([]byte, error) {
 	}
 	select {
 	case out := <-done:
-		if mesh && out.State == actor.Returned && (obs != nil || handoff != nil) && ctx.Err() == nil {
+		if unary && out.State == actor.Returned && (obs != nil || handoff != nil) && ctx.Err() == nil {
 			obs.Submitted(0, nil)
 			if handoff != nil {
 				span.SetAttributes(attribute.Int64("tx.actor.handoff_ns", time.Since(*handoff).Nanoseconds()))

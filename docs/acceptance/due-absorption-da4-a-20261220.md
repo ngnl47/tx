@@ -109,7 +109,7 @@ Go 1.27.0，`GOWORK=off GOPROXY=off GOTOOLCHAIN=local GOMAXPROCS=4`。逐模块�
 
 | 证据 | 本轮实际检查 | 迁移后不能退化的边界 |
 | --- | --- | --- |
-| [Actor 与事务](../../server/actor_call_test.go)、[正式 Run 夹具](../../../txgame/server/services/tests/duegame/formal_shutdown_test.go) | 关闭准入时已有三个 Actor 执行，超出 Container 等待期限仍保留资源。完成三次领奖及已接纳的异步改名，退出后读回 Redis 与一条 Save | 普通 Tell 未开工可丢，未开工 Call 仍结算。超时不表示任务退出，不能因 Hook 超时提前断开依赖或重复排水 |
+| [Actor 与事务](../../server/actor_call_test.go)、[正式 Run 夹具](../../../txgame/server/services/tests/gamecluster/formal_shutdown_test.go) | 关闭准入时已有三个 Actor 执行，超出 Container 等待期限仍保留资源。完成三次领奖及已接纳的异步改名，退出后读回 Redis 与一条 Save | 普通 Tell 未开工可丢，未开工 Call 仍结算。超时不表示任务退出，不能因 Hook 超时提前断开依赖或重复排水 |
 | [受控写回失败](../../../txgame/server/internal/writeback/process_shutdown_test.go#L208) | 两组均观察到 Hook 一次，成功目标写一次。另一目标正常 1 次、恢复 2 次、耗尽 6 次。耗尽时仍有脏数据、依赖未释放、子进程失败退出 | 关闭阶段限三轮，仅重试未确认项。后台 Flush 也能写入，A4-F 耗尽时共 5 次。本轮与历史差一次不构成回归，不能固定总写入次数 |
 | [索引回写并发](../../tests/fusion_indexed_test.go#L787)、[存储运行时](../../storage/runtime) | 真实 Redis 覆盖同槽原子提交、跨槽拒绝、写入与 Save 重叠、待续排、失败退避、失租及恢复 | 保持原键空间和修订，旧租约不能结算新任务、误清新脏记录。任务发布、消费 Ack、SID Ack、ConfirmExit 均不能证明 MongoDB 写入成功 |
 | [生成 Role 数据往返](../../../txgame/server/tests/integration/change_storage_test.go#L163) | 用夹具时钟提前排期，领取一条任务，Redis 热读、MongoDB 直接读、移除热数据后冷读的道具数量均为 4 | 证明生成数据和实际存储互通。跨 Game 原排期延续及 600 秒自然回写仍须独立验收 |

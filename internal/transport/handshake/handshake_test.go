@@ -28,7 +28,7 @@ func (s *testSigner) Verify(data []byte, signature []byte) (bool, error) {
 }
 
 func newTestSignerPair() (Signer, Signer) {
-	signer := &testSigner{key: []byte("due-handshake-test-key")}
+	signer := &testSigner{key: []byte("client-handshake-test-key")}
 
 	return signer, signer
 }

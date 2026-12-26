@@ -4,30 +4,14 @@ package tx.msgq.v1;
 
 option go_package = "github.com/ngnl47/tx/modules/msgq/pb;msgqpb";
 
-// SessionHeader 标识一条具体的客户端连接。
-message SessionHeader {
-  int64 role_id = 1;
-  int64 session_id = 2;
-  int64 connection_id = 3;
-}
-
 message LogicalSessionRequest {
   int64 role_id = 1;
   int64 session_id = 2;
 }
-message InspectSessionRequest { int64 role_id = 1; }
-message AdmissionRecord {
- int64 session_id = 1;
- int64 ticket_order = 2;
- bool ready = 3;
- SessionHeader header = 4;
- bool attached = 5;
- int64 expires_at_unix_milli = 6;
-}
+
 message Empty {}
 
-// SessionControlService 仅撤销或检查已有会话，不传输业务下行。
+// SessionControlService 只允许向所属 Gate 撤销指定 SID。查询直接读取权威许可。
 service SessionControlService {
-  rpc InspectSession(InspectSessionRequest) returns (AdmissionRecord);
   rpc TerminateLogicalSession(LogicalSessionRequest) returns (Empty);
 }

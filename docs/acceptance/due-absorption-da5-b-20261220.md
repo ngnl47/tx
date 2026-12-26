@@ -4,7 +4,7 @@
 
 ## 声明与资源
 
-[服务声明](../../server/service.go)只保留 Spec 和 Factory。[Builder](../../server/builder.go)按服务名展开唯一的 Node 依赖，自动接入[进程级 Cluster](../../server/cmod_cluster.go)。删除 ServiceRegistration.Node、NodeSpec、NodeFactory、NodeIdentity、NodeConfig 和项目 Cluster Provider。实际身份、监听地址和退出确认由 [Node 宿主](../../server/cmod_node.go)负责。测试按同一配置独立打开观察者，避免把被测宿主的生命周期交给夹具。
+[服务声明](../../server/service.go)只保留 Spec 和 Factory。[Builder](../../server/builder.go)按服务名展开唯一的 Node 依赖，自动接入进程级 Cluster（当时的 `server/cmod_cluster.go`）。删除 ServiceRegistration.Node、NodeSpec、NodeFactory、NodeIdentity、NodeConfig 和项目 Cluster Provider。实际身份、监听地址和退出确认由 Node 宿主（当时的 `server/cmod_node.go`）负责。测试按同一配置独立打开观察者，避免把被测宿主的生命周期交给夹具。
 
 ```text
 五种服务清单 → 选择服务 → 求依赖闭包 → 转换本次配置

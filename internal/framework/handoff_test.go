@@ -140,7 +140,7 @@ func TestStopWaitsForDrainedReply(t *testing.T) {
 }
 
 func TestMissingHandoffFailsBeforeServiceInit(t *testing.T) {
-	for _, id := range []CModID{"due-node", CModProcedure} {
+	for _, id := range []CModID{CModEntityHost, CModProcedure} {
 		t.Run(string(id), func(t *testing.T) {
 			var events []string
 			mod := &cmodLifecycleFake{id: id, events: &events}
@@ -164,7 +164,7 @@ func TestAbnormalExitNeverConfirmsHandoff(t *testing.T) {
 		var events []string
 		node := &progressCMod{cmodLifecycleFake: cmodLifecycleFake{id: "game", events: &events}}
 		failure := errors.New("业务身份失效")
-		app, err := New(Config{AppID: "abnormal"}, WithService(testService{spec: Spec{Name: "game"}, mods: []CMod{Borrow("due-node", node, nil)}, start: func(Context) error {
+		app, err := New(Config{AppID: "abnormal"}, WithService(testService{spec: Spec{Name: "game"}, mods: []CMod{Borrow(CModEntityHost, node, nil)}, start: func(Context) error {
 			if startup {
 				return failure
 			}

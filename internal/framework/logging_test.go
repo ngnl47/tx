@@ -93,7 +93,7 @@ func TestLogRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := txlog.BindResource(slog.String("instance_id", "old"))
-	logger := txlog.NewLogger("mesh")
+	logger := txlog.NewLogger("unary")
 	if txlog.Default().Enabled(t.Context(), slog.LevelDebug) {
 		t.Fatal("Warn 下不应启用调试日志")
 	}
@@ -136,7 +136,7 @@ func TestLogConcurrentWrites(t *testing.T) {
 		}
 		t.Cleanup(func() { txlog.SetDefault(nil) })
 		release := txlog.BindResource(slog.String("instance_id", "shared"))
-		logger := txlog.NewLogger("mesh")
+		logger := txlog.NewLogger("unary")
 		var wg sync.WaitGroup
 		for i := range 16 {
 			wg.Go(func() { txlog.Info("业务", "i", i) })
@@ -145,7 +145,7 @@ func TestLogConcurrentWrites(t *testing.T) {
 		wg.Wait()
 		release()
 		text := output.String()
-		if strings.Count(text, "\n") != 32 || strings.Count(text, `"logger":"mesh"`) != 16 || strings.Count(text, `"instance_id":"shared"`) != 32 {
+		if strings.Count(text, "\n") != 32 || strings.Count(text, `"logger":"unary"`) != 16 || strings.Count(text, `"instance_id":"shared"`) != 32 {
 			t.Fatalf("%s 并发写入丢失事件或实例身份 %s", format, text)
 		}
 	}

@@ -3,25 +3,25 @@ package server_test
 import (
 	"cmp"
 	"context"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/cmod"
 	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/actor/call"
 	"github.com/ngnl47/tx/modules/actor/lifecycle"
+	"github.com/ngnl47/tx/modules/rpc"
 	"github.com/ngnl47/tx/modules/txn"
 	txruntime "github.com/ngnl47/tx/runtime"
 	"github.com/ngnl47/tx/server"
 	"github.com/ngnl47/tx/tracing"
 	sdk "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// 组合部署不能让调用方的能力穿过接收边界。用同一方法核对直投、Mesh、内部投递和 Gate 上行。
+// 组合部署不能让调用方的能力穿过接收边界。用同一方法核对直投、Unary、内部投递和 Gate 上行。
 func TestActorInstanceProvider(t *testing.T) {
 	tp := sdk.NewTracerProvider()
 	tracing.SetProvider(tp, nil)
@@ -33,11 +33,12 @@ func TestActorInstanceProvider(t *testing.T) {
 	defer cancel()
 	ctx, span := tracing.Root(ctx, "source")
 	defer span.End()
-	network := openNetwork(t)
+	network := openUnaryNetwork(t)
 	const uid, local, route = 2, 3, 101
 	deadline, _ := ctx.Deadline()
 	var source, target txruntime.Provider
 	var entities *lifecycle.Entities
+	var client rpc.Client
 	seen := make(chan string, 3)
 
 	check := func(ctx context.Context, stage string) bool {
@@ -85,17 +86,18 @@ func TestActorInstanceProvider(t *testing.T) {
 		}})
 	}
 
-	game := &nodeFixture{init: func(_ *actor.Node, c server.Context) error {
+	game := &nodeFixture{init: func(_ *actor.Runtime, c server.Context) error {
 		source = c.Runtime()
+		client = c.CModRPCClient()
 		return nil
 	}}
-	pvp := &nodeFixture{init: func(n *actor.Node, c server.Context) error {
+	pvp := &nodeFixture{init: func(n *actor.Runtime, c server.Context) error {
 		target = c.Runtime()
 		e, err := lifecycle.New(n, "room", 4, func(ctx context.Context, id int64) error {
 			if id == local {
 				checkCall(ctx, "本地冷授权")
 			} else {
-				checkCall(ctx, "Mesh 冷授权")
+				checkCall(ctx, "Unary 冷授权")
 			}
 			return nil
 		})
@@ -114,22 +116,17 @@ func TestActorInstanceProvider(t *testing.T) {
 		}}); err != nil {
 			return err
 		}
-		// 在实体核验前检查 Mesh 方法入口，避免后续冷授权再次绑定掩盖漏接线。
-		desc := nativeEchoDesc
-		desc.Methods = slices.Clone(desc.Methods)
-		echo := desc.Methods[0].Handler
-		desc.Methods[0].Handler = func(s any, ctx context.Context, decode func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
-			checkCall(ctx, "Mesh 方法入口")
-			return echo(s, ctx, decode, interceptor)
-		}
-		return n.RegisterService(&desc, &nativeEchoService{entities: e, uid: uid, calls: new(atomic.Int32)})
+		// 核验拦截器交给业务方法的上下文，避免冷激活再次绑定掩盖漏接线。
+		return (&nativeEchoService{entities: e, uid: uid, calls: new(atomic.Int32),
+			entered: func(ctx context.Context) { checkCall(ctx, "Unary 方法入口") },
+		}).register(c.CModRPC())
 	}}
 	procedure, err := server.NewCModProcedureBuilder().WriteBack(&sharedDrainWriteBack{}).Build()
 	if err != nil {
 		t.Fatal(err)
 	}
-	app, err := server.New(server.Config{AppID: "actor-provider", Cluster: network.config}).Services(
-		nodeRegistration("game", game), nodeRegistration("pvp", pvp, procedure),
+	app, err := server.New(network.configFor("actor-provider")).Services(
+		nodeRegistration("game", game, cmod.Require("rpc-client")), nodeRegistration("pvp", pvp, procedure, cmod.Require("rpc"), cmod.Require("discovery")),
 	).Build()
 	if err != nil {
 		t.Fatal(err)
@@ -146,16 +143,12 @@ func TestActorInstanceProvider(t *testing.T) {
 		t.Fatal("来源与目标实例未独立装配")
 	}
 
-	from, to := game.CMods.Node, pvp.CMods.Node
+	outbound, targetID := game.CMods.OneWay, pvp.CMods.ActorRuntime.ID()
 	ctx = txruntime.Bind(ctx, source)
-	if err = to.BindLocal(ctx, uid); err != nil {
+	if _, err = pvp.CMods.EntityHost.BindLocal(ctx, uid); err != nil {
 		t.Fatal(err)
 	}
-	client, err := from.MeshClient("direct://" + to.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = client.Call(ctx, "test.Actor", "Echo", wrapperspb.Bytes([]byte("mesh")), new(wrapperspb.BytesValue)); err != nil {
+	if err := client.Target(targetID).Invoke(ctx, "/test.Actor/Echo", wrapperspb.Bytes([]byte("unary")), new(wrapperspb.BytesValue)); err != nil {
 		t.Fatal(err)
 	}
 	a, _, err := entities.Activate(ctx, local)
@@ -169,16 +162,16 @@ func TestActorInstanceProvider(t *testing.T) {
 		t.Fatal("本地调用污染发起者的 Provider")
 	}
 
-	if err = a.Deliver(uid, actor.Message{Route: route}); err != nil || actorSignal(t, seen) != to.ID() {
+	if err = a.Deliver(uid, actor.Message{Route: route}); err != nil || actorSignal(t, seen) != targetID {
 		t.Fatal("本地 Tell 来源错误", err)
 	}
-	waitTellTarget(t, ctx, from, to)
-	if err = from.Deliver(ctx, to.ID(), uid, actor.Message{Route: route}); err != nil || actorSignal(t, seen) != from.ID() {
-		t.Fatal("跨 Node Tell 来源错误", err)
+	waitTellTarget(t, ctx, outbound, targetID)
+	if err = outbound.Tell(ctx, targetID, uid, actor.Message{Route: route}); err != nil || actorSignal(t, seen) != game.CMods.ActorRuntime.ID() {
+		t.Fatal("跨实例 Tell 来源错误", err)
 	}
 	wire := nativeGateClient(t, ctx, "gate", uid, network)
 	sendNativeFrame(t, wire, route, nil)
-	if actorSignal(t, seen) != "gate" {
+	if actorSignal(t, seen) != wire.id {
 		t.Fatal("Gate 入口来源错误")
 	}
 }

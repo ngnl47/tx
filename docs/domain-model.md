@@ -1,6 +1,6 @@
 # tx 目标模型与框架术语表
 
-本页是 [U4](IMPLEMENTATION_PLAN.md#ubiquitous-language) 的统一语言来源。先确定上下文，再用名称指明对象、谁负责它、它何时失效。图解见[服务装配与运行](design.md#model-evolution)，现行用法见 [API 参考](api-reference.md)。[声明式装配](adr/0006-service-assembly.md)和[实例授权](design.md#assembly-delivery)已接入正式服务。物理资源作用域与业务入口绑定仍按[分批计划](IMPLEMENTATION_PLAN.md#sa-cutover)切换。表中的英文名用于描述职责，不要求逐个增加 Go 类型、CMod 或目录。
+本页是 [U4](IMPLEMENTATION_PLAN.md#ubiquitous-language) 的统一语言来源。先确定上下文，再用名称指明对象、谁负责它、它何时失效。图解见[服务装配与运行](design.md#model-evolution)，现行用法见 [API 参考](api-reference.md)。[声明式装配](adr/0006-service-assembly.md)和[实例授权](design.md#assembly-delivery)已接入正式服务。实例资源归属与集群通信见[现行装配](design.md#actor-runtime-assembly)，标准玩家接入保留为[后续计划](IMPLEMENTATION_PLAN.md#gateway-cutover)。表中的英文名用于描述职责，不要求逐个增加 Go 类型、CMod 或目录。
 
 | 要回答的问题 | 查阅 |
 | --- | --- |
@@ -20,9 +20,9 @@
 | Service · 逻辑服务 | 项目定义的一项稳定服务，如 `game`。声明名称及构造方式 | 项目维护声明，服务名跨发布稳定。一个服务在集群内可有零到多个运行实例 |
 | ServiceInstance · 服务实例 | 某个 Service 的一次具体运行。拥有本代身份、能力、业务运行状态和准入边界 | 只属于一个进程和一个服务。独立装配，随启动创建，收尾后释放。重启产生新身份，即便地址没变 |
 | Endpoint · 通信端点 | 某项通信用途可访问的地址，如玩家接入、单向投递、业务 RPC | 由提供入口的所有者监听和关闭。实例可提供零到多个端点，监听成功后才能公布。一次连接仅使用端点，断链不销毁端点 |
-| Registration · 发现登记 | 对外发布的成员事实，含实例标识、服务名、可用端点及必要属性 | 目标为每个需要被发现的实例一份逻辑描述，允许更新。登记随注销或租约失效而消失，不能据此断定业务已停止 |
+| Registration · 发现登记 | 对外发布的成员事实，含实例标识、服务名、可用端点及必要属性 | 每个需要被发现的服务实例有一份可更新的逻辑描述。登记随注销或租约失效而消失，不能据此断定业务已停止 |
 
-**身份按用途区分。** 进程身份用于进程管理，服务实例身份用于定向、归属和换代。身份可以有共同的生成来源。一个进程可以承载多个不同服务的实例，无需承诺同名服务可在同一进程重复装配。登记记录的物理条数由后端决定，参见[当前四个服务的八条登记](design.md#member-identities)。
+**身份按用途区分。** 进程身份用于进程管理，服务实例身份用于定向、归属和换代。身份可以有共同的生成来源。一个进程可以承载多个不同服务的实例，无需承诺同名服务可在同一进程重复装配。登记记录的物理条数由后端决定，参见[当前服务实例与发现登记](design.md#member-identities)。
 
 <a id="assembly"></a>
 ## 装配与资源
@@ -46,17 +46,17 @@
 | 术语 | 负责回答的问题 | 所有权与生命周期 |
 | --- | --- | --- |
 | Discovery · 服务发现 | 如何发布和查找成员 | 各实例按需装配登记和查询能力，使用同一成员信息源 |
-| Registry · 登记能力 | 如何让其他服务发现本实例 | 发布和更新本实例的 Registration，负责续租与注销。成员租约不管理实体归属 |
+| Registry · 登记能力 | 如何让其他服务发现本实例 | Discovery 内部负责发布、更新、续租与注销。进程持有租约，通信入口只能更新本实例的工作状态。实体归属由 Locator 管理 |
 | Directory · 成员目录 | 哪些实例可见，某个实例提供哪些端点 | 订阅者持有本地视图，随成员变更更新或失效。先停止使用者，再释放订阅 |
 | Locator · 实体定位 | 既有的 `(Service, UID)` 归属指向哪个服务实例 | 调用实例持有定位客户端。权威绑定独立于成员目录，当前存放在 Redis。断链、Actor 卸载或本地缓存失效均不自动解除绑定 |
 | Allocation · 分配 | 哪个候选可接纳新增归属 | 有权分配的入口按策略选择，目标决定能否接纳。Fleet 是服务内的候选分组，只影响分配，不进入归属键。详见[后续生命周期设计](adr/0002-service-lifecycle.md) |
-| Messaging · 单向投递 | 能否提交上行、普通下行、连接事件或 Actor Tell | 发送实例持有有界发送资源与连接，接收实例负责准入。提交成功只证明本地接纳，业务回包可另走下行 |
+| OneWay · 单向投递 | 能否提交上行、普通下行、连接事件或 Actor Tell | 实例按需装配发送和接收。发送方持有有界资源与连接，接收方负责准入。提交成功只证明本地接纳。发现字段 `oneway` 公布接收端点 |
 | RPC · 业务调用 | 需要等哪个操作的结果 | 服务实例按需持有业务 RPC 宿主和客户端。宿主登记本实例的方法并核验授权，客户端按目标实例管理连接。收尾须处理在途响应 |
 | Control RPC · 运维控制 | 如何在业务通信之外控制进程生命周期 | 进程独立持有监听与关闭入口。跨 Gate 会话控制属于业务 RPC |
 
 **先找实例，再按用途找端点。** 已知实例的定向 RPC 可以直接查端点。实体请求还要核验归属，方法另行决定能否激活 Actor。多个获授权的入口竞争首次绑定时，以原子绑定的获胜者为准。成员缺席、连接退役或 Actor 消失都不能单独授权接管。清理已退役宿主的旧绑定，需要有效成员视图确认缺席和正常退出记录，再按旧值条件清理。见[现行归属契约](actor-placement.md#退出与旧绑定清理)。
 
-**通道与宿主分开判断。** 沿用 [ADR 0004 的完成语义](adr/0004-cluster-communication.md#completion)。Actor Call 等待方法结果，确认型推送等待目标 Gate 接纳，会话控制等待对应操作结果。超时不能证明未执行，结果未知不自动重投。U4 将原方案的进程共享业务 RPC 宿主调整为实例独占。同一实例内按需复用通信管理，保留定向授权、[同址换代隔离](adr/0004-cluster-communication.md#connection-lifetime)及响应交付要求。具体连接池与缓存的拆分留待[通信重构](IMPLEMENTATION_PLAN.md#communication-cutover)。
+**通道与宿主分开判断。** 沿用 [ADR 0004 的完成语义](adr/0004-cluster-communication.md#completion)。Actor Call 等待方法结果，确认型推送等待目标 Gate 接纳，会话控制等待对应操作结果。超时不能证明未执行，结果未知不自动重投。U4 将原方案的进程共享业务 RPC 宿主调整为实例独占。同一实例内按需复用通信管理，保留定向授权、[同址换代隔离](adr/0004-cluster-communication.md#connection-lifetime)及响应交付要求。[GD3-C1](IMPLEMENTATION_PLAN.md#gd3-c1) 已接入实例宿主和定向客户端。Actor Call 与跨 Gate 会话控制的迁移按 [GD3](IMPLEMENTATION_PLAN.md#shared-rpc-acceptance) 分批验收。
 
 <a id="execution"></a>
 ## 执行与存储
@@ -96,11 +96,11 @@
 | [装配入口](../server/assembly.go)、[内部 CModSpec](../internal/framework/cmod.go) | 实例计划决定直接授权与注入，宿主据此登记资源所有者。内部规格只记录身份及组件诊断信息 |
 | [cmodHost](../internal/framework/cmod_host.go)、[cmod.Context](../cmod/cmod.go) | 前者协调生命周期，后者只向项目所有者提供启动上下文和自己的任务入口。两者都属于装配机制 |
 | [cmod.Module](../cmod/cmod.go)、[component.Starter](../component/spec.go) | 前者为项目模组启动契约，后者由资源宿主执行。只需父级管理的内部 Component 无需单独登记 |
-| [Node 运行时](../internal/cluster/node/node.go)、[CModNode](../server/cmod_node.go)、[actor.Node](../modules/actor/node.go) | 依次为现行内核、装配单元、借用视图。拓扑中的 Node 对应服务实例。身份、通信、Actor 执行和退出协调分别归所属对象，不能将三者整体改名为 ServiceInstance |
-| [discovery.Instance](../modules/discovery/directory.go)、[registry.ServiceInstance](../internal/cluster/registry/registry.go) | 前者描述当前进程，后者是成员登记。现行 InstanceID、GID、NID 分别标识进程、Gate、服务级 Node。txgame 当前用进程 InstanceID 作为 GID，二者职责仍然不同 |
-| [Cluster](../modules/cluster/resources.go)、[Link](../internal/cluster/link/)、[Mesh](../internal/cluster/mesh.go) | 当前资源集合、目标访问与 RPC 实现。目标由发现、定位、Messaging 和 RPC 承接各自职责。业务与生成契约无需感知独立 Mesh 分类、`mesh` 登记或 `direct://` 寻址 |
+| [ActorRuntime](design.md#actor-runtime-assembly)、[EntityHost](../server/cmod_entity_host.go)、[OneWay](../server/cmod_oneway.go) | 分别负责实例内串行执行、实体承载与交接、单向通信。`CModNode` 和 `actor.Node` 已退役。拓扑中的节点指服务实例。`kind=node` 仅标记接收 Actor 单向消息的端点 |
+| [discovery.Instance](../modules/discovery/directory.go)、[membership.Member](../internal/discovery/membership/registry.go) | 启用 Discovery 后，两者读取[同一实例登记](design.md#member-identities)的发现视图与通信视图。单向通信中的 GID、NID 均使用所属服务实例 ID，端点地址可以在换代后复用。ProcessID 关联进程观测和租约 |
+| [Locator](../modules/cluster/locator.go)、[Link](../internal/cluster/link/)、[实例 RPC](../modules/rpc/) | Discovery 提供成员目录。Locator 管理归属，Link 只在内部提供目标访问，业务 Unary 按实例独立授权和关闭。`cluster.Config` 保存配置，`cluster.Owner` 供独立宿主和工具使用。服务分别借用直接授权的能力，见 [D3d](IMPLEMENTATION_PLAN.md#gd5-d3d-wiring) |
 | [gate](../modules/gate/gate.go)、[agent](../modules/agent/types.go)、[msgq](../modules/msgq/) | 当前分别提供连接与委托、身份契约、会话与邮箱支持。复用标准接入时由 Gateway 协调，项目不重复实现一致性逻辑。MsgQ 与可靠任务队列分开命名 |
-| [drpc.Session](../internal/transport/drpc/control.go)、请求 Seq、DownSeq | 依次是按连接或用户寻址的枚举、请求响应关联号、会话下行序号，均不能代替 SID |
+| [oneway.Session](../internal/transport/oneway/types.go)、请求 Seq、DownSeq | 依次是按连接或用户寻址的枚举、请求响应关联号、会话下行序号，均不能代替 SID |
 | [ServerDirectory](../../txgame/server/services/directory.go)、Discovery 的 Directory | 前者解析业务服务器与合服关系，后者解析运行中的成员与端点 |
 | GD | 数据上下文写“游戏数据”或具体类型如 `GDRole`。通信选型中的“GD 方案”指 Go net 单向通道与符合条件的静态直接准入，需结果时配合 gRPC Unary |
 

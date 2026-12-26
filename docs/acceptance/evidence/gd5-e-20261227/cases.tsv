@@ -1,0 +1,8 @@
+group	result	case	seconds	processes	containers
+core	passed	tests/test_ownership.py::test_owner_recovery[cluster0]	12.140	8	4
+core	passed	tests/test_dual_gate.py::test_dual_gate[dual-gate]	19.101	5	4
+core	passed	tests/test_dual_gate.py::test_login_replacement_and_gate_restart[replacement]	22.397	10	4
+core	passed	tests/test_gate_restart.py::test_gate_restart[lobby]	17.409	4	4
+core	passed	tests/test_account_creation.py::test_cross_game_creation_and_gate_takeover[account]	20.987	5	4
+core	passed	tests/test_sched.py::test_finite_sched[sched]	21.214	2	4
+core	passed	tests/test_battle_resume.py::test_battle_resume[battle]	21.390	4	4

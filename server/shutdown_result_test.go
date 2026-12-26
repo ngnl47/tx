@@ -14,25 +14,25 @@ import (
 
 	"github.com/ngnl47/tx/cmod"
 	core "github.com/ngnl47/tx/internal/cluster"
-	"github.com/ngnl47/tx/internal/cluster/registry"
-	node "github.com/ngnl47/tx/modules/actor"
+	"github.com/ngnl47/tx/internal/discovery/membership"
+	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/server"
 )
 
 // 正式 Run 必须取得依赖组件在关闭回调中保存的注销错误。
-func TestRunReturnsDueDeregisterError(t *testing.T) {
+func TestRunReturnsNodeDeregisterError(t *testing.T) {
 	t.Chdir(t.TempDir())
 	want := errors.New("etcd 删除和撤租均未确认")
 	members := &shutdownRegistry{failure: want}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cfg := testClusterConfig(t)
-	app, err := fixtureProject("members", members).New(server.Config{AppID: "due-close-result", Cluster: cfg}).Services(
+	app, err := fixtureProject("members", members).New(server.Config{AppID: "node-close-result", Cluster: cfg}).Services(
 		nodeRegistration("game", &nodeFixture{
-			init: func(n *node.Node, _ server.Context) error {
+			init: func(n *actor.Runtime, _ server.Context) error {
 				return n.OnClose(func() {
-					_ = members.Deregister(context.Background(), &registry.ServiceInstance{Kind: "node", ID: n.ID()})
+					_ = members.Deregister(context.Background(), &membership.Member{Kind: "node", ID: n.ID()})
 				})
 			},
 		}, cmod.Require("members")),
@@ -42,7 +42,7 @@ func TestRunReturnsDueDeregisterError(t *testing.T) {
 	}
 	afterRunning(ctx, app, "game", cancel)
 	err = app.Run(ctx, server.RunOptions{Services: []string{"game"}})
-	if os.Getenv("TX_DUE_DEREGISTER_EXIT_CHILD") == "1" {
+	if os.Getenv("TX_DEREGISTER_EXIT_CHILD") == "1" {
 		clearTestCluster(t, cfg)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -55,9 +55,9 @@ func TestRunReturnsDueDeregisterError(t *testing.T) {
 	}
 	childCtx, stopChild := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stopChild()
-	child := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestRunReturnsDueDeregisterError$")
+	child := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestRunReturnsNodeDeregisterError$")
 	child.Dir = t.TempDir()
-	child.Env = append(os.Environ(), "TX_DUE_DEREGISTER_EXIT_CHILD=1")
+	child.Env = append(os.Environ(), "TX_DEREGISTER_EXIT_CHILD=1")
 	output, err := child.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), want.Error()) {
@@ -75,7 +75,7 @@ type shutdownRegistry struct {
 
 func (*shutdownRegistry) Start(cmod.Context) error     { return nil }
 func (r *shutdownRegistry) Stop(context.Context) error { r.stopped.Store(true); return nil }
-func (r *shutdownRegistry) Deregister(context.Context, *registry.ServiceInstance) error {
+func (r *shutdownRegistry) Deregister(context.Context, *membership.Member) error {
 	r.removed.Add(1)
 	r.mu.Lock()
 	r.result = r.failure
@@ -123,7 +123,7 @@ type failedFlushService struct {
 
 func (*failedFlushService) Init(context.Context) error { return nil }
 func (s *failedFlushService) Drain(ctx context.Context) error {
-	s.removeOnce.Do(func() { _ = s.members.Deregister(ctx, &registry.ServiceInstance{Kind: "gate", ID: "gate-1"}) })
+	s.removeOnce.Do(func() { _ = s.members.Deregister(ctx, &membership.Member{Kind: "gate", ID: "gate-1"}) })
 	return nil
 }
 func (s *failedFlushService) Flush(context.Context) error { return s.err }
@@ -135,13 +135,13 @@ func TestHangRegistrationFailureDoesNotBlockFlush(t *testing.T) {
 	writeErr := errors.New("测试快照失败")
 	var flushed int
 	var nid string
-	var hostRegistry *registry.Registry
-	var n *node.Node
+	var hostMembers *membership.Handle
+	var n *cluster.OneWay
 	app, err := fixtureProject("test-storage", store).New(server.Config{AppID: "hang-failure", Cluster: r.config}).Services(
 		nodeRegistration("game", &nodeFixture{
-			init: func(p *node.Node, c server.Context) error {
-				n, nid = p, p.ID()
-				hostRegistry = core.Registry(c.CModCluster())
+			init: func(p *actor.Runtime, c server.Context) error {
+				n, nid = c.CModOneWay(), p.ID()
+				hostMembers = core.Members(n)
 				return nil
 			},
 			flush: func(context.Context) error {
@@ -153,7 +153,7 @@ func TestHangRegistrationFailureDoesNotBlockFlush(t *testing.T) {
 					return writeErr
 				}
 				return nil
-			}}, cmod.Require("due-cluster"), cmod.Require("test-storage")),
+			}}, cmod.Require("test-storage")),
 	).Build()
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +162,7 @@ func TestHangRegistrationFailureDoesNotBlockFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 仅中断本次启动的成员登记，保留独立的 Redis 退出确认通道。
-	if err := hostRegistry.Close(); err != nil {
+	if err := hostMembers.Close(); err != nil {
 		t.Fatal(err)
 	}
 	err = app.Stop(t.Context())

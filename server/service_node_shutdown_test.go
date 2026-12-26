@@ -14,7 +14,8 @@ import (
 
 	"github.com/ngnl47/tx/cmod"
 	"github.com/ngnl47/tx/component"
-	node "github.com/ngnl47/tx/modules/actor"
+	"github.com/ngnl47/tx/modules/actor"
+	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/modules/txn"
 	"github.com/ngnl47/tx/server"
 )
@@ -39,7 +40,7 @@ func TestProcessDrainWaitsAllProcedureBeforeServiceFlush(t *testing.T) {
 
 		var executor txn.Executor
 		builder.Services(nodeRegistration(name, &nodeFixture{
-			init: func(p *node.Node, c server.Context) error {
+			init: func(p *actor.Runtime, c server.Context) error {
 				executor = c.CModProcedure()
 				return p.OnClose(func() { closing <- struct{}{} })
 			},
@@ -123,7 +124,7 @@ func TestProcessRunRetainsDependencies(t *testing.T) {
 	builder := fixtureProject("test-storage", store).New(server.Config{AppID: "parallel-close", Cluster: testClusterConfig(t)})
 	for _, name := range []string{"game", "world"} {
 		builder.Services(nodeRegistration(name, &nodeFixture{
-			init: func(p *node.Node, _ server.Context) error {
+			init: func(p *actor.Runtime, _ server.Context) error {
 				if name == "game" {
 					return p.OnClose(func() { close(gameClosing) })
 				}
@@ -217,16 +218,20 @@ func (*sharedDrainWriteBack) Start(server.CModProcedureContext) error    { retur
 func (w *sharedDrainWriteBack) Drain(context.Context) error              { w.drains.Add(1); return nil }
 func (w *sharedDrainWriteBack) Stop(context.Context) error               { w.stops.Add(1); return nil }
 
-// 跨服务关闭和回滚用例通过真实的 Node 注入路径登记各阶段操作。
+// 跨服务夹具按真实装配分别借用通信入口和执行能力。
 type nodeFixture struct {
-	CMods              struct{ Node *node.Node }
-	init               func(*node.Node, server.Context) error
+	CMods struct {
+		OneWay       *cluster.OneWay
+		EntityHost   *server.EntityHost
+		ActorRuntime *actor.Runtime
+	}
+	init               func(*actor.Runtime, server.Context) error
 	start, flush, stop func(context.Context) error
 }
 
 func (s *nodeFixture) Init(ctx context.Context) error {
 	if s.init != nil {
-		return s.init(s.CMods.Node, server.ServiceContext(ctx))
+		return s.init(s.CMods.ActorRuntime, server.ServiceContext(ctx))
 	}
 	return nil
 }
@@ -320,7 +325,7 @@ func TestServiceNodeStartFailureWaitsHookBeforeFlush(t *testing.T) {
 	var hooks, flushes, stops, work atomic.Int32
 	app, err := server.New(server.Config{AppID: "start-failure-hook", Cluster: testClusterConfig(t)}).Services(
 		nodeRegistration("game", &nodeFixture{
-			init: func(p *node.Node, c server.Context) error {
+			init: func(p *actor.Runtime, c server.Context) error {
 				executor := c.CModProcedure()
 				return p.OnClose(func() {
 					hooks.Add(1)
@@ -361,12 +366,12 @@ func TestServiceNodeStartFailureWaitsHookBeforeFlush(t *testing.T) {
 func TestServiceNodeRollbackDoesNotRepeatServiceStop(t *testing.T) {
 	store := &sharedDrainStore{}
 	var stops, flushes atomic.Int32
-	var unopened []*node.Node
+	var unopened []*actor.Runtime
 	failure := errors.New("初始化未完成")
 	builder := fixtureProject("test-storage", store).New(server.Config{AppID: "node-rollback", Cluster: testClusterConfig(t)})
 	for _, name := range []string{"fightroom", "game"} {
 		builder.Services(nodeRegistration(name, &nodeFixture{
-			init: func(p *node.Node, _ server.Context) error {
+			init: func(p *actor.Runtime, _ server.Context) error {
 				unopened = append(unopened, p)
 				if name == "game" {
 					return failure
@@ -386,7 +391,7 @@ func TestServiceNodeRollbackDoesNotRepeatServiceStop(t *testing.T) {
 	}
 	for _, p := range unopened {
 		if p.OnClose(func() {}) == nil {
-			t.Fatal("未打开的节点在回滚后仍可装配")
+			t.Fatal("未开放的 ActorRuntime 在回滚后仍可装配")
 		}
 	}
 	if stops.Load() != 2 || len(unopened) != 2 || flushes.Load() != 0 || !store.closed.Load() {
@@ -401,7 +406,7 @@ func TestServiceNodeRunContinuesInitializationRollback(t *testing.T) {
 	var stops, flushes atomic.Int32
 	app, err := fixtureProject("test-storage", store).New(server.Config{AppID: "run-rollback", Cluster: testClusterConfig(t)}).Services(
 		nodeRegistration("world", &nodeFixture{
-			init:  func(*node.Node, server.Context) error { return failure },
+			init:  func(*actor.Runtime, server.Context) error { return failure },
 			flush: func(context.Context) error { flushes.Add(1); return nil },
 			stop: func(context.Context) error {
 				if stops.Add(1) <= 2 {
@@ -427,7 +432,7 @@ func TestServiceNodeRunJoinsFatalStop(t *testing.T) {
 	var stops atomic.Int32
 	var report func(error)
 	app, err := server.New(server.Config{AppID: "run-fatal", Cluster: testClusterConfig(t)}).Services(nodeRegistration("game", &nodeFixture{
-		init: func(_ *node.Node, c server.Context) error {
+		init: func(_ *actor.Runtime, c server.Context) error {
 			report = c.ReportFatal
 			return nil
 		},
@@ -456,7 +461,7 @@ func TestServiceNodeRunWaitsExistingStopHook(t *testing.T) {
 	cfg := server.Config{AppID: "join-slow-hook", Cluster: testClusterConfig(t), Runtime: server.RuntimeConfig{Lifecycle: server.LifecycleConfig{DrainTimeout: 20 * time.Millisecond}}}
 	app, err := fixtureProject("test-storage", store).New(cfg).Services(
 		nodeRegistration("world", &nodeFixture{
-			init: func(p *node.Node, _ server.Context) error { return p.OnClose(func() { close(entered); <-release }) },
+			init: func(p *actor.Runtime, _ server.Context) error { return p.OnClose(func() { close(entered); <-release }) },
 		}, cmod.Require("test-storage")),
 	).Build()
 	if err != nil {

@@ -14,12 +14,12 @@ type cmodHost struct {
 	mods      []*plannedOwner
 	inputs    inputPhase
 	execution quiesceGroup[cmod.Quiescer]
-	nodes     []nodeProgress
+	hosts     []entityProgress
 	*component.Host
 }
 
 func (plan *assemblyPlan) newHost(server *Server) *cmodHost {
-	host := &cmodHost{mods: plan.ordered, nodes: plan.nodes}
+	host := &cmodHost{mods: plan.ordered, hosts: plan.hosts}
 	// 配置选择已经冻结启动顺序。宿主只登记资源所有者，不再解析一次依赖。
 	ordered := make([]component.Registration, 0, len(host.mods))
 	for _, owner := range host.mods {
@@ -50,7 +50,7 @@ func (host *cmodHost) Start(ctx context.Context) (err error) {
 	return host.Host.Start(ctx)
 }
 
-// cmodHooks 只在实际所有者上查找可选阶段。正常退出确认仍由内部 Node 单独承担。
+// cmodHooks 只在实际所有者上查找可选阶段。只有实体宿主承担正常退出确认。
 func cmodHooks(mod CMod) any {
 	if current, ok := mod.(*ownedCMod); ok {
 		if entry, ok := current.owner.(*assembly.Entry); ok {
@@ -80,7 +80,12 @@ func (host *cmodHost) quiesce(ctx context.Context) error {
 	if host == nil {
 		return nil
 	}
-	return host.execution.quiesce(ctx, "CMod")
+	err := host.execution.quiesce(ctx, "CMod")
+	// 所有实例先在本地封闭执行，再逐个通知目录。登记错误不阻塞已接纳工作和最终写回。
+	for _, entry := range host.hosts {
+		entry.owner.MarkDraining()
+	}
+	return err
 }
 
 func (host *cmodHost) waitQuiesced(ctx context.Context) error {
@@ -150,34 +155,42 @@ func (current *cmodLifecycleComponent) Stop(ctx context.Context) error {
 	return stopper.Stop(ctx)
 }
 
-// nodeHandoff 只在内置 Node 装配时取出。项目模组沿用公开排水回调。
-type nodeHandoff interface {
-	DrainResponses(context.Context) error
+// entityHandoff 只在内置实体宿主装配时取出。项目模组沿用公开排水回调。
+type entityHandoff interface {
+	MarkDraining()
 	ConfirmExit(context.Context) error
 	Deregister(context.Context) error
 }
 
-// 每个实例的退出证明和登记撤销有各自的提交点。后续步骤失败不重发已经确认的动作。
-type nodeProgress struct {
+// 退出证明按实例确认。只有独立登记才单独记录撤销进度。
+type entityProgress struct {
 	id                 CModID
-	owner              nodeHandoff
+	owner              entityHandoff
 	confirmed, removed bool
 }
 
-func (h *cmodHost) handoff(ctx context.Context, check func() error) error {
-	for i := range h.nodes {
-		n := &h.nodes[i]
-		if n.removed {
+func (h *cmodHost) confirmExits(ctx context.Context, check func() error) error {
+	for i := range h.hosts {
+		n := &h.hosts[i]
+		if n.confirmed {
 			continue
 		}
-		if !n.confirmed {
-			if err := check(); err != nil {
-				return err
-			}
-			if err := n.owner.ConfirmExit(ctx); err != nil {
-				return fmt.Errorf("确认 %s 正常退出: %w", n.id, err)
-			}
-			n.confirmed = true
+		if err := check(); err != nil {
+			return err
+		}
+		if err := n.owner.ConfirmExit(ctx); err != nil {
+			return fmt.Errorf("确认 %s 正常退出: %w", n.id, err)
+		}
+		n.confirmed = true
+	}
+	return nil
+}
+
+func (h *cmodHost) deregisterStandalone(ctx context.Context, check func() error) error {
+	for i := range h.hosts {
+		n := &h.hosts[i]
+		if n.removed {
+			continue
 		}
 		if err := check(); err != nil {
 			return err

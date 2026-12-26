@@ -10,18 +10,24 @@ import (
 type CModID string
 
 const (
-	// CModCluster 提供所属服务实例独占的集群资源。
-	CModCluster CModID = "due-cluster"
-	// CModNode 提供所属服务独有的 Node，由服务声明选用。
-	CModNode CModID = "due-node"
+	// CModLocator 持有所属服务的实体定位与退出记录。
+	CModLocator CModID = CModID(framework.CModLocator)
+	// CModEntityHost 声明实体承载资格和正常退出证明责任，不要求单向接收端点。
+	CModEntityHost CModID = CModID(framework.CModEntityHost)
+	// CModOneWay 提供实例独占的单向投递能力。只发 Tell 不启动接收端点。
+	CModOneWay CModID = CModID(framework.CModOneWay)
+	// CModActorRuntime 持有本服务的 Actor 执行能力，无需服务发现、实体定位或通信监听。
+	CModActorRuntime CModID = CModID(framework.CModActorRuntime)
 	// CModRedisStorage 提供 Redis 文档读写与具名命令接口。
 	CModRedisStorage CModID = "redis-storage"
 	// CModMongoStorage 提供 MongoDB 文档读写能力。
 	CModMongoStorage CModID = "mongo-storage"
 	// CModFusionStorage 组合 Redis 热数据、MongoDB 冷数据和延迟回写能力。
 	CModFusionStorage CModID = "fusion-storage"
-	// CModRPC 提供进程共享的 gRPC Host。
+	// CModRPC 提供本服务实例独占的 Unary 登记入口。
 	CModRPC CModID = "rpc"
+	// CModRPCClient 提供本服务实例的定向 Unary 调用能力。
+	CModRPCClient CModID = "rpc-client"
 	// CModDiscovery 提供 etcd 注册、发现和实例目录。
 	CModDiscovery CModID = "discovery"
 	// CModSessionID 提供绑定 Discovery 运行身份的 SessionID 分配能力。

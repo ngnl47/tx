@@ -23,7 +23,7 @@ import (
 
 type kernelInstance struct {
 	CMods struct {
-		Cluster   *cluster.Resources
+		Locator   *cluster.Locations
 		Redis     server.RedisStorage
 		Mongo     server.MongoStorage
 		Fusion    server.FusionStorage
@@ -60,7 +60,7 @@ func (s *kernelInstance) Init(ctx context.Context) error {
 }
 
 func (s *kernelInstance) alive(ctx context.Context) error {
-	_, err := s.CMods.Cluster.Confirmed(ctx, "probe")
+	_, err := s.CMods.Locator.Confirmed(ctx, "probe")
 	return errors.Join(err, s.redis.Ping(ctx).Err(), s.mongo.Ping(ctx, nil))
 }
 
@@ -77,10 +77,10 @@ func (s *kernelInstance) Stop(ctx context.Context) error {
 // 同一进程使用同一组地址，每个服务仍须独占资源。故障路径在 Start 返回时核验，
 // 避免测试自己补一次 Stop 掩盖初始化回滚遗漏。
 func TestKernelInstanceResources(t *testing.T) {
-	etcd, addr := os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
+	addr := os.Getenv("TX_LOCATOR_TEST_REDIS")
 	data, save, mongoURI := os.Getenv("TX_ST2_REDIS_URI"), os.Getenv("TX_ST3_SAVE_URI"), os.Getenv("TX_MONGO_URI")
-	if etcd == "" || addr == "" || data == "" || save == "" || mongoURI == "" || os.Getenv("TX_ST2_CLUSTER_ADDR") != "" {
-		t.Skip("需要专用 etcd、定位 Redis、数据和 Save 单机 Redis、MongoDB")
+	if addr == "" || data == "" || save == "" || mongoURI == "" || os.Getenv("TX_ST2_CLUSTER_ADDR") != "" {
+		t.Skip("需要专用定位 Redis、数据和 Save 单机 Redis、MongoDB")
 	}
 	for _, stage := range []string{"stop", "init", "start"} {
 		t.Run(stage, func(t *testing.T) {
@@ -89,7 +89,7 @@ func TestKernelInstanceResources(t *testing.T) {
 			ns := "tx-instances-" + rand.Text()
 			_, types, _ := indexedMongoRoot(t, ns)
 			cfg := server.Config{AppID: ns, Cluster: cluster.Config{
-				BufferBytes: 4096, Namespace: ns, Endpoints: []string{etcd}, RedisURL: "redis://" + addr + "/13",
+				Namespace: ns, RedisURL: "redis://" + addr + "/13",
 			}}
 			cfg.Storage.Redis = storageconfig.NewRedisConfig(map[string]string{"main": data, "fusion": save})
 			cfg.Storage.MongoDB = storageconfig.NewRouteTableConfig(map[string]storageconfig.RouteTarget{"main": {Rules: []storageconfig.RouteRule{{Shards: []string{mongoURI + "/tx_storage_integration"}}}}})
@@ -98,7 +98,7 @@ func TestKernelInstanceResources(t *testing.T) {
 			cfg.Runtime.DelayTask = server.DelayTaskConfig{Prefix: ns + ":save", Buckets: 1}
 			registration := func(name string, service *kernelInstance) server.ServiceRegistration {
 				return server.ServiceRegistration{Spec: server.ServiceSpec{Name: name, Requires: []cmod.Requirement{
-					cmod.Require("due-cluster"), cmod.Require("redis-storage"), cmod.Require("mongo-storage"),
+					cmod.Require("locator"), cmod.Require("redis-storage"), cmod.Require("mongo-storage"),
 					cmod.Require("fusion-storage"), cmod.Require("procedure"),
 				}}, Instance: service}
 			}
@@ -129,7 +129,7 @@ func TestKernelInstanceResources(t *testing.T) {
 				t.Fatal("未回传第二实例的启动错误", err)
 			}
 			for name, shared := range map[string]bool{
-				"Cluster":     game.CMods.Cluster == sched.CMods.Cluster,
+				"Locator":     game.CMods.Locator == sched.CMods.Locator,
 				"Redis":       game.redis == sched.redis,
 				"Mongo":       game.mongo == sched.mongo,
 				"Fusion":      game.CMods.Fusion == sched.CMods.Fusion,
@@ -141,12 +141,12 @@ func TestKernelInstanceResources(t *testing.T) {
 				}
 			}
 			for name, s := range map[string]*kernelInstance{"game": game, "sched": sched} {
-				_, clusterErr := s.CMods.Cluster.Confirmed(ctx, "probe")
+				_, locatorErr := s.CMods.Locator.Confirmed(ctx, "probe")
 				_, cacheErr := s.cache.Stats(ctx)
 				redisErr, mongoErr := s.redis.Ping(ctx).Err(), s.mongo.Ping(ctx, nil)
-				if s.stops != 1 || s.stopErr != nil || !errors.Is(clusterErr, redis.ErrClosed) || !errors.Is(cacheErr, entitycache.ErrManagementClosed) ||
+				if s.stops != 1 || s.stopErr != nil || !errors.Is(locatorErr, redis.ErrClosed) || !errors.Is(cacheErr, entitycache.ErrManagementClosed) ||
 					!errors.Is(redisErr, redis.ErrClosed) || !errors.Is(mongoErr, mongo.ErrClientDisconnected) {
-					t.Errorf("%s 收尾异常，Stop %d 次返回 %v，Cluster %v，缓存 %v，Redis %v，Mongo %v", name, s.stops, s.stopErr, clusterErr, cacheErr, redisErr, mongoErr)
+					t.Errorf("%s 收尾异常，Stop %d 次返回 %v，Locator %v，缓存 %v，Redis %v，Mongo %v", name, s.stops, s.stopErr, locatorErr, cacheErr, redisErr, mongoErr)
 				}
 			}
 		})

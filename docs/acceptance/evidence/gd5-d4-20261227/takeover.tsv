@@ -1,0 +1,5 @@
+mode	test	result	elapsed-s
+normal	TestKernelDrainedTakeover/Stop	pass	3.42
+normal	TestKernelDrainedTakeover/Kill	pass	3.51
+race	TestKernelDrainedTakeover/Stop	pass	4.57
+race	TestKernelDrainedTakeover/Kill	pass	4.52

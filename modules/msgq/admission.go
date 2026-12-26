@@ -3,9 +3,11 @@ package msgq
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
+	txlog "github.com/ngnl47/tx/log"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -205,6 +207,11 @@ func (s *Server) openAttachment(ctx context.Context, request InitRequest, attach
 		if err = s.saveAdmission(ctx, request.Header.RoleID, old, next); err != nil {
 			return err
 		}
+		if txlog.Default().Enabled(ctx, slog.LevelDebug) {
+			txlog.DebugContext(ctx, "msgq session attached", "instanceID", s.instanceID,
+				"roleID", next.Header.RoleID, "sessionID", next.SessionID,
+				"connectionID", next.Header.ConnectionID, "restore", request.Restore)
+		}
 	}
 	return nil
 }
@@ -400,7 +407,14 @@ func (s *Server) terminateLogicalSession(ctx context.Context, roleID, sessionID 
 
 // 逻辑退出和正常关服都只撤销已核对的许可，保留票据水位防止重放。
 func (s *Server) retireAdmission(ctx context.Context, roleID int64, old AdmissionRecord) error {
-	return s.saveAdmission(ctx, roleID, old, AdmissionRecord{TicketOrder: old.TicketOrder, ExpiresAt: old.ExpiresAt})
+	next := AdmissionRecord{TicketOrder: old.TicketOrder, ExpiresAt: old.ExpiresAt}
+	err := s.saveAdmission(ctx, roleID, old, next)
+	if err == nil && txlog.Default().Enabled(ctx, slog.LevelDebug) {
+		txlog.DebugContext(ctx, "msgq admission retired", "instanceID", s.instanceID,
+			"roleID", roleID, "previousSessionID", old.SessionID, "connectionID", old.Header.ConnectionID,
+			"sessionID", next.SessionID, "attached", next.Attached)
+	}
+	return err
 }
 
 // InspectSession 只读当前许可；不创建角色归属或会话。

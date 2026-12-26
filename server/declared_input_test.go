@@ -151,7 +151,7 @@ func TestProjectInputKeepsActorAvailable(t *testing.T) {
 		return &projectInput{name: "inbox", events: &events, open: func() error { return nil }, waitErr: busy}, nil
 	})
 	var kind *actor.Kind
-	service := &nodeFixture{init: func(n *actor.Node, _ server.Context) error {
+	service := &nodeFixture{init: func(n *actor.Runtime, _ server.Context) error {
 		var err error
 		kind, err = n.RegisterActorKind("reward", 4, nil)
 		if err != nil {

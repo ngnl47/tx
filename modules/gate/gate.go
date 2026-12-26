@@ -14,6 +14,7 @@ import (
 	"github.com/ngnl47/tx/internal/transport/buffer"
 	"github.com/ngnl47/tx/internal/transport/network"
 	"github.com/ngnl47/tx/modules/cluster"
+	"github.com/ngnl47/tx/modules/rpc"
 )
 
 type (
@@ -30,6 +31,10 @@ const (
 )
 
 var ErrWriteTimeout = network.ErrWriteTimeout
+
+// ErrNotFoundSession 仅在目标会话不存在且本次零接纳时由 Push 委托原样返回。
+// UID 确认单播可据此重查位置。部分接纳或结果未知时不得使用。
+var ErrNotFoundSession = transport.ErrNotFoundSession
 
 // Conn 始终指向原物理接入。发送成功后正文不可改写；Shutdown 发起关闭，不等待自己的回调。
 type Conn interface {
@@ -65,9 +70,11 @@ type Options struct {
 	ID, Listen     string
 	CheckOrigin    func(*http.Request) bool
 	MaxConnections int
-	Connections    int
-	Resources      *cluster.Resources
-	Hooks          Hooks
+	OneWay         *cluster.OneWay
+	Locator        *cluster.Locations
+	// RPC 借用本实例的 Unary 登记入口。独立接入不提供确认命令时可以省略。
+	RPC   rpc.Registrar
+	Hooks Hooks
 }
 
 // Gate 拥有本次接入监听和集群连接，借用集群资源直至关闭且所有 SID 绑定已释放。
@@ -77,10 +84,14 @@ type Gate struct {
 }
 
 func New(o Options) (*Gate, error) {
-	if o.Resources == nil || o.ID == "" || o.Listen == "" || o.MaxConnections < 0 || o.Connections < 0 {
+	if o.OneWay == nil || o.Locator == nil || o.ID == "" || o.Listen == "" || o.MaxConnections < 0 {
 		return nil, transport.ErrInvalidArgument
 	}
-	codec := core.Codec(o.Resources)
+	addr, err := o.OneWay.GateAddress()
+	if err != nil {
+		return nil, err
+	}
+	codec := core.Codec(o.OneWay)
 	server := &network.Server{
 		Protocol: network.WS, Address: o.Listen, CheckOrigin: o.CheckOrigin, MaxConnections: o.MaxConnections,
 		Options: network.Options{Codec: codec, WriteTimeout: 5 * time.Second, CloseTimeout: 5 * time.Second},
@@ -99,9 +110,14 @@ func New(o Options) (*Gate, error) {
 		hooks.Disconnect = func(c *network.Conn) { h.Disconnect(c.ID()) }
 	}
 	g := native.New(native.Options{
-		ID: o.ID, Address: core.Listeners(o.Resources).Gate, Server: server, Connections: o.Connections, Hooks: hooks,
-		Registry: core.Registry(o.Resources), Locator: core.Locator(o.Resources), Release: o.Resources.IsReleaseMode(),
+		ID: o.ID, Address: addr, Server: server, Connections: core.ConnectionsPerTarget(o.OneWay), Hooks: hooks,
+		OneWay: core.OneWay(o.OneWay), Members: core.Members(o.OneWay), Locator: core.Locator(o.Locator),
 	})
+	if o.RPC != nil {
+		if err := o.RPC.Register(g.RegisterCommands); err != nil {
+			return nil, err
+		}
+	}
 	return &Gate{gate: g, server: server}, nil
 }
 
@@ -114,7 +130,7 @@ func (g *Gate) Close() error {
 }
 
 // Shutdown 将登记操作限制在宿主的剩余期限内，仍等待物理接入实际退出。
-// 返回 component.ErrStopDeferred 时需保留 Registry，后续调用只续做未完成的注销。
+// 返回 component.ErrStopDeferred 时需保留成员句柄，后续调用只续做未完成的注销。
 func (g *Gate) Shutdown(ctx context.Context) error {
 	err := g.gate.Shutdown(ctx)
 	if errors.Is(err, native.ErrDeregistrationPending) {

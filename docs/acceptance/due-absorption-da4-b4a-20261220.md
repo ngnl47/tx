@@ -1,5 +1,7 @@
 # DA4-B4a · Link、成员分派与位置视图
 
+> 本文保留验收当时的结果。文中 `drpc/` 指当时的 `tx/internal/transport/drpc/`，该包已在 [GD4-D5](../IMPLEMENTATION_PLAN.md#gd4-d5) 退役。
+
 2026-12-20，`feature/due-absorption`。按 [DA4](../IMPLEMENTATION_PLAN.md#da4) 和 [B3 交接要求](due-absorption-da4-b3-20261220.md#handoff)迁入 tx 内部。来源为 due-for-tx 的 internal/link 和 internal/dispatcher，基线与 [MIT 许可](../../third_party/due/LICENSE)见 [DA4-A](due-absorption-da4-a-20261220.md)。本批仅改 tx，保留上一批的 Due 工作副本修复。五个正式入口仍使用原内核。
 
 ## 1. 职责
@@ -28,7 +30,7 @@ tx/
 | --- | --- | --- |
 | 旧 Gate 解绑通知晚于新绑定 | 在 Due 工作副本用临时 overlay 重放，UID 42 的新缓存被删除。未涉及 Redis 权威删除 | tx 按旧 GID 条件清理。迟到回执和通知均保留新位置，旧版通知路径本批未改 |
 | 订阅已建立，首次 Next 尚未执行 | 在 [Locator 事件分发入口](../../internal/cluster/locator/namespace_test.go)注入已收到的绑定，原 running 标记导致丢弃 | 移除标记，建立观察者即接收已到达的事件，继续使用原 1024 条有界队列。Pub/Sub 仍为尽力通知 |
-| TCP 接通但无握手响应 | 设置 150 ms，首轮超时后再等 250 ms 仍未返回 | [连接池](../../internal/transport/drpc/pool.go)为同一次冷建连共享总期限，覆盖全部位置和重试，失败后可由后续请求重新建立 |
+| TCP 接通但无握手响应 | 设置 150 ms，首轮超时后再等 250 ms 仍未返回 | 连接池（`drpc/pool.go`）为同一次冷建连共享总期限，覆盖全部位置和重试，失败后可由后续请求重新建立 |
 | 重定位读取 Redis 期间成员更新 | 用 Redis 命令回调发布新端点，初版仍使用查询前的名单，返回端点不存在 | [重新定位](../../internal/cluster/link/link_test.go)在查询返回后重读路由，保留原服务与权限，单次重查命中新地址 |
 | 十轮乱序 race | 测试端在启动后直接写入解绑钩子，服务端并发读取 | 仅测试夹具改用通道同步，新一轮全部通过 |
 

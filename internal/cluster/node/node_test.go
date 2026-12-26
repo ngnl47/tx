@@ -12,15 +12,48 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ngnl47/tx/internal/cluster/link"
+	txetcd "github.com/ngnl47/tx/etcd"
+	"github.com/ngnl47/tx/internal/actorruntime"
 	"github.com/ngnl47/tx/internal/cluster/locator"
-	"github.com/ngnl47/tx/internal/cluster/registry"
-	"github.com/ngnl47/tx/internal/transport/drpc"
+	"github.com/ngnl47/tx/internal/discovery/membership"
 	"github.com/ngnl47/tx/internal/transport/packet"
+	"github.com/ngnl47/tx/modules/discovery"
 	"github.com/ngnl47/tx/protocol/bon"
 	"github.com/redis/go-redis/v9"
-	pb "google.golang.org/grpc/health/grpc_health_v1"
 )
+
+func newLocal(_ *testing.T) *Node {
+	return New(Options{ID: "node", Name: "game"})
+}
+
+func startLocal(t *testing.T, n *Node) {
+	check(t, n.Engine.Open(t.Context()))
+	n.prepared.Store(true) // 只模拟已就绪的本地分派，不创建网络资源。
+	t.Cleanup(func() { check(t, n.Close()) })
+}
+
+func localKind(t *testing.T, n *Node, name string, capacity int, fn actorruntime.ActorHandler) *actorruntime.ActorKind {
+	t.Helper()
+	k, err := n.RegisterActorKind(name, capacity, nil)
+	check(t, err)
+	check(t, k.AddMethod(1, fn))
+	return k
+}
+
+func activate(t *testing.T, k *actorruntime.ActorKind, id int64) *actorruntime.Actor {
+	t.Helper()
+	a, fresh, err := k.Activate(t.Context(), id)
+	check(t, err)
+	if !fresh {
+		t.Fatalf("实体 %d 未新建实例", id)
+	}
+	return a
+}
+
+type instanceCounts struct{ created, removed atomic.Int32 }
+
+func (c *instanceCounts) Activated() { c.created.Add(1) }
+func (c *instanceCounts) Removed()   { c.removed.Add(1) }
 
 func check(t *testing.T, err error) {
 	t.Helper()
@@ -44,18 +77,19 @@ type fixture struct {
 	Options
 	ctx       context.Context
 	namespace string
+	db        *redis.Client
 }
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	etcd, addr := os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
+	etcd, addr := os.Getenv("TX_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
 	if etcd == "" || addr == "" {
 		t.Skip("需要专用 etcd 和 Redis")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	t.Cleanup(cancel)
 	ns := "tx-node-" + rand.Text()
-	r, err := registry.Open([]string{etcd}, ns)
+	r, err := membership.Open([]string{etcd}, ns)
 	check(t, err)
 	t.Cleanup(func() {
 		if err := r.Close(); err != nil {
@@ -73,7 +107,7 @@ func setup(t *testing.T) *fixture {
 	})
 	l := locator.New(ctx, db, ns)
 	t.Cleanup(func() { l.Close() })
-	return &fixture{ctx: ctx, namespace: ns, Options: Options{ID: "game-1", Name: "game", Address: "127.0.0.1:0", MeshAddress: "127.0.0.1:0", Registry: r, Locator: l, Codec: testCodec(t), Unmarshal: bon.Unmarshal}}
+	return &fixture{ctx: ctx, namespace: ns, db: db, Options: Options{ID: "game-1", Name: "game", Address: "127.0.0.1:0", Members: r, Locator: l, Codec: testCodec(t), Unmarshal: bon.Unmarshal}}
 }
 
 func testCodec(t *testing.T) *packet.Codec {
@@ -84,35 +118,29 @@ func testCodec(t *testing.T) *packet.Codec {
 }
 
 // 监听准备期间端口已独占，未公布的回滚不依赖 Serve 或正常退出证明。
-func TestPrepareRollbackReleasesBothListeners(t *testing.T) {
+func TestPrepareRollbackReleasesListener(t *testing.T) {
 	f := setup(t)
 	n := New(f.Options)
-	check(t, n.RegisterService(&pb.Health_ServiceDesc, pb.UnimplementedHealthServer{}))
 	check(t, n.Prepare(f.ctx))
 	t.Cleanup(func() { check(t, n.Destroy()) })
-	endpoints := []string{n.rpc.Addr(), n.mesh.Addr()}
-	for _, addr := range endpoints {
-		if l, err := net.Listen("tcp", addr); err == nil {
-			l.Close()
-			t.Fatalf("未占用监听端口 %s", addr)
-		}
+	addr := n.listener.Addr()
+	if l, err := net.Listen("tcp", addr); err == nil {
+		l.Close()
+		t.Fatalf("未占用监听端口 %s", addr)
 	}
 	check(t, n.Destroy())
-	for _, addr := range endpoints {
-		l, err := net.Listen("tcp", addr)
-		check(t, err)
-		check(t, l.Close())
-	}
+	l, err := net.Listen("tcp", addr)
+	check(t, err)
+	check(t, l.Close())
 }
 
 // 使用独立读取方，避免用本地 Watch 缓存代替成员注销证明。
 func TestNodeDeregisterBeforeDestroy(t *testing.T) {
 	f := setup(t)
-	reader, err := registry.Open([]string{os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD")}, f.namespace)
+	reader, err := membership.Open([]string{os.Getenv("TX_REGISTRY_DEDICATED_ETCD")}, f.namespace)
 	check(t, err)
 	defer reader.Close()
 	n := New(f.Options)
-	check(t, n.RegisterService(&pb.Health_ServiceDesc, pb.UnimplementedHealthServer{}))
 	check(t, n.Start(f.ctx))
 	t.Cleanup(func() { check(t, n.Destroy()) })
 	if err = n.Deregister(f.ctx); !errors.Is(err, ErrIllegalOperation) {
@@ -126,50 +154,72 @@ func TestNodeDeregisterBeforeDestroy(t *testing.T) {
 	}
 	checkMembers := func(state string) {
 		t.Helper()
-		for _, name := range []string{"node", "mesh"} {
-			members, err := reader.Services(f.ctx, name)
-			check(t, err)
-			if state == "" {
-				if len(members) != 0 {
-					t.Fatalf("%s 残留登记 %v", name, members)
-				}
-			} else if len(members) != 1 || members[0].State != state {
-				t.Fatalf("%s 实际登记 %v，预期状态 %q", name, members, state)
+		members, err := reader.Services(f.ctx, "node")
+		check(t, err)
+		if state == "" {
+			if len(members) != 0 {
+				t.Fatalf("残留登记 %v", members)
 			}
+		} else if len(members) != 1 || members[0].State != state || members[0].Endpoint == "" {
+			t.Fatalf("服务实例缺少端点或状态有误 %v，期望 %q", members, state)
 		}
 	}
-	checkMembers(drpc.Hang.String())
+	checkMembers(membership.Hang.String())
 	check(t, n.Deregister(f.ctx))
 	checkMembers("")
-	for _, name := range []string{"node", "mesh"} {
-		check(t, f.Registry.Register(f.ctx, &registry.ServiceInstance{Name: name, ID: f.ID, State: drpc.Work.String()}))
-	}
+	check(t, f.Members.Register(f.ctx, &membership.Member{Name: "node", ID: f.ID, Endpoint: "oneway://new:1234", State: membership.Work.String()}))
 	check(t, n.Destroy())
-	checkMembers(drpc.Work.String())
+	checkMembers(membership.Work.String())
 }
 
-// 在成员进入 Work 前先收到自身定位，收尾不能漏等，也不能删除权威记录。
-func TestBindingBeforeWork(t *testing.T) {
+// 联合登记归发现租约所有，销毁执行资源无权提前删除登记。
+func TestDestroyPreservesSharedRegistration(t *testing.T) {
+	f := setup(t)
+	cfg := discovery.EtcdConfig{Endpoints: []string{os.Getenv("TX_REGISTRY_DEDICATED_ETCD")}, Prefix: "/" + f.namespace, LeaseTTL: 5 * time.Second}
+	client, err := txetcd.New(f.ctx, txetcd.Config{Endpoints: cfg.Endpoints})
+	check(t, err)
+	defer client.Close()
+	rt, err := discovery.NewRuntimeWithClient(f.ctx, client, cfg, "game", discovery.Instance{Services: []string{"game"}, Status: discovery.StatusStarting})
+	check(t, err)
+	defer rt.Close(f.ctx)
+	check(t, rt.Directory().Replace([]discovery.Instance{rt.Instance()}))
+	f.Members = rt.Membership()
+	defer f.Members.Close()
+	n := New(f.Options)
+	check(t, n.Prepare(f.ctx))
+	defer n.Destroy()
+	_, _, err = rt.Publish(f.ctx, []discovery.Publication{{
+		Instance: discovery.Instance{ID: f.ID, ProcessID: rt.Identity().InstanceID, Services: []string{"game"}, EntityHost: true},
+		Member:   f.Members.Prepared(),
+	}})
+	check(t, err)
+	f.Members.Adopt()
+	check(t, n.Destroy())
+	d, err := discovery.ReadDirectory(f.ctx, client, cfg.Prefix+"/instances")
+	check(t, err)
+	if item, found := d.LookupInstance(f.ID); !found || item.ProcessID != rt.Identity().InstanceID {
+		t.Fatal("关闭执行资源时提前撤销了进程租约的登记")
+	}
+}
+
+// 归属仍由本实例持有，但没有执行工作时无需先解绑才能退出。
+func TestNodeBindingDoesNotDelayClose(t *testing.T) {
 	f := setup(t)
 	n := New(f.Options)
-	var err error
-	n.nodes, err = link.OpenNodes(f.ctx, f.Registry, f.Locator, link.ClientOptions(drpc.Node, f.ID, false), n.adjust)
-	check(t, err)
+	check(t, n.Start(f.ctx))
 	t.Cleanup(func() { check(t, n.Destroy()) })
-	check(t, n.nodes.BindNode(f.ctx, 42, f.Name, f.ID))
-	n.sealed = true
-	n.state.Store(uint32(drpc.Work))
+	for _, want := range []bool{true, false} {
+		if created, err := bindingsFor(n).BindLocal(f.ctx, 42); err != nil || created != want {
+			t.Fatalf("本次新建=%v，期望 %v，错误 %v", created, want, err)
+		}
+	}
 	check(t, n.Quiesce())
-	if n.State() != drpc.Hang {
-		t.Fatal("唯一的本地绑定没有阻止退出")
+	if n.State() != membership.Shut {
+		t.Fatal("只有归属记录却仍在等待退出", n.State())
 	}
-	check(t, n.ReleaseNodeBindings())
-	wait(t, n.done)
-	if err := n.Task(func() {}); err != ErrNodeShutdown {
-		t.Fatal("退出后接纳了任务", err)
-	}
+	wait(t, n.Done())
 	check(t, n.Close())
-	owner, err := n.nodes.LocateNode(f.ctx, 42, f.Name)
+	owner, err := f.Locator.LocateNode(f.ctx, 42, f.Name)
 	check(t, err)
 	if owner != f.ID {
 		t.Fatal("退出清空了本地位置")
@@ -216,7 +266,7 @@ func TestNodeConcurrentClose(t *testing.T) {
 		}
 		close(start)
 		all.Wait()
-		if n.State() != drpc.Shut || started.Load() != finished.Load() || counts.created.Load() != counts.removed.Load() {
+		if n.State() != membership.Shut || started.Load() != finished.Load() || counts.created.Load() != counts.removed.Load() {
 			t.Fatal("关闭提前返回或重复移除")
 		}
 	}
@@ -224,27 +274,18 @@ func TestNodeConcurrentClose(t *testing.T) {
 
 func TestNodeStartupRollback(t *testing.T) {
 	f := setup(t)
-	occupied, err := net.Listen("tcp", f.MeshAddress)
+	occupied, err := net.Listen("tcp", f.Address)
 	check(t, err)
 	defer occupied.Close()
-	f.MeshAddress = occupied.Addr().String()
+	f.Address = occupied.Addr().String()
 	n := New(f.Options)
-	check(t, n.RegisterService(&pb.Health_ServiceDesc, pb.UnimplementedHealthServer{}))
-	if err = n.RegisterService(&pb.Health_ServiceDesc, pb.UnimplementedHealthServer{}); err != ErrIllegalOperation {
-		t.Fatal("重复服务登记", err)
-	}
 	if err = n.Start(f.ctx); err == nil {
-		t.Fatal("Mesh 端口冲突却启动成功")
+		t.Fatal("单向监听端口冲突却启动成功")
 	}
 	check(t, n.Destroy())
-	l, err := net.Listen("tcp", n.rpc.Addr())
+	members, err := f.Members.Services(f.ctx, "node")
 	check(t, err)
-	check(t, l.Close())
-	for _, name := range []string{"node", "mesh"} {
-		members, err := f.Registry.Services(f.ctx, name)
-		check(t, err)
-		if len(members) != 0 {
-			t.Fatalf("回滚残留 %s 登记", name)
-		}
+	if len(members) != 0 {
+		t.Fatal("回滚残留 Node 登记", members)
 	}
 }

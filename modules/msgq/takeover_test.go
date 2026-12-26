@@ -1,17 +1,129 @@
 package msgq
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
+	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/modules/discovery"
-	"google.golang.org/grpc/credentials/insecure"
+	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
+	"github.com/ngnl47/tx/modules/rpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func takeoverRequest(sid, order int64) InitRequest {
 	return InitRequest{Header: SessionHeader{RoleID: 47, SessionID: sid, ConnectionID: sid}, Admission: &SessionAdmission{Policy: ReplaceExisting, TicketOrder: order, ExpiresAt: time.Now().Add(time.Minute)}}
+}
+
+func TestSessionTakeoverDebugEvidence(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelDebug, slog.LevelInfo} {
+		t.Run(level.String(), func(t *testing.T) {
+			var output bytes.Buffer
+			txlog.SetDefault(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: level})))
+			t.Cleanup(func() { txlog.SetDefault(nil) })
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			box := admissionServer(t)
+			local, err := NewLocalSessionClient(box)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := local.OpenMailboxStream(ctx, takeoverRequest(11, 1), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+			router := testControlRouter(t, box)
+			// 两次 RPC 都能成功，只有第二次真正撤销了当前许可。
+			sessions := []int64{10, 11}
+			for _, sid := range sessions {
+				if err := router.TerminateLogicalSession(ctx, 47, sid); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if level == slog.LevelInfo {
+				if output.Len() != 0 {
+					t.Fatalf("Info 不应输出接管明细 %s", output.String())
+				}
+				return
+			}
+			records := decodeJSONLogs(t, output.String())
+			attached := findJSONLog(t, records, "msgq session attached")
+			retired := findJSONLog(t, records, "msgq admission retired")
+			if attached.Attrs["connectionID"] != float64(11) || attached.Attrs["instanceID"] != box.instanceID ||
+				retired.Attrs["roleID"] != float64(47) || retired.Attrs["previousSessionID"] != float64(11) ||
+				retired.Attrs["sessionID"] != float64(0) || retired.Attrs["attached"] != false {
+				t.Fatalf("许可变更记录不符 %+v", records)
+			}
+			calls, changes := 0, 0
+			for _, r := range records {
+				switch r.Msg {
+				case "msgq admission retired":
+					changes++
+				case "msgq terminate session RPC returned":
+					if calls >= len(sessions) || r.Attrs["sessionID"] != float64(sessions[calls]) ||
+						r.Attrs["targetInstanceID"] != box.instanceID || r.Attrs["grpcCode"] != "OK" {
+						t.Fatalf("控制结果不符 %+v", r)
+					}
+					calls++
+				}
+			}
+			if calls != len(sessions) || changes != 1 {
+				t.Fatalf("控制调用 %d 次，实际撤销 %d 次", calls, changes)
+			}
+		})
+	}
+}
+
+// 目录尚未观察到换代时，按旧地址新建的连接可能已经到达另一个 Gate。
+func TestSessionControlRejectsStaleTargetAtSameEndpoint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	mailbox := admissionServer(t)
+	local, err := NewLocalSessionClient(mailbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := local.OpenMailboxStream(ctx, takeoverRequest(11, 1), func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+
+	endpoint := startMailboxTestEndpoint(t, mailbox)
+	directory := discovery.NewServiceDirectory()
+	pool := testControlPool(t, directory)
+	dial := func(id string) msgqpb.SessionControlServiceClient {
+		t.Helper()
+		instance := discovery.Instance{ID: id, Endpoint: endpoint, Services: []string{"gate"}, Status: discovery.StatusRunning}
+		if err := directory.Replace([]discovery.Instance{instance}); err != nil {
+			t.Fatal(err)
+		}
+		return msgqpb.NewSessionControlServiceClient(pool.Client().Target(id))
+	}
+	stale := dial("gate-old")
+	end := &msgqpb.LogicalSessionRequest{RoleId: 47, SessionId: 11}
+	if _, err := stale.TerminateLogicalSession(ctx, end); status.Code(err) != codes.Unavailable || rpc.IsNotSent(err) {
+		t.Errorf("新实例未拒绝旧目标的撤销请求: %v", err)
+	}
+	current := dial(mailbox.instanceID)
+	record, err := mailbox.InspectSession(ctx, 47)
+	if err != nil || record.SessionID != 11 || !record.Attached || stream.Context().Err() != nil {
+		t.Fatalf("新实例会话受损: %v, %v", record, err)
+	}
+	if _, err := current.TerminateLogicalSession(ctx, end); err != nil {
+		t.Fatal(err)
+	}
+	record, err = mailbox.InspectSession(ctx, 47)
+	if err != nil || record.SessionID != 0 || record.Attached {
+		t.Fatalf("新目标未完成原 SID 的撤销: %+v, %v", record, err)
+	}
 }
 
 func TestLogicalTerminationAllowsImmediateNewGate(t *testing.T) {
@@ -30,22 +142,7 @@ func TestLogicalTerminationAllowsImmediateNewGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer old.Close()
-	directory := discovery.NewServiceDirectory()
-	if err := directory.Replace([]discovery.Instance{{
-		ID: first.instanceID, Services: []string{"gate"}, Status: discovery.StatusRunning,
-		Endpoint: startMailboxTestEndpoint(t, first),
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	dialer, err := NewGRPCSessionControlDialer(insecure.NewCredentials())
-	if err != nil {
-		t.Fatal(err)
-	}
-	controls, err := NewSessionControlRouter("gate", directory, first.store, dialer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer controls.Close()
+	controls := testControlRouter(t, first)
 	if err := controls.TerminateLogicalSession(ctx, 47, 11); err != nil {
 		t.Fatal(err)
 	}
@@ -323,20 +420,15 @@ func TestMailboxRestoreBeforeOldClose(t *testing.T) {
 func TestOfflineLogoutDoesNotAllocateOwnerOrDial(t *testing.T) {
 	store := &admissionTestStore{records: map[int64]AdmissionRecord{47: {SessionID: 1, TicketOrder: 7, Ready: true, Header: SessionHeader{RoleID: 47, SessionID: 1, ConnectionID: 1}}}}
 	directory := discovery.NewServiceDirectory()
-	dialer := &rotatingSessionDialer{}
-	router, err := NewSessionControlRouter("msgq", directory, store, dialer)
+	router, err := NewSessionControlRouter("msgq", directory, store, forbidControlCall{t})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer router.Close()
 	if err = router.TerminateLogicalSession(t.Context(), 47, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := store.FindRole(t.Context(), 47); err != nil || found {
 		t.Fatalf("allocated owner: %v %v", found, err)
-	}
-	if dialer.calls.Load() != 0 {
-		t.Fatal("offline logout dialed a MsgQ")
 	}
 	record, err := store.LoadAdmission(t.Context(), 47)
 	if err != nil || record.SessionID != 0 || record.TicketOrder != 7 {

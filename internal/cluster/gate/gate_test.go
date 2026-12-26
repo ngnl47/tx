@@ -1,7 +1,6 @@
 package gate
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -15,15 +14,16 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/ngnl47/tx/internal/cluster/gatecmd/gatecmdtest"
 	"github.com/ngnl47/tx/internal/cluster/link"
 	"github.com/ngnl47/tx/internal/cluster/locator"
-	"github.com/ngnl47/tx/internal/cluster/registry"
-	"github.com/ngnl47/tx/internal/transport"
+	"github.com/ngnl47/tx/internal/discovery/membership"
 	"github.com/ngnl47/tx/internal/transport/buffer"
 	"github.com/ngnl47/tx/internal/transport/client"
-	"github.com/ngnl47/tx/internal/transport/drpc"
 	"github.com/ngnl47/tx/internal/transport/network"
+	"github.com/ngnl47/tx/internal/transport/oneway"
 	"github.com/ngnl47/tx/internal/transport/packet"
+	"github.com/ngnl47/tx/modules/discovery"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -58,14 +58,14 @@ func wait[T any](t *testing.T, c <-chan T) T {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	etcd, addr := os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
+	etcd, addr := os.Getenv("TX_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
 	if etcd == "" || addr == "" {
 		t.Skip("需要专用 etcd 和 Redis")
 	}
 	ns := "tx-gate-" + rand.Text()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	t.Cleanup(cancel)
-	r, err := registry.Open([]string{etcd}, ns)
+	r, err := membership.Open([]string{etcd}, ns)
 	check(t, err)
 	t.Cleanup(func() {
 		if err := r.Close(); err != nil {
@@ -86,7 +86,7 @@ func setup(t *testing.T) *fixture {
 	codec, err := packet.New(packet.Config{Order: binary.BigEndian, RouteBytes: 4, SeqBytes: 4, BufferBytes: 4096})
 	check(t, err)
 	s := &network.Server{Protocol: network.WS, Address: "127.0.0.1:0", Options: network.Options{Codec: codec, WriteTimeout: time.Second, CloseTimeout: time.Second}}
-	f := &fixture{ctx: ctx, db: db, Options: Options{ID: "gate", Address: "127.0.0.1:0", Server: s, Registry: r, Locator: l},
+	f := &fixture{ctx: ctx, db: db, Options: Options{ID: "gate", Address: "127.0.0.1:0", Server: s, Members: r, Locator: l},
 		connected: make(chan *network.Conn, 8), failures: make(chan string, 16)}
 	f.Hooks.Connect = func(c *network.Conn) { f.connected <- c }
 	f.Hooks.Failure = func(reason string) { f.failures <- reason }
@@ -102,8 +102,12 @@ func (f *fixture) start(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	commands := gatecmdtest.New(t)
+	commands.Serve(t, f.ID, f.g.RegisterCommands)
 	var err error
-	f.down, err = link.OpenGates(f.ctx, f.Registry, f.Locator, link.ClientOptions(drpc.Node, "game", false), f.Server.Codec)
+	f.down, err = link.OpenGates(f.ctx, f.Members, f.Locator, link.Options{
+		ID: "game", Direction: oneway.NodeToGate, Codec: f.Server.Codec, Connections: f.Connections,
+	}, commands.Client)
 	check(t, err)
 	t.Cleanup(func() { f.down.Close() })
 	f.dialer = client.New(f.ctx, client.Options{Protocol: f.Server.Protocol, Codec: f.Server.Codec, DialTimeout: time.Second, WriteTimeout: time.Second, CloseTimeout: time.Second})
@@ -131,43 +135,19 @@ func (f *fixture) owner(t *testing.T, uid int64, want string) {
 
 type trace struct {
 	cid, uid int64
-	event    drpc.Event
+	event    oneway.Event
 	seq      int32
 	body     string
 }
 
-type observer struct {
-	drpc.NodeProvider
-	records chan trace
-	resume  chan struct{}
-	codec   *packet.Codec
-}
-
-func (o *observer) Trigger(_ context.Context, gid string, cid, uid int64, e drpc.Event) error {
-	o.records <- trace{cid, uid, e, 0, gid}
-	if e == drpc.Disconnected {
-		<-o.resume
-	}
-	return nil
-}
-func (o *observer) Deliver(_ context.Context, gid, nid string, cid, uid int64, b *buffer.Buffer) error {
-	defer b.Release()
-	route, seq, body, err := o.codec.ExtractMessage(b)
-	if err != nil || route != 70001 || gid != "gate" || nid != "" {
-		return transport.ErrInvalidMessage
-	}
-	o.records <- trace{cid, uid, 0, seq, string(body)}
-	return nil
-}
-
-func (f *fixture) node(t *testing.T, m *registry.ServiceInstance) {
+func (f *fixture) node(t *testing.T, m *membership.Member) {
 	t.Helper()
 	m.ID, m.Name, m.Kind, m.Alias = "n", "node", "node", "game"
-	check(t, f.Registry.Register(f.ctx, m))
+	check(t, f.Members.Register(f.ctx, m))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if err := f.Registry.Deregister(ctx, m); err != nil {
+		if err := f.Members.Deregister(ctx, m); err != nil {
 			t.Error(err)
 		}
 	})
@@ -176,34 +156,52 @@ func (f *fixture) node(t *testing.T, m *registry.ServiceInstance) {
 // 同一 CID 的连接和上行共用选路。远端断开处理阻塞不应拖住本地关闭。
 func TestGateEventsAndDelivery(t *testing.T) {
 	f := setup(t)
-	o := &observer{records: make(chan trace, 16), resume: make(chan struct{}), codec: f.Server.Codec}
-	s, err := drpc.ListenNode("127.0.0.1:0", drpc.QueueOptions{}, o)
+	records, resume := make(chan trace, 16), make(chan struct{})
+	receive := func(source string, dir oneway.Direction, frame oneway.Frame) {
+		if source != f.ID || dir != oneway.GateToNode {
+			t.Errorf("上行身份或方向错误 %s %s", source, dir)
+		}
+		if frame.Cmd == oneway.Trigger {
+			records <- trace{frame.CID, frame.UID, frame.Event, 0, source}
+			if frame.Event == oneway.Disconnected {
+				<-resume
+			}
+			return
+		}
+		defer frame.Body.Release()
+		if frame.Cmd != oneway.Uplink || frame.Route != 70001 {
+			t.Errorf("上行命令或路由错误 %d %d", frame.Cmd, frame.Route)
+		}
+		records <- trace{frame.CID, frame.UID, 0, frame.Seq, string(frame.Body.Bytes())}
+	}
+	s, err := oneway.Prepare("127.0.0.1:0", "n", oneway.NodeReceiver, f.Server.Codec, receive)
 	check(t, err)
-	t.Cleanup(func() { close(o.resume); s.Close() })
-	f.node(t, &registry.ServiceInstance{Endpoint: s.Endpoint(), State: "work", Routes: []registry.Route{{ID: 70001, Stateful: true}, {ID: 2, Internal: true}}, Events: []int{1, 2, 3}})
+	s.Start()
+	t.Cleanup(func() { close(resume); check(t, s.Close()) })
+	f.node(t, &membership.Member{Endpoint: s.Endpoint(), State: "work", Routes: []membership.Route{{ID: 70001, Stateful: true}, {ID: 2, Internal: true}}, Events: []int{1, 2, 3}})
 	check(t, f.Locator.BindNode(f.ctx, 42, "game", "n"))
 	f.start(t)
-	check(t, f.down.SetState(f.ctx, f.ID, drpc.Busy))
-	if state, err := f.down.GetState(f.ctx, f.ID); err != nil || state != drpc.Busy {
-		t.Fatal(state, err)
-	}
+	check(t, f.g.register(f.ctx, membership.Busy))
 	c, raw := f.dial(t, nil)
 	id := raw.ID()
 	want := func(rec trace) {
 		t.Helper()
-		if got := wait(t, o.records); got != rec {
+		if got := wait(t, records); got != rec {
 			t.Fatalf("收到 %+v，期望 %+v", got, rec)
 		}
 	}
 	check(t, f.down.BindGate(f.ctx, f.ID, id, 42))
-	want(trace{id, 0, drpc.Connected, 0, f.ID})
-	want(trace{id, 42, drpc.Reconnected, 0, f.ID})
-	target := link.Target{Kind: drpc.User, ID: 42}
-	if ip, err := f.down.GetIP(f.ctx, target); err != nil || ip != "127.0.0.1" {
-		t.Fatal(ip, err)
+	want(trace{id, 0, oneway.Connected, 0, f.ID})
+	want(trace{id, 42, oneway.Reconnected, 0, f.ID})
+	target := link.Target{Kind: oneway.User, ID: 42}
+	if host, _, err := net.SplitHostPort(raw.RemoteAddr().String()); err != nil || host != "127.0.0.1" {
+		t.Fatal(host, err)
 	}
-	if n, err := f.down.Stat(f.ctx, drpc.User); err != nil || n != 1 {
-		t.Fatal(n, err)
+	if online, err := f.down.IsOnline(f.ctx, target); err != nil || !online {
+		t.Fatal(online, err)
+	}
+	if f.g.ConnectionCount() != 1 || f.g.BoundUserCount() != 1 {
+		t.Fatal("未计入本地连接及绑定 UID")
 	}
 	for i := range 4 {
 		check(t, c.Send(client.Message{Route: 70001, Seq: int32(i + 1), Data: []byte("业务正文")}))
@@ -216,17 +214,19 @@ func TestGateEventsAndDelivery(t *testing.T) {
 	if wait(t, f.failures) != "route" || wait(t, f.failures) != "delivery" {
 		t.Fatal("失败分类不符")
 	}
-	check(t, f.down.Disconnect(f.ctx, target, false))
-	want(trace{id, 42, drpc.Disconnected, 0, f.ID})
+	check(t, f.g.Disconnect(id))
+	want(trace{id, 42, oneway.Disconnected, 0, f.ID})
 	wait(t, c.Done())
-	if f.g.ConnectionCount() != 0 {
-		t.Fatal("物理计数未释放")
+	if f.g.ConnectionCount() != 0 || f.g.BoundUserCount() != 0 {
+		t.Fatal("本地连接或绑定 UID 未释放")
 	}
 	f.owner(t, 42, "")
 	done := make(chan error, 1)
 	go func() { done <- f.g.Close() }()
 	check(t, wait(t, done))
-	if _, err := f.g.nodes.GetState(f.ctx, "n"); !errors.Is(err, net.ErrClosed) {
+	late, err := (link.Message{Route: 70001, Data: []byte("late")}).Pack(f.Server.Codec)
+	check(t, err)
+	if err := f.g.nodes.Deliver(f.ctx, id, 42, 70001, late); !errors.Is(err, net.ErrClosed) {
 		t.Fatal(err)
 	}
 }
@@ -314,11 +314,8 @@ func TestGateConcurrentClose(t *testing.T) {
 		go func() { done <- f.g.Close() }()
 	}
 	wait(t, entered)
-	if state, err := f.down.GetState(f.ctx, f.ID); err != nil || state != drpc.Hang {
-		t.Fatal(state, err)
-	}
-	if err := f.down.SetState(f.ctx, f.ID, drpc.Work); err == nil {
-		t.Fatal("已关闭准入仍接受 Work")
+	if state := f.g.current(); state != membership.Hang {
+		t.Fatal(state)
 	}
 	if _, err := f.g.RetainUserBinding(42); !errors.Is(err, net.ErrClosed) {
 		t.Fatal(err)
@@ -332,7 +329,7 @@ func TestGateConcurrentClose(t *testing.T) {
 	}
 	f.owner(t, 42, "")
 	check(t, f.down.Close())
-	members, err := f.Registry.Services(f.ctx, "gate")
+	members, err := f.Members.Services(f.ctx, "gate")
 	if err != nil || len(members) != 0 {
 		t.Fatal(members, err)
 	}
@@ -354,12 +351,12 @@ func TestGateRetryDeregister(t *testing.T) {
 	if err := g.Shutdown(stopped); !errors.Is(err, ErrDeregistrationPending) || !errors.Is(err, context.Canceled) {
 		t.Fatal("未报告注销尚未确认", err)
 	}
-	if g.current() != drpc.Shut {
+	if g.current() != membership.Shut {
 		t.Fatal("注销失败阻断物理接入关闭")
 	}
-	members, err := f.Registry.Services(f.ctx, "gate")
+	members, err := f.Members.Services(f.ctx, "gate")
 	check(t, err)
-	if len(members) != 1 || members[0].State != drpc.Work.String() {
+	if len(members) != 1 || members[0].State != membership.Work.String() {
 		t.Fatal("未复现 Hang 失败且登记仍存在", members)
 	}
 	if err := g.Shutdown(stopped); !errors.Is(err, ErrDeregistrationPending) {
@@ -368,10 +365,32 @@ func TestGateRetryDeregister(t *testing.T) {
 	if err := g.Close(); errors.Is(err, ErrDeregistrationPending) || !errors.Is(err, context.Canceled) {
 		t.Fatal("补注销成功后必须保留首次 Hang 诊断", err)
 	}
-	members, err = f.Registry.Services(f.ctx, "gate")
+	members, err = f.Members.Services(f.ctx, "gate")
 	check(t, err)
 	if len(members) != 0 {
 		t.Fatal("补注销仍残留 Gate", members)
+	}
+}
+
+// 受管入口准备冲突时，回滚只释放本次监听，不能发起独立注销。
+func TestManagedGatePrepareRollback(t *testing.T) {
+	f := setup(t)
+	directory := discovery.NewServiceDirectory()
+	check(t, directory.Replace(nil))
+	members := membership.Managed(directory, nil)
+	defer members.Close()
+	f.Members = members
+	entry := membership.Member{ID: f.ID, Kind: "gate"}
+	check(t, members.Prepare(entry, nil))
+	conflict := members.Prepare(entry, nil)
+	g := New(f.Options)
+	if err := g.Start(f.ctx); err == nil || conflict == nil || err.Error() != conflict.Error() {
+		t.Fatalf("准备失败应只报告原冲突 %v，实际 %v", conflict, err)
+	}
+	for _, addr := range []string{g.member.Listeners["gate.websocket"], g.listener.Addr()} {
+		ln, err := net.Listen("tcp", addr)
+		check(t, err)
+		check(t, ln.Close())
 	}
 }
 
@@ -385,22 +404,27 @@ func TestGateRollback(t *testing.T) {
 	if err = g.Start(f.ctx); err == nil {
 		t.Fatal("占用的接入端口仍启动成功")
 	}
-	rpc, err := net.Listen("tcp", g.rpc.Addr())
+	ln, err := net.Listen("tcp", g.listener.Addr())
 	check(t, err)
-	rpc.Close()
+	check(t, ln.Close())
 	check(t, reserved.Close())
 	check(t, g.Start(f.ctx))
 	check(t, g.Close())
 }
 
-// Node 接受 TCP 后不回握手。关闭必须唤醒上行读回调，并回收仍由池持有的拨号。
+// 用正式握手读取请求，故意不把应答交给发送端，维持未完成的冷建连。
+type silentHandshake struct{ net.Conn }
+
+func (silentHandshake) Write(p []byte) (int, error) { return len(p), nil }
+
+// 首条请求已接纳但握手未完成。下一条请求仍可被本地拒绝，关闭后应独立核算已接纳帧。
 func TestGateCloseDuringUplink(t *testing.T) {
 	f := setup(t)
 	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	check(t, err)
 	defer l.Close()
 	f.Connections = 1
-	f.node(t, &registry.ServiceInstance{Endpoint: "drpc://" + l.Addr().String(), State: "work", Routes: []registry.Route{{ID: 7}}})
+	f.node(t, &membership.Member{Endpoint: "oneway://" + l.Addr().String(), State: "work", Routes: []membership.Route{{ID: 7}}})
 	f.start(t)
 	c, raw := f.dial(t, nil)
 	check(t, c.Send(client.Message{Route: 7}))
@@ -409,21 +433,23 @@ func TestGateCloseDuringUplink(t *testing.T) {
 	check(t, err)
 	defer peer.Close()
 	check(t, peer.SetDeadline(time.Now().Add(2*time.Second)))
-	r := bufio.NewReader(peer)
-	frame, err := drpc.Read(r)
+	source, dir, err := oneway.ServerHandshake(f.ctx, silentHandshake{peer}, oneway.NodeReceiver, "n")
 	check(t, err)
-	frame.Body.Release()
-	if frame.Command != drpc.Handshake {
-		t.Fatal(frame.Command)
+	if source != f.ID || dir != oneway.GateToNode {
+		t.Fatalf("握手来源或方向错误 %s %s", source, dir)
+	}
+	check(t, c.Send(client.Message{Route: 999}))
+	if got := wait(t, f.failures); got != "route" {
+		t.Fatal("握手中仍应处理后续上行", got)
 	}
 	done := make(chan error, 1)
 	go func() { done <- f.g.Close() }()
-	if _, err = r.ReadByte(); !errors.Is(err, io.EOF) {
+	if _, err = peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatal("拨号未随 Gate 关闭退出", err)
 	}
 	check(t, wait(t, done))
 	wait(t, raw.Done())
-	if wait(t, f.failures) != "shutdown" {
-		t.Fatal("未记录本地关闭拒绝")
+	if got := wait(t, f.failures); got != "send_discarded" || len(f.failures) != 0 {
+		t.Fatal("未写出的已接纳帧应只结算一次", got)
 	}
 }

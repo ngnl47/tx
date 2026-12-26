@@ -32,17 +32,18 @@
 ## 当前传输与实体运行时边界
 
 - 活动示例为 txgame/txclient；txgameslg/txclientslg 已退役，仅保留历史记录。tx 不反向引用示例工程。
-- 需要 Node 的服务在自身声明中选用 CModNode，由各服务实例独立装配。组合与拆分部署都经过 tx 的通信内核。Login 只挂 HTTP，Gate 不创建隐藏 Node。
-- tx 内部集群与传输包负责 Gate 收发、Registry/Locator、Node Route 和原生 Actor 邮箱。tx 的 `modules/actor/{call,lifecycle,location}` 只补 Call 完成、原生创建/显式销毁与正常退出确认；不恢复旧 Slot、actorhost、PlacementQuery 或 NATS 归属控制面。
-- 原子首次绑定返回获胜 NID；不按成员变化重新散列已有 UID。旧 NID 摘除且存在正常退出确认后才条件清理绑定，不因失联自动接管。发送前有限重定位，发送后不重投。
+- 各服务实例按[通信装配契约](docs/api-reference.md#actor-communication)独立声明能力，组合与拆分部署保持一致。`actor-runtime` 负责本地执行，`entity-host` 声明实体承载资格，管理本实例的条件绑定与正常退出确认。两者都不隐含单向监听。
+- 仅发送定向 Tell 用 `cmod.Require("oneway")`。接收 Actor 上行和 Tell 用 `server.OneWayOptions{ReceiveActors: true}`，同时直接声明 `actor-runtime`、`locator`、`entity-host`。Gate 单独准备接入，分别借用 OneWay 和 Locator，无需 ActorRuntime。
+- Discovery 负责实例登记和成员目录，Registry 留在发现层内部。Locator 负责实体归属与路由缓存。不恢复旧 Slot、actorhost、PlacementQuery 或 NATS 归属控制面。
+- 原子首次绑定返回获胜实例 ID，不按成员变化重新散列已有 UID。仅在有效目录已无旧实例且有其正常退出证明时，才按旧值清理遗留归属。不因失联自动接管。发送前有限重定位，发送后不重投。
 - 普通 Tell 在停服时允许丢弃尚未开始的消息；已开始 Handler、已接纳 Procedure 和待写数据完成排水。接入/关闭确认、SID/Ack、短断回放与 JetStream 完成语义独立保留。
-- 客户端复用 BindActor/Context.Next，不保留通用空闲超时及逐消息 pending。Role 按需创建并驻留至 Node 关闭，内部调用结束不自动回收，Gate 不向 Game 发送 SID 结束回收通知；Room 按对局结束显式销毁；本地旧激活句柄不指向下一代。
+- Actor 上行按静态路由准入，混合入口保留有序 Router，不保留通用空闲超时及逐消息 pending。Role 按需创建并驻留至所属 ActorRuntime 关闭，内部调用结束不自动回收，Gate 不向 Game 发送 SID 结束回收通知。Room 按对局结束显式销毁，本地旧激活句柄不指向下一代。
 - Actor 与业务实例生命周期独立。Room 业务截止与 Tick、状态和持久化由应用所有者管理，通信 Actor 卸载不销毁业务实例；不恢复复杂 Closing 状态机。
 - 同机与跨机使用同一套业务流程，不因碰巧同机直接修改其他实体。Procedure、EntityCache、WriteBack 保持现有事务和存储边界，容量分配策略后置。
 
 ## 运行身份与发号
 
-- InstanceID 每次启动生成 AppID-UUID；组合服务共享进程身份，各 Node 使用服务级 NID。成员登记使用租约，UID 绑定由 Locator 管理，两者不互相替代。
+- 组合部署共享进程身份，每个服务实例每次启动独立生成实例 ID。实例 ID 按完整值比较，不解析前缀推断服务或通信能力。成员登记使用租约，UID 绑定由 Locator 管理，两者不互相替代。
 - Login 取 TicketOrder，Gate 选角后取 SessionID，分别声明 CModSessionID。每次独立 Put，以 revision 发号，保持 `0 < id <= 2^53-1`；失败允许空号，不增加号段、预取或自动重试。
 - 发号键保持 `TrimSuffix(Prefix, "/instances") + "-session-ids/issuer"`，不挂成员租约，不进入成员 Watch。关闭时先停止借用者再关闭共享 etcd 客户端。
 - 恢复 etcd 快照须保证 revision 高于有效票据/会话的历史发号上界，否则先结束旧会话和票据；不能以删除键重置安全边界。
@@ -50,7 +51,7 @@
 
 ## 高频计算扩展
 
-- 扩展服务不限定 Actor/NATS：Battle 等无实体状态的高频计算服务使用普通 gRPC，Game、SLGWorld、FightRoom 或 Agent 命令适配直接调用；不绕经 NATS，也不为了调用建立 Actor。复用共享 RPC Host 与已有服务发现扩展点。
+- Battle 等无实体状态的高频计算服务使用普通 gRPC，Game、SLGWorld、FightRoom 或 Agent 命令适配直接调用，不绕经 NATS，也不为了调用建立 Actor。业务 Unary 宿主与定向客户端由服务实例按需独立装配，复用 Discovery 目录。运维 Control RPC 保持独立。
 - 客户端调用计算能力保留入口认证和既有下行契约；纯计算结果不等同于邮箱接纳确认。Battle 统一哪些关键计算及前端保留哪些本地计算属于业务侧权衡，不在网络拓扑讨论中扩展。
 
 ## JetStream 任务接线

@@ -49,7 +49,7 @@ Actor 已接纳异步事务 → Stop → Hang，等待已开工 Actor
 
 [内部 Node](../../internal/cluster/node/node.go)先关闭本地准入，再公布 Hang。公布失败的错误会由 Quiesce 和 Close 重复返回。[宿主](../../internal/framework/shutdown.go)收到排水错误会保留资源并在事务排水和最终写回前返回。直接把两个返回值接到宿主，会让一次登记失败持续挡住写回。
 
-通过临时 Go overlay 在 [Registry.Register](../../internal/cluster/registry/registry.go) 首次收到 node 的 hang 登记时返回一次 `context.DeadlineExceeded`，后续恢复正常。未修改正式源码，未中断 etcd。
+通过临时 Go overlay 在 [Registry.Register](../../internal/discovery/membership/registry.go) 首次收到 node 的 hang 登记时返回一次 `context.DeadlineExceeded`，后续恢复正常。未修改正式源码，未中断 etcd。
 
 - 直接透传时，连续两次 Stop 都返回该错误，Flush 累计 0 次。此为候选接线反例，正式进程尚未使用新 Node。
 - [测试 CMod](../../tests/kernel_shutdown_test.go)复用 [CModShutdownReporter](../../internal/framework/cmod.go) 汇总已发生的登记和关闭错误。仍等待本地 Close，绑定释放失败或等待期限错误照常阻断排水。首次 Stop 同时带回登记错误与 WRONGTYPE，Flush 已执行一次。解除快照和确认故障后，退出记录与最终写回均通过核对，Stop 仍带回原登记错误。故障注入的普通和 race 各通过一次，单列于回归总数之外。

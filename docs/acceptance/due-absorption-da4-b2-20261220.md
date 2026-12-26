@@ -30,8 +30,8 @@ Redis 首次绑定 → Lua 返回实际宿主 → 只有获胜写入发布事件
 旧成员摘除 + 正常退出确认 → 调用方授权清理 → 按旧 NID 条件解绑
 ~~~
 
-- [Registry](../../internal/cluster/registry/registry.go)使用独立的 etcd 客户端。保留 15 秒租约、5 秒拨号和 3 秒内部操作时限。[成员观察](../../internal/cluster/registry/watch.go)按服务共享一条 Watch。首次 Next 读当前名单，后续合并未消费的变化，观察者只拿快照副本。断流或压缩时重新获取快照，定期对账从新修订接续。重建期间 Services 直接查 etcd。
-- [续租与注销](../../internal/cluster/registry/registrar.go)按成员串行。注销先取消该成员的续租与重建，再等待退出。删除和撤租共用调用方期限，任一路确认即可，均失败时保留两项错误。后续 Gate、Node 仍须保留注销错误至宿主收尾。
+- [Registry](../../internal/discovery/membership/registry.go)使用独立的 etcd 客户端。保留 15 秒租约、5 秒拨号和 3 秒内部操作时限。[成员观察](../../internal/discovery/membership/watch.go)按服务共享一条 Watch。首次 Next 读当前名单，后续合并未消费的变化，观察者只拿快照副本。断流或压缩时重新获取快照，定期对账从新修订接续。重建期间 Services 直接查 etcd。
+- [续租与注销](../../internal/discovery/membership/registrar.go)按成员串行。注销先取消该成员的续租与重建，再等待退出。删除和撤租共用调用方期限，任一路确认即可，均失败时保留两项错误。后续 Gate、Node 仍须保留注销错误至宿主收尾。
 - [Locator](../../internal/cluster/locator/locator.go)借用 Redis 客户端，频道的 DB 来自该客户端。保留键空间、事件 JSON、显式覆盖、[首次绑定 Lua](../../internal/cluster/locator/bind_node_if_absent.lua)及按当前宿主比较删除。首次绑定脚本与原仓逐字节一致。广播失败不撤销已完成的写入。正常退出事实仍由 [location](../../modules/actor/location/location.go) 判断。
 - 两种 Watch 的调用上下文只约束建立过程。原 [NodeLinker](../../../due-for-tx/internal/link/node.go) 和 [Mesh](../../../due-for-tx/transport/grpc/internal/client/builder.go) 建立后立即取消该上下文。订阅由 Stop 或所属资源关闭结束。[Redis 订阅](../../internal/cluster/locator/watch.go)按种类组合共享，最后一名观察者退出或根上下文取消时关闭当前 PubSub，唤醒阻塞的 Receive。后续宿主须先等 Locator 退出再关闭借出的 Redis 客户端。
 
@@ -53,7 +53,7 @@ go vet -mod=readonly ./internal/transport/... ./internal/cluster/... ./protocol/
 | --- | --- |
 | 普通和 race | 各 50 项顶层测试通过，无跳过。端点 1、网络 8、握手 12、Registry 5、Locator 5、B1 和原 protocol 19 |
 | [网络回归](../../internal/transport/network/network_test.go) | 真实 TCP、WS、KCP 按序收发与心跳，WS Origin、超限拒绝和未升级 HTTP 关闭，KCP 握手和双向加密，监听失败回滚，授权超时。net.Pipe 与可控时钟验证满队列超时、取消、阻塞写入、排水和断开顺序 |
-| [端点](../../internal/transport/endpoint_test.go)与 [etcd](../../internal/cluster/registry/registry_test.go) | 实际端口在关闭前不可抢占，关闭后可重绑。DRPC 地址随快照读回。断线期间 A 注销、B 上线、C 状态改变，恢复首份名单与独立读回一致，保留历史时恢复 Range 为 0 次，压缩时为 1 次。随后继续收到更新 |
+| [端点](../../internal/transport/endpoint_test.go)与 [etcd](../../internal/discovery/membership/registry_test.go) | 实际端口在关闭前不可抢占，关闭后可重绑。DRPC 地址随快照读回。断线期间 A 注销、B 上线、C 状态改变，恢复首份名单与独立读回一致，保留历史时恢复 Range 为 0 次，压缩时为 1 次。随后继续收到更新 |
 | 注销与失租 | 单独阻断删除或撤租仍可确认。双阻断约 501～502 ms 返回超时，原键随后随租约到期消失。迁入初版重建持锁令 500 ms 注销期限耗尽，TestDeregisterDuringRenewal 先失败，改为先取消成员任务后通过。最终两次注销用时约 7.1 和 5.8 ms，限本次注入场景 |
 | [首次绑定](../../internal/cluster/locator/bind_node_test.go)与 [订阅关闭](../../internal/cluster/locator/watcher_close_test.go) | 16 个并发调用方得到同一宿主。独立订阅验证首次写入只发布一次，旧宿主迟到解绑不删除新记录且不误发事件。验证命名空间、最大 int64 UID、共享订阅、阻塞 Next、重连后关闭和外部客户端仍可用 |
 | 重复回归 | 网络和 Locator 乱序 race 各 10 轮，Registry 共享观察与重建注销竞争乱序 race 各 3 轮 |

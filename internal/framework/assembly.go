@@ -129,6 +129,11 @@ func (server *Server) configureInstances(ctx context.Context, plan *assemblyPlan
 				return fmt.Errorf("framework: CMod config provider changed app ID from %q to %q for %q", base.AppID, cfg.AppID, name)
 			}
 		}
+		id, err := discovery.NewInstanceID(cfg.AppID)
+		if err != nil {
+			return fmt.Errorf("framework: 为服务 %q 创建实例身份: %w", name, err)
+		}
+		inst.name, inst.id = name, id
 		inst.config = cfg.clone()
 		if i == 0 {
 			process.Log = cfg.Log

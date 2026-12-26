@@ -2,8 +2,12 @@ package msgq
 
 import (
 	"context"
+	"log/slog"
 
+	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/modules/discovery"
+	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
+	"google.golang.org/grpc/status"
 )
 
 // TerminateLogicalSession 按既有角色归属撤销指定 SID，离线退出不会建立邮箱。
@@ -51,11 +55,14 @@ func (r *SessionControlRouter) TerminateLogicalSession(ctx context.Context, role
 	if !available || instance.Status != discovery.StatusRunning || !providesService(instance, r.serviceName) {
 		return ErrRouteUnavailable
 	}
-	client, err := r.connection(ctx, instance)
-	if err != nil {
-		return err
+	// 目录只核对服务资格。按归属 ID 定向，不借用地址，也不在此重复写入目标元数据。
+	client := msgqpb.NewSessionControlServiceClient(r.client.Target(binding.InstanceID))
+	_, err = client.TerminateLogicalSession(ctx, &msgqpb.LogicalSessionRequest{RoleId: roleID, SessionId: sessionID})
+	if txlog.Default().Enabled(ctx, slog.LevelDebug) {
+		txlog.DebugContext(ctx, "msgq terminate session RPC returned", "targetInstanceID", binding.InstanceID,
+			"roleID", roleID, "sessionID", sessionID, "grpcCode", status.Code(err).String(), "callerErr", ctx.Err())
 	}
-	return client.TerminateLogicalSession(ctx, roleID, sessionID)
+	return mailboxClientError(err)
 }
 
 // InspectSession 只读权威许可，不因查询建立角色归属。

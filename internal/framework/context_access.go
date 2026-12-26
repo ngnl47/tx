@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/ngnl47/tx/change"
-	"github.com/ngnl47/tx/internal/transport/mesh"
+	"github.com/ngnl47/tx/internal/discovery/membership"
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/meta"
 	"github.com/ngnl47/tx/modules/discovery"
@@ -16,7 +16,6 @@ import (
 	txgoredis "github.com/ngnl47/tx/storage/redis/goredis"
 	redis "github.com/redis/go-redis/v9"
 	mongodriver "go.mongodb.org/mongo-driver/mongo"
-	"google.golang.org/grpc"
 )
 
 var (
@@ -24,7 +23,7 @@ var (
 	_ Storage                  = storageAccess{}
 	_ ModeStorage              = modeStorageAccess{}
 	_ txrpc.Registrar          = rpcAccess{}
-	_ discovery.Directory      = directoryAccess{}
+	_ InstanceDirectory        = directoryAccess{}
 	_ txn.Executor             = transactionAccess{}
 	_ Advanced                 = advancedAccess{}
 	_ txgoredis.ClientProvider = redisClientsAccess{}
@@ -185,25 +184,14 @@ func (writer modeChangeWriter) ApplyChangesWithOptions(ctx context.Context, spec
 
 type readOnlyContext struct{ context.Context }
 
-type rpcAccess struct {
-	runtime  *runtime
-	provider *runtimeAccess
-}
-
-func (access rpcAccess) Register(register func(grpc.ServiceRegistrar) error) error {
-	if access.provider == nil || register == nil {
-		return access.runtime.rpc.Register(register)
-	}
-	return access.runtime.rpc.Register(func(r grpc.ServiceRegistrar) error {
-		return register(mesh.BindRegistrar(r, access.provider.bindIncoming))
-	})
-}
-
-func (access rpcAccess) Endpoint() string {
-	return access.runtime.rpc.Endpoint()
-}
+// 服务只能登记方法和读取监听地址，宿主保留启动与关闭权。
+type rpcAccess struct{ txrpc.Registrar }
 
 type directoryAccess struct{ directory *discovery.ServiceDirectory }
+
+func (access directoryAccess) EntityTargets(ctx context.Context, service, owner string) ([]*membership.Member, error) {
+	return access.directory.EntityTargets(ctx, service, owner)
+}
 
 func (access directoryAccess) NextInstance(service string) (discovery.Instance, bool) {
 	return access.directory.NextInstance(service)
@@ -219,14 +207,6 @@ func (access directoryAccess) LookupInstance(id string) (discovery.Instance, boo
 
 func (access directoryAccess) LookupRouteInstance(id string) (discovery.RouteInstance, bool) {
 	return access.directory.LookupRouteInstance(id)
-}
-
-func (access directoryAccess) Changes() <-chan struct{} {
-	return access.directory.Changes()
-}
-
-func (access directoryAccess) IsRetired(id, endpoint string) bool {
-	return access.directory.IsRetired(id, endpoint)
 }
 
 type transactionAccess struct{ runtime *instanceRuntime }

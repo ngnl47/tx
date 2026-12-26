@@ -13,10 +13,13 @@ import (
 )
 
 const (
-	sizeBytes    = 4
-	prefixBytes  = sizeBytes + 1
-	handshakeBit = 1
-	heartbeatBit = 1 << 7
+	sizeBytes        = 4
+	prefixBytes      = sizeBytes + 1
+	handshakeBit     = 1
+	heartbeatBit     = 1 << 7
+	clientFieldBytes = 4
+	// ClientHeaderBytes 是 NewClientCodec 的业务帧头长度，包含四字节长度本身。
+	ClientHeaderBytes = prefixBytes + 2*clientFieldBytes
 	// ReadHeadroom 供上行传输追加外层包头，不能算入客户端包长。
 	ReadHeadroom = 32
 )
@@ -48,8 +51,11 @@ type Codec struct {
 
 // NewClientCodec 固定客户端协议的四字节大端 Route 与 Seq，正文上限归各自的运行实例。
 func NewClientCodec(bufferBytes int) (*Codec, error) {
-	return New(Config{Order: binary.BigEndian, RouteBytes: 4, SeqBytes: 4, BufferBytes: bufferBytes})
+	return New(Config{Order: binary.BigEndian, RouteBytes: clientFieldBytes, SeqBytes: clientFieldBytes, BufferBytes: bufferBytes})
 }
+
+// BufferBytes 返回本实例的业务正文上限，不含客户端帧头。
+func (p *Codec) BufferBytes() int { return p.cfg.BufferBytes }
 
 // New 校验完整参数，错误交给装配方处理。这里不读取全局配置。
 func New(cfg Config) (*Codec, error) {
@@ -122,12 +128,17 @@ func (p *Codec) get(src []byte) int32 {
 
 // ExtractRouteSeq 仅检查并读取头部，分段正文无需拼接。
 func (p *Codec) ExtractRouteSeq(frame *buffer.Buffer) (int32, int32, error) {
-	h := frame.Slice(0, p.header)
-	if h == nil || h[sizeBytes]&(handshakeBit|heartbeatBit) != 0 || uint64(p.cfg.Order.Uint32(h)) != uint64(frame.Len()-sizeBytes) {
+	return p.ExtractHeader(frame.Slice(0, p.header), frame.Len())
+}
+
+// ExtractHeader 只借用业务帧头，供接收方在读取正文前核对内外长度。
+// frameBytes 是包含帧头的完整客户端帧长度。
+func (p *Codec) ExtractHeader(h []byte, frameBytes int) (int32, int32, error) {
+	if len(h) < p.header || frameBytes < p.header || h[sizeBytes]&(handshakeBit|heartbeatBit) != 0 || uint64(p.cfg.Order.Uint32(h)) != uint64(frameBytes-sizeBytes) {
 		return 0, 0, transport.ErrInvalidMessage
 	}
 	off := prefixBytes + p.cfg.RouteBytes
-	return p.get(h[prefixBytes:off]), p.get(h[off:]), nil
+	return p.get(h[prefixBytes:off]), p.get(h[off:p.header]), nil
 }
 
 // ExtractMessage 只读借用正文，适用于共享帧。帧释放或移动后借用结束。

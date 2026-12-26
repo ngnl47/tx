@@ -2,6 +2,8 @@
 
 2026-12-15，**[M6 本机阶段收口](#m6-close)，取消 M6-H 本机复验。** [Gate 前置抽样](#m6e6)接入后，[正式九轮](#m6f)指标与 1% Trace 分配增幅中位数分别为 3.60%、8.71%，均在建议预算内。[两批基线波动](#m6g)影响单位 CPU 和响应 P99，保留原预算，交由后续云端容量测试验证。沿用 [S3-C 托管验收](../../txe2e/bench/README.md#s3-c)，[M5-D 平台接入](../../txgame/monitoring/tencent-cloud.md)独立验证。
 
+[GD5-E](IMPLEMENTATION_PLAN.md#gd5-e) 后复用本方案时按当前 Unary 参数启动。下文历史实验中的 Mesh 名称和数值只对应当时的构建。
+
 ## 要回答的问题
 
 同一个诊断构建、同一大厅负载下，开启指标和周期抓取多用多少 CPU、增加多少分配、P99 如何变化？再开启 1% Trace 并实际导出，还有多少增量？以 **Gate 和 Game 合计的单位请求 CPU** 为主，同时保留分进程结果，寻找成本来自哪一端。
@@ -12,24 +14,24 @@
 结算期    最终 Ack → 逐 Gate 核对邮箱 → 许可关闭
 ```
 
-首轮选本机 [managed 大厅](../../txe2e/topologies/lobby.json)，复用逐 Gate 取证和独占数据空间。external 缺少托管端证据，跨机还有独立的[周期采集](../../txe2e/bench/worker.py)，均不混入首轮。[System_Ping](../../txgame/server/services/game/handler/role_system.go) 无数据 I/O，正式窗口不主动发起业务 Mesh Call。结果只适用于这条大厅路径，不能推算登录、跨服业务 RPC、KCP、Fusion 回写或集群容量。
+首轮选本机 [managed 大厅](../../txe2e/topologies/lobby.json)，复用逐 Gate 取证和独占数据空间。external 缺少托管端证据，跨机还有独立的[周期采集](../../txe2e/bench/worker.py)，均不混入首轮。[System_Ping](../../txgame/server/services/game/handler/role_system.go) 无数据 I/O，正式窗口不主动发起业务 Unary Call。结果只适用于这条大厅路径，不能推算登录、跨服业务 RPC、KCP、Fusion 回写或集群容量。
 
 ## 三组只改变观测配置
 
 Gate 和 Game 均保留独立回环 `TX_METRICS_LISTEN`，用于相同的起止快照。Login 三组都只承担准备工作，保持默认观测关闭，资源单列。下表开关同时用于 Gate、Game。
 
-| 组别 | 发布计时、Mesh、Actor | 窗内额外抓取 | Trace |
+| 组别 | 发布计时、Unary、Actor | 窗内额外抓取 | Trace |
 | --- | --- | --- | --- |
 | A 最小取证 | 三项显式关闭 | 无 | 不提供导出地址 |
 | B 指标 | 三项显式开启 | 每进程 15 秒一次 | 不提供导出地址 |
 | C 指标及抽样 | 同 B | 同 B | 新根 1%，本机 OTLP/HTTP Protobuf 接收端 |
 
-- [服务入口](../../txgame/server/cmd/server/options.go)在设置监听地址后默认开启三个开关。A 必须传 `--metrics-publish-timing=false --metrics-mesh=false --metrics-actor=false`。保留 Go、进程、SID、基础发布和 Fusion 固有统计。A 衡量的基线包含这些常驻成本。
+- [服务入口](../../txgame/server/cmd/server/options.go)在设置监听地址后默认开启三个开关。A 必须传 `--metrics-publish-timing=false --metrics-unary=false --metrics-actor=false`。保留 Go、进程、SID、基础发布和 Fusion 固有统计。A 衡量的基线包含这些常驻成本。
 - B 相对 A 包含记录和周期抓取两项成本。C 相对 B 包含抽样判定、Span 处理、排队和发送。C 相对 A 给出整体增量。无法从三组中单独算出一次抓取、某个拦截器或一个 Span 的成本。
 - B、C 从 Start 后 7.5 秒开始，每隔 15 秒抓取一次，至 112.5 秒，每进程 8 次。记录请求起止、状态、响应大小及原始快照。禁止外部重复抓取。周期抓取不能代替最终 Ack 取证。
 - C 给各进程指定独立的 `OTEL_SERVICE_NAME`、本轮回环 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 完整路径及 `OTEL_TRACES_SAMPLER_ARG=0.01`。用同一版本的独立接收端，三组均保持就绪，A、B 预期无上报。接收端与采集进程的资源单列。保留[导出队列、超时和关闭语义](../../txgame/docs/design.md#trace)，不向业务线程施加等待。
-- 核对实际开关与结果。A 的会话发布数应增长，发布耗时 `_count` 不增长，Game 无新增 Ping 协议计时。B、C 的会话发布计时及 `tx_actor_protocol_seconds_count{channel="gate",command="System_Ping"}` 应有增量。没有业务 Mesh 样本时依据启动接线判定开关，不能声称已测得其单次成本。
-- C 按 Span 开始时间排除预热，待服务退出后完成接收端清点。验证来自 Game 的 [`Gate System_Ping → Role.Ping`](../../txgame/server/services/tests/duegame/native_command_test.go) 父子链，分别记录请求批次、Span、唯一根、缺段及导出错误。实收根数除以实发请求仅表示观测到的比例，不能反推出精确抽样率或零丢弃。无有效链、接收端异常或明显偏离配置时先查明原因，不能视为低开销。
+- 核对实际开关与结果。A 的会话发布数应增长，发布耗时 `_count` 不增长，Game 无新增 Ping 协议计时。B、C 的会话发布计时及 `tx_actor_protocol_seconds_count{channel="gate",command="System_Ping"}` 应有增量。没有业务 Unary 样本时依据启动接线判定开关，不能声称已测得其单次成本。
+- C 按 Span 开始时间排除预热，待服务退出后完成接收端清点。验证来自 Game 的 [`Gate System_Ping → Role.Ping`](../../txgame/server/services/tests/gamecluster/native_command_test.go) 父子链，分别记录请求批次、Span、唯一根、缺段及导出错误。实收根数除以实发请求仅表示观测到的比例，不能反推出精确抽样率或零丢弃。无有效链、接收端异常或明显偏离配置时先查明原因，不能视为低开销。
 
 ## 正式负载与顺序
 
@@ -165,7 +167,7 @@ C 对 B 每请求多分配 467.40、462.82、462.71 B，分配次数增量中位
 
 ### 受控测量
 
-在 darwin/amd64、Go 1.27.0、OpenTelemetry Go 1.44.0、`txbench` 标签下，固定 Actor 指标开启。使用 [Game Ping 基准](../../txgame/server/services/tests/duegame/ping_trace_benchmark_test.go)和正式生成分派、BON 编解码及 Handler。网络、原生邮箱与下行发送由内存请求替代。独立进程接收导出数据。[复现命令](../../txgame/server/services/tests/duegame/README.md#ping-trace-alloc)与[原始读数、源码摘要及分配栈](../../txgame/docs/acceptance/evidence/m6c-game-ping-darwin-amd64.json)保留四组及两项批量复核。
+在 darwin/amd64、Go 1.27.0、OpenTelemetry Go 1.44.0、`txbench` 标签下，固定 Actor 指标开启。使用 [Game Ping 基准](../../txgame/server/services/tests/gamecluster/ping_trace_benchmark_test.go)和正式生成分派、BON 编解码及 Handler。网络、原生邮箱与下行发送由内存请求替代。独立进程接收导出数据。[复现命令](../../txgame/server/services/tests/gamecluster/README.md#ping-trace-alloc)与[原始读数、源码摘要及分配栈](../../txgame/docs/acceptance/evidence/m6c-game-ping-darwin-amd64.json)保留四组及两项批量复核。
 
 ```text
 call.Enter → tracing.Root → SDK 作出采样决定
@@ -268,7 +270,7 @@ StartHandler 在当前 ctx 上恢复根 Span
 只做入口选项的隔离对照，先验证 16 B 闭包和 128 B 空父包装的实际可减量，再决定是否改正式路径。保留每次调用独立的参数切片，其大小变化以基准为准。
 
 1. 保持当前实现作对照，分别测复用 Server 选项、仅在 `trace.SpanContextFromContext(ctx).Equal(trace.SpanContext{})` 时省略 `WithNewRoot` 及两者组合。不能只判断 `!sc.IsValid()`。例如仅含有效 TraceID、缺少 SpanID 的上下文整体无效，SDK 仍会复用这个 TraceID。保留原 `ctx` 的取消、期限和业务值。
-2. 复用 [Ping 夹具](../../txgame/server/services/tests/duegame/ping_trace_benchmark_test.go)与[链路回归](../../txgame/server/services/tests/duegame/README.md#trace)。覆盖关闭、未抽中、抽中、外来父链及不完整父标识。核对 Handler 的 Client 来源、写值后的当前 Span、未采样决定传至下游、抽中父子关系和失败收尾。共用 Root 的 [KCP](../../txgame/server/services/pvp/battle.go) 同样保持独立根。
+2. 复用 [Ping 夹具](../../txgame/server/services/tests/gamecluster/ping_trace_benchmark_test.go)与[链路回归](../../txgame/server/services/tests/gamecluster/README.md#trace)。覆盖关闭、未抽中、抽中、外来父链及不完整父标识。核对 Handler 的 Client 来源、写值后的当前 Span、未采样决定传至下游、抽中父子关系和失败收尾。共用 Root 的 [KCP](../../txgame/server/services/pvp/battle.go) 同样保持独立根。
 3. 通过普通与 race 回归后，用相同条件的非 race 基准对比分配字节、次数和耗时，再用 1% 导出组检查净收益。夹具绕过原生邮箱，不能据此宣布九轮达标。CPU 与响应 P99 的基线波动另行复核。
 
 <a id="m6e1"></a>
@@ -296,7 +298,7 @@ StartHandler 在当前 ctx 上恢复根 Span
 
 ### 同条件实测
 
-使用[临时 overlay 及复现命令](../../txgame/server/services/tests/duegame/README.md#m6e1)，未替换正式文件。沿用 [M6-C](#m6c) 的平台、Go、OTel、txbench 和 Actor 指标配置。每项 100,000 次，现状、D、E 的六种执行顺序各一次。下表为 **0% 采样、无导出**时的中位数，每格依次为每请求字节数、分配次数、耗时 ns。关闭 Trace 后四组均为 952 B、12 次。无 overlay 的原始基准另测三次，关闭和未抽中的分配与原始读数一致。
+使用[临时 overlay 及复现命令](../../txgame/server/services/tests/gamecluster/README.md#m6e1)，未替换正式文件。沿用 [M6-C](#m6c) 的平台、Go、OTel、txbench 和 Actor 指标配置。每项 100,000 次，现状、D、E 的六种执行顺序各一次。下表为 **0% 采样、无导出**时的中位数，每格依次为每请求字节数、分配次数、耗时 ns。关闭 Trace 后四组均为 952 B、12 次。无 overlay 的原始基准另测三次，关闭和未抽中的分配与原始读数一致。
 
 | 业务读取方式 | 现状 | D | E |
 | --- | ---: | ---: | ---: |
@@ -327,7 +329,7 @@ StartHandler 在当前 ctx 上恢复根 Span
 <a id="m6e2"></a>
 ## M6-E2 · Gate 前置抽样链路契约
 
-2026-12-15，**优先验证的 E 和对照 D 均通过本机隔离验收。** [临时 overlay](../../txgame/server/services/tests/duegame/README.md#m6e2)复用 E1 的候选，E1 证据列出的 15 个输入文件摘要均未变化。未切换正式实现。
+2026-12-15，**优先验证的 E 和对照 D 均通过本机隔离验收。** [临时 overlay](../../txgame/server/services/tests/gamecluster/README.md#m6e2)复用 E1 的候选，E1 证据列出的 15 个输入文件摘要均未变化。未切换正式实现。
 
 ### 决定由谁持有
 
@@ -340,11 +342,11 @@ WebSocket → Gate → Game 可信入口抽一次 → Role 邮箱
             └─ Fightroom.Enter → 返回调用结果
 ```
 
-[真实业务](../../txgame/server/services/tests/duegame/testdata/m6e2/application_test.go)对两种候选分别走 0% 和 100% 的建角、建房、入房、操作与退出。复用原有存储回读、路由、业务结果和调度断言。命中时按父子 ID 核对 Gate、Role、Mesh 两端与 Fightroom 共五段。未命中时，默认新根全采样，入房链没有启动任何录制，其他独立调用仍可抽样。关闭 Trace 时，保留试验接线的 Ping 跳过抽样和身份构造。
+[真实业务](../../txgame/server/services/tests/gamecluster/testdata/m6e2/application_test.go)对两种候选分别走 0% 和 100% 的建角、建房、入房、操作与退出。复用原有存储回读、路由、业务结果和调度断言。命中时按父子 ID 核对 Gate、Role、Mesh 两端与 Fightroom 共五段。未命中时，默认新根全采样，入房链没有启动任何录制，其他独立调用仍可抽样。关闭 Trace 时，保留试验接线的 Ping 跳过抽样和身份构造。
 
 ### 可控场景与反例
 
-[跨节点探针](../../txgame/server/services/tests/duegame/gate_mesh_trace_test.go)用可控的 Role 和 Fightroom 方法，沿用 WebSocket、生成协议、原生邮箱及回环 gRPC。0% 与 100% 两组分别在同一连接上发两个请求。第一个请求连续调用两次，第二个请求在远端开始执行后取消。两组的 SDK 默认新根策略都与入口决定相反。
+[跨节点探针](../../txgame/server/services/tests/gamecluster/gate_unary_trace_test.go)用可控的 Role 和 Fightroom 方法，沿用 WebSocket、生成协议、原生邮箱及回环 gRPC。0% 与 100% 两组分别在同一连接上发两个请求。第一个请求连续调用两次，第二个请求在远端开始执行后取消。两组的 SDK 默认新根策略都与入口决定相反。
 
 | 检查 | 观察结果 |
 | --- | --- |
@@ -352,7 +354,7 @@ WebSocket → Gate → Game 可信入口抽一次 → Role 邮箱
 | 两次顺序 Call | 写值前后沿用同一身份。PVP 收到的两个 `traceparent` 同 TraceID、不同客户端 SpanID。命中时闭合 8 段，包含两次本地结果交接。 |
 | 第三个 Call 执行中取消 | 远端收到取消，入口按原 CID、Seq 返回一次错误。PVP 进入排水，释放已开始的 Handler 后才完成关闭。命中时闭合 5 段，取消的等待没有结果交接。 |
 | 未命中 | 上述三次 Call 均携带有效的未采样身份，SDK 开始和结束的记录数均为 0。 |
-| [失败注入](../../txgame/server/services/tests/duegame/gate_failure_trace_test.go) | 内存请求覆盖 Next 失败、损坏的 BON 与 Response 失败。回调均仅一次，保留请求和来源。命中时入口只记录错误状态，未携带业务错误描述。提交失败未重发。 |
+| [失败注入](../../txgame/server/services/tests/gamecluster/gate_failure_trace_test.go) | 内存请求覆盖 Next 失败、损坏的 BON 与 Response 失败。回调均仅一次，保留请求和来源。命中时入口只记录错误状态，未携带业务错误描述。提交失败未重发。 |
 
 **反例实测。** 仅在临时副本里将 E 未命中用例的第二次 Call 换成另一个有效、未采样的父链。SDK 仍为 0 个开始、0 个结束，测试因 Role 与接收端 TraceID 不一致而失败。只检查录制数量会漏掉这种错误。
 
@@ -371,7 +373,7 @@ E2 确认两种候选在所测链路上的行为。真实业务的收益与维�
 
 ### 计量边界
 
-[测试与复现方法](../../txgame/server/services/tests/duegame/README.md#m6e3)沿用 E1、E2 的临时接线，未改正式代码。选取两条都会读取上下文的真实路径，按业务单列。两者的请求量相同，仅为控制样本数，不能代表实际流量比例。
+[测试与复现方法](../../txgame/server/services/tests/gamecluster/README.md#m6e3)沿用 E1、E2 的临时接线，未改正式代码。选取两条都会读取上下文的真实路径，按业务单列。两者的请求量相同，仅为控制样本数，不能代表实际流量比例。
 
 ```text
 WebSocket → Gate → Game 可信入口 → Role 邮箱 → beginOperation
@@ -425,7 +427,7 @@ WebSocket → Gate → Game 可信入口 → Role 邮箱 → beginOperation
 
 ### 同路径对照
 
-[隔离夹具和复现方法](../../txgame/server/services/tests/duegame/README.md#m6e4)复用 E3 的业务装配，跳过背包。准备中的房间每次查询都经过一次回环 gRPC。Actor 与 Mesh 的 Prometheus 指标始终开启。Off 不装 Trace，Zero 和 One 都安装 D、SDK、W3C、两端 otelgrpc 和真实 OTLP/HTTP 导出器，入口分别按 0% 和 1% 抽样。未命中时业务读取上下文会触发 SDK 发号，跨进程身份仍需传播。
+[隔离夹具和复现方法](../../txgame/server/services/tests/gamecluster/README.md#m6e4)复用 E3 的业务装配，跳过背包。准备中的房间每次查询都经过一次回环 gRPC。Actor 与 Mesh 的 Prometheus 指标始终开启。Off 不装 Trace，Zero 和 One 都安装 D、SDK、W3C、两端 otelgrpc 和真实 OTLP/HTTP 导出器，入口分别按 0% 和 1% 抽样。未命中时业务读取上下文会触发 SDK 发号，跨进程身份仍需传播。
 
 ```text
 Gate → Role.CurrentRoom → Redis 房间目录 → Membership 客户端
@@ -446,7 +448,7 @@ Gate → Role.CurrentRoom → Redis 房间目录 → Membership 客户端
 
 ### 未采样时分配在哪里
 
-三组各另取一个 1,536 次的窗口，以 `MemProfileRate=1` 记录分配。逐组做窗尾减窗首，排除剖面写入栈。[归类脚本](../../txgame/server/services/tests/duegame/testdata/m6e4/stacks.py)将每条栈只计一次，先取注入和提取，再归入两端 TagRPC，剩余 gRPC 直接分配只看叶帧。按有符号的 `alloc_space` 求和，各组与同窗 `TotalAlloc` 增量之差均不超过 11 B/请求。对象数与 `MemStats.Mallocs` 口径不同，表中的分配次数用常规轮的后者。
+三组各另取一个 1,536 次的窗口，以 `MemProfileRate=1` 记录分配。逐组做窗尾减窗首，排除剖面写入栈。[归类脚本](../../txgame/server/services/tests/gamecluster/testdata/m6e4/stacks.py)将每条栈只计一次，先取注入和提取，再归入两端 TagRPC，剩余 gRPC 直接分配只看叶帧。按有符号的 `alloc_space` 求和，各组与同窗 `TotalAlloc` 增量之差均不超过 11 B/请求。对象数与 `MemStats.Mallocs` 口径不同，表中的分配次数用常规轮的后者。
 
 | Zero − Off 所在栈 | B/请求 | 本轮所见工作 |
 | --- | ---: | --- |
@@ -489,7 +491,7 @@ One 的剖面窗实收 21 条完整链。与 Zero 相比，W3C、元数据和请
   原生请求    ReplyGate 提交回复，命中时结束入口 Span
 ```
 
-**本轮隔离验证。** 复用 [E2 的入口和构造计数](../../txgame/server/services/tests/duegame/gate_trace_test.go)与 [E3 的建角、入场、回复检查和邮箱屏障](../../txgame/server/services/tests/duegame/testdata/m6e3/business_test.go)。临时 overlay 启用 `txbench`，额外下行开关留空，开启 Actor 和 Mesh 指标。令 D 必定未命中，其他新根默认录制。在同一 WebSocket 连接经 Gate 转发 8 次 `System_Ping`，核对每次 CID、路由、序号和 Pong 的 ProbeID。等待 Role 邮箱屏障后，入口决定 8 次，延迟身份创建 0 次。再发一次 [Bag_Get](../../txgame/server/services/game/handler/role_bag.go)，两项累计变为 9 次和 1 次，验证探针能捕获真实读取。两种业务均未录制 Gate 或 Role 段。回复捕获在 Gate，未测客户端时延。
+**本轮隔离验证。** 复用 [E2 的入口和构造计数](../../txgame/server/services/tests/gamecluster/gate_trace_test.go)与 [E3 的建角、入场、回复检查和邮箱屏障](../../txgame/server/services/tests/gamecluster/testdata/m6e3/business_test.go)。临时 overlay 启用 `txbench`，额外下行开关留空，开启 Actor 和 Mesh 指标。令 D 必定未命中，其他新根默认录制。在同一 WebSocket 连接经 Gate 转发 8 次 `System_Ping`，核对每次 CID、路由、序号和 Pong 的 ProbeID。等待 Role 邮箱屏障后，入口决定 8 次，延迟身份创建 0 次。再发一次 [Bag_Get](../../txgame/server/services/game/handler/role_bag.go)，两项累计变为 9 次和 1 次，验证探针能捕获真实读取。两种业务均未录制 Gate 或 Role 段。回复捕获在 Gate，未测客户端时延。
 
 ### 预算复算
 
@@ -555,7 +557,7 @@ E1 的 `benchmarks.Export` 每项取三轮 B/请求的中位数。Read0 现状�
 
 ### 同机 Ping 对照
 
-[分组读数和制品摘要](../../txgame/docs/acceptance/evidence/m6e6-gate-ping-darwin-amd64.json)使用 darwin/amd64、Go 1.27.0、`CGO_ENABLED=0`、`txbench` 和 Actor 指标。改动前先编译 E1 夹具，15 项原始输入摘要匹配，使用 Current 或 Off。改动后直接编译[正式分派基准](../../txgame/server/services/tests/duegame/ping_trace_benchmark_test.go)，无 overlay。每个窗口单独启动进程，区组间交换两个制品的执行顺序，每个制品先 Read0 再 Read1。关闭及未装导出器的组各六窗，每窗 100,000 次。1% 回环导出各三窗，每窗 240,000 次，每 2,000 次排空，计入开销。
+[分组读数和制品摘要](../../txgame/docs/acceptance/evidence/m6e6-gate-ping-darwin-amd64.json)使用 darwin/amd64、Go 1.27.0、`CGO_ENABLED=0`、`txbench` 和 Actor 指标。改动前先编译 E1 夹具，15 项原始输入摘要匹配，使用 Current 或 Off。改动后直接编译[正式分派基准](../../txgame/server/services/tests/gamecluster/ping_trace_benchmark_test.go)，无 overlay。每个窗口单独启动进程，区组间交换两个制品的执行顺序，每个制品先 Read0 再 Read1。关闭及未装导出器的组各六窗，每窗 100,000 次。1% 回环导出各三窗，每窗 240,000 次，每 2,000 次排空，计入开销。
 
 | 配置 | Read0 改动前 → 后，B/请求 | Read1 改动前 → 后，B/请求 | 改动后分配次数/请求，Read0、Read1 |
 | --- | ---: | ---: | ---: |
@@ -564,14 +566,14 @@ E1 的 `benchmarks.Export` 每项取三轮 B/请求的中位数。Read0 现状�
 | 1%，无导出器 | 1,364 → 1,016 | 1,364 → 1,222 | 13、17 |
 | 1%，OTLP/HTTP | 1,418 → 1,068 | 1,418 → 1,276 | 13、17 |
 
-表中是各列中位数。按区组先相减，1% 回环导出的 Read0 分别省 351、352、349 B/请求，中位数 351 B，Read1 分别省 141、141、144 B/请求，中位数 141 B。两类请求分别减少 7 次和 3 次分配。改动前后各发 144 万次导出组请求，实收 14,515 和 14,894 条完整双段链。两组各 720 批，接收端按 ID 核对根和唯一子段，无缺段、重复根、孤段或接收异常。另用[复现命令](../../txgame/server/services/tests/duegame/README.md#m6e6)独立验证正式制品，实收 14,237 条完整链，Read0 和 Read1 分配中位数分别 1,067 和 1,274 B/请求。该轮单列。上述核对无法排除整链丢失。
+表中是各列中位数。按区组先相减，1% 回环导出的 Read0 分别省 351、352、349 B/请求，中位数 351 B，Read1 分别省 141、141、144 B/请求，中位数 141 B。两类请求分别减少 7 次和 3 次分配。改动前后各发 144 万次导出组请求，实收 14,515 和 14,894 条完整双段链。两组各 720 批，接收端按 ID 核对根和唯一子段，无缺段、重复根、孤段或接收异常。另用[复现命令](../../txgame/server/services/tests/gamecluster/README.md#m6e6)独立验证正式制品，实收 14,237 条完整链，Read0 和 Read1 分配中位数分别 1,067 和 1,274 B/请求。该轮单列。上述核对无法排除整链丢失。
 
 **预算边界。** Read0 三次节省量均高于 [E5](#m6e5) 复算所需的约 325.43 B/请求，Read1 均低于该值。若采用本轮 Read0 配对中位数 351 B 做同样的减法，三组预计增幅为 8.86%、8.43%、8.59%。微基准没有真实网络接入、邮箱和下行，不能据此更新正式九轮判定。实际业务读取率及 Mesh 调用成本仍须按业务单独测量。
 
 ### 回归范围
 
 - [固定 ID 与重新装配](../../txgame/server/internal/telemetry/sampling_test.go)验证 Gate 能与按 ID 抽样得出相反决定，其他根不受影响，SDK 的本地、远端父链继承有效。解除后再登记使用新 Provider。不提供 Gate 策略时由 SDK 直接建根，仍隔离外来父链。
-- [延迟身份及实际入口计数](../../txgame/server/services/tests/duegame/gate_trace_test.go)覆盖指标关闭、并发首次读取、写值、来源、取消与期限，同一条 WS 的 8 次 Ping 不创建身份，随后的背包查询只创建一次。[Mesh](../../txgame/server/services/tests/duegame/gate_mesh_trace_test.go)和[失败测试](../../txgame/server/services/tests/duegame/gate_failure_trace_test.go)覆盖跨邮箱身份、取消排水、投递、解码和响应提交失败。
+- [延迟身份及实际入口计数](../../txgame/server/services/tests/gamecluster/gate_trace_test.go)覆盖指标关闭、并发首次读取、写值、来源、取消与期限，同一条 WS 的 8 次 Ping 不创建身份，随后的背包查询只创建一次。[Mesh](../../txgame/server/services/tests/gamecluster/gate_unary_trace_test.go)和[失败测试](../../txgame/server/services/tests/gamecluster/gate_failure_trace_test.go)覆盖跨邮箱身份、取消排水、投递、解码和响应提交失败。
 - tx 的 Actor 调用、指标及 txgame 的遥测、Gate、Login HTTP、KCP、Mesh 定向普通和 race 通过。E1、E2 契约与 E3、E4 业务短轮普通和 race 通过，相关 go vet 和服务入口编译检查通过。未改 Due、生成分派或压测判定，未重跑正式九轮。
 
 <a id="m6f"></a>

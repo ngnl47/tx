@@ -7,8 +7,7 @@ import (
 	"math/rand/v2"
 
 	"github.com/ngnl47/tx/internal/cluster/link"
-	"github.com/ngnl47/tx/internal/cluster/registry"
-	"github.com/ngnl47/tx/internal/transport/drpc"
+	"github.com/ngnl47/tx/internal/discovery/membership"
 )
 
 // Bindings 借用 Locator 的权威操作；首次绑定必须原子返回获胜 NID。
@@ -19,9 +18,10 @@ type Bindings interface {
 	UnbindNode(context.Context, int64, string, string) error
 }
 
-// Discovery 只查询指定类型的成员，不授予登记、注销或关闭权。
+// Discovery 从同一份有效成员快照读取实体承载资格。已有宿主只要仍登记就必须返回，
+// 即使已停接新请求。仅当宿主缺席或尚未绑定时才提供候选。失效目录必须返回错误。
 type Discovery interface {
-	Services(context.Context, string) ([]*registry.ServiceInstance, error)
+	EntityTargets(ctx context.Context, service, owner string) ([]*membership.Member, error)
 }
 
 // Exits 只读正常退出记录。写入由完成正常收尾的宿主负责。
@@ -29,14 +29,13 @@ type Exits interface {
 	Confirmed(context.Context, string) (bool, error)
 }
 
-// View 借用 Link 的位置与成员缓存，条件解绑同时清理旧位置缓存。
+// View 借用本地位置与成员视图。成员缺席只能说明当前无法投递，不能据此接管。
 type View interface {
 	LocateNode(context.Context, int64, string) (string, error)
 	HasNode(string) bool
-	UnbindNode(context.Context, int64, string, string) error
 }
 
-// Authority 直接向 Locator 和 Registry 核对归属，供登录准备、内部调用等不依赖本地 Node 视图的入口借用。
+// Authority 向 Locator 读取权威归属，向 Discovery 核对宿主资格，不依赖本地通信视图。
 type Authority struct {
 	Bindings  Bindings
 	Discovery Discovery
@@ -52,7 +51,7 @@ func (a Authority) Resolve(ctx context.Context, uid int64, service string, creat
 	if err != nil {
 		return "", err
 	}
-	members, err := a.Discovery.Services(ctx, "node")
+	members, err := a.Discovery.EntityTargets(ctx, service, owner)
 	if err != nil {
 		return "", err
 	}
@@ -81,8 +80,8 @@ func (a Authority) Resolve(ctx context.Context, uid int64, service string, creat
 	return bindFirst(ctx, a.Bindings, members, uid, service)
 }
 
-// Resources 借用共享 CMod 的集群及确认资源，关闭权仍属于提供者。
-// View 由调用方显式提供，可借用本服务的 Node。
+// Resources 借用本实例的成员、定位和确认资源，关闭权仍属于提供者。
+// View 由调用方显式提供。只公布 Unary 的宿主不在单向接收名单中，应按 Discovery 资格使用 Authority。
 type Resources struct {
 	View      View
 	Bindings  Bindings
@@ -97,7 +96,7 @@ func (r Resources) Validate() error {
 	return nil
 }
 
-// Resolve 优先查询本地视图。仅查询时不改写绑定，允许创建时才清理已确认退出的旧归属并竞争首次绑定。
+// Resolve 优先从本地视图寻址。仅查询时不改写绑定，创建或接管必须经权威目录核验。
 func (r Resources) Resolve(ctx context.Context, uid int64, service string, create bool) (string, error) {
 	if r.View == nil {
 		return "", errors.New("actor location: view is not bound")
@@ -106,28 +105,19 @@ func (r Resources) Resolve(ctx context.Context, uid int64, service string, creat
 	if err != nil && !errors.Is(err, link.ErrNotFoundUserLocation) {
 		return "", err
 	}
-	if err == nil {
-		if r.View.HasNode(owner) {
-			return owner, nil
-		}
-		if err := requireExit(ctx, r.Exits, owner); err != nil {
-			return "", err
-		}
-		if !create {
-			return "", link.ErrNotFoundUserLocation
-		}
-		if err := r.View.UnbindNode(ctx, uid, service, owner); err != nil {
-			return "", err
-		}
+	if err == nil && r.View.HasNode(owner) {
+		return owner, nil
 	}
 	if !create {
+		if err == nil {
+			if err := requireExit(ctx, r.Exits, owner); err != nil {
+				return "", err
+			}
+		}
 		return "", link.ErrNotFoundUserLocation
 	}
-	members, err := r.Discovery.Services(ctx, "node")
-	if err != nil {
-		return "", err
-	}
-	owner, err = bindFirst(ctx, r.Bindings, members, uid, service)
+	a := Authority{Bindings: r.Bindings, Discovery: r.Discovery, Exits: r.Exits}
+	owner, err = a.Resolve(ctx, uid, service, true)
 	if err != nil {
 		return "", err
 	}
@@ -148,11 +138,11 @@ func requireExit(ctx context.Context, exits Exits, owner string) error {
 	return ctx.Err()
 }
 
-func isCandidate(member *registry.ServiceInstance, service string) bool {
-	return member.Alias == service && member.State == drpc.Work.String()
+func isCandidate(member *membership.Member, service string) bool {
+	return member.EntityHost && member.Alias == service && member.State == membership.Work.String()
 }
 
-func bindFirst(ctx context.Context, bindings Bindings, members []*registry.ServiceInstance, uid int64, service string) (string, error) {
+func bindFirst(ctx context.Context, bindings Bindings, members []*membership.Member, uid int64, service string) (string, error) {
 	var candidates []string
 	for _, member := range members {
 		if isCandidate(member, service) {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ngnl47/tx/log"
 	"github.com/redis/go-redis/v9"
@@ -46,7 +47,7 @@ var (
 	unbindNode = redis.NewScript(unbindNodeScript)
 )
 
-// Locator 借用宿主的 Redis 客户端，只拥有位置订阅和接收任务。
+// Locator 借用宿主的 Redis 客户端，拥有位置订阅、接收任务和按需路由缓存。
 type Locator struct {
 	client *redis.Client
 	prefix string
@@ -55,6 +56,7 @@ type Locator struct {
 	mu     sync.Mutex
 	groups map[string]*group
 	wg     sync.WaitGroup
+	routes atomic.Pointer[nodeRoutes]
 }
 
 func New(parent context.Context, client *redis.Client, prefix string) *Locator {
@@ -95,6 +97,7 @@ func (l *Locator) BindNode(ctx context.Context, uid int64, name, nid string) err
 	if err := l.client.HSet(ctx, fmt.Sprintf(userNodeKey, l.prefix, uid), name, nid).Err(); err != nil {
 		return err
 	}
+	l.changeNode(routeKey{uid, name}, routeChange{owner: nid}, true)
 	l.broadcast(ctx, BindNode, uid, nid, "node", name)
 	return nil
 }
@@ -102,14 +105,23 @@ func (l *Locator) BindNode(ctx context.Context, uid int64, name, nid string) err
 // BindNodeIfAbsent 只在未绑定时写入，返回 Redis 的实际获胜者。
 // 写入失败可能代表结果未知。此处不判断成员存活或是否允许重新分配。
 func (l *Locator) BindNodeIfAbsent(ctx context.Context, uid int64, name, nid string) (string, error) {
+	owner, _, err := l.ClaimNode(ctx, uid, name, nid)
+	return owner, err
+}
+
+// ClaimNode 复用首次绑定脚本。created 只证明收到应答的这次脚本新建了归属。
+// 客户端重试时可能读到前一次写入的结果，不能据此推断此前有无关系。
+func (l *Locator) ClaimNode(ctx context.Context, uid int64, name, nid string) (owner string, created bool, err error) {
 	result, err := bindFirst.Run(ctx, l.client, []string{fmt.Sprintf(userNodeKey, l.prefix, uid)}, name, nid).StringSlice()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if result[1] == "1" {
+	owner, created = result[0], result[1] == "1"
+	l.changeNode(routeKey{uid, name}, routeChange{owner: owner}, false)
+	if created {
 		l.broadcast(ctx, BindNode, uid, nid, "node", name)
 	}
-	return result[0], nil
+	return owner, created, nil
 }
 
 func (l *Locator) UnbindGate(ctx context.Context, uid int64, gid string) error {
@@ -129,6 +141,7 @@ func (l *Locator) UnbindNode(ctx context.Context, uid int64, name, nid string) e
 	if err != nil {
 		return err
 	}
+	l.changeNode(routeKey{uid, name}, routeChange{removed: nid}, result[0] == "OK")
 	if result[0] == "OK" {
 		l.broadcast(ctx, UnbindNode, uid, nid, "node", name)
 	}
@@ -156,5 +169,8 @@ func (l *Locator) Close() error {
 	l.cancel()
 	l.mu.Unlock()
 	l.wg.Wait()
+	if r := l.routes.Load(); r != nil {
+		r.entries.StopAllGoroutines()
+	}
 	return nil
 }

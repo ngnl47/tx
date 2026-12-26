@@ -61,8 +61,8 @@ Gate 的 `TestNetworkCrashChild` 单独启动时按设计跳过，父用例 `Tes
   → 新进程正常退出 → 复读 MongoDB 及 Dirty Index
 ~~~
 
-- **实际退出**。房间自然终局时消费起止各 1 次，Role 在停服前为 1 / 0，停服后为 1 / 1。Game、Arena、Gate、Login 的 drain 和 wait-drained 分别观察到 draining 和 drained。单代退出由 [retire](../../../due-for-tx/cluster/node/actor_kind.go) 清绑定、移除、归还计数并关闭 Done。正常进程退出另查关闭结果及 [ConfirmExit](../../server/cmod_node.go)。
-- **已开工与失败**。[调用与排水](../../server/actor_call_test.go)覆盖取消、迟到结果、嵌套 Procedure 和实际退出。[正式装配](../../../txgame/server/services/tests/duegame/formal_shutdown_test.go)中三个 Actor 完成在执行消息，排水后 Fusion 热读回三次领奖和最终改名。[受控写回](../../../txgame/server/internal/writeback/process_shutdown_test.go)对同一失败目标分别观察到正常 1 次、恢复 2 次、耗尽 5 次且保留未确认项。[关闭失败](../../server/service_node_shutdown_test.go)覆盖失败退出及超时保留依赖。故障由测试注入。
+- **实际退出**。房间自然终局时消费起止各 1 次，Role 在停服前为 1 / 0，停服后为 1 / 1。Game、Arena、Gate、Login 的 drain 和 wait-drained 分别观察到 draining 和 drained。单代退出由 [retire](../../../due-for-tx/cluster/node/actor_kind.go) 清绑定、移除、归还计数并关闭 Done。正常进程退出另查关闭结果及 ConfirmExit（当时的 `server/cmod_node.go`）。
+- **已开工与失败**。[调用与排水](../../server/actor_call_test.go)覆盖取消、迟到结果、嵌套 Procedure 和实际退出。[正式装配](../../../txgame/server/services/tests/gamecluster/formal_shutdown_test.go)中三个 Actor 完成在执行消息，排水后 Fusion 热读回三次领奖和最终改名。[受控写回](../../../txgame/server/internal/writeback/process_shutdown_test.go)对同一失败目标分别观察到正常 1 次、恢复 2 次、耗尽 5 次且保留未确认项。[关闭失败](../../server/service_node_shutdown_test.go)覆盖失败退出及超时保留依赖。故障由测试注入。
 - **自然回写**。原 Save 到期时间 `1797586265773` ms，未提前或缩短 600 秒配置。两次 Redis 修订为 `724283275939236333 → 724283275939236334`，排期未变。距到期 2.006 秒完成的 MongoDB 查询仍为 0 级、空背包。到期后 7.990 秒完成的查询已为 2 级、物品 2 数量 1。两次均为采样时刻，无法据此推断准确写入时刻。新 Game 的 claim、confirmed、complete 各 1 次，清脏后修订未变。停服后读回一致，该分桶 Dirty Index 为 0。
 
 ## 5. 重构前后资源对照

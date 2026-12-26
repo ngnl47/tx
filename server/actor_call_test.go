@@ -9,11 +9,9 @@ import (
 	"time"
 
 	core "github.com/ngnl47/tx/internal/cluster"
-	"github.com/ngnl47/tx/internal/cluster/link"
 	native "github.com/ngnl47/tx/internal/cluster/node"
-	"github.com/ngnl47/tx/internal/transport/drpc"
 	"github.com/ngnl47/tx/metrics"
-	node "github.com/ngnl47/tx/modules/actor"
+	"github.com/ngnl47/tx/modules/actor"
 	"github.com/ngnl47/tx/modules/actor/call"
 	"github.com/ngnl47/tx/modules/actor/lifecycle"
 	"github.com/ngnl47/tx/modules/cluster"
@@ -25,19 +23,14 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
-type actorFixture struct {
-	*native.Node
-	network *testNetwork
-}
-
-func actorNode(t testing.TB, verify func(context.Context, int64) error, handle node.Handler) (*actorFixture, *lifecycle.Entities) {
+func actorNode(t testing.TB, verify func(context.Context, int64) error, handle actor.Handler) (*native.Node, *lifecycle.Entities) {
 	t.Helper()
 	r := openNetwork(t)
-	n := native.New(native.Options{ID: "actor-test", Name: "test", Address: "127.0.0.1:0", Registry: core.Registry(r.Resources), Locator: core.Locator(r.Resources), Codec: core.Codec(r.Resources)})
+	n := native.New(native.Options{ID: "actor-test", Name: "test", Address: "127.0.0.1:0", Members: core.Members(r.OneWay), Locator: core.Locator(r.Locations), Codec: core.Codec(r.OneWay)})
 	if verify == nil {
 		verify = func(context.Context, int64) error { return nil }
 	}
-	e, err := lifecycle.New(n.View(), "role", 2, verify)
+	e, err := lifecycle.New(n.Engine.View(), "role", 2, verify)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +41,7 @@ func actorNode(t testing.TB, verify func(context.Context, int64) error, handle n
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { n.Close(); n.Destroy() })
-	return &actorFixture{n, r}, e
+	return n, e
 }
 
 func actorSignal[T any](t *testing.T, ch <-chan T) T {
@@ -85,7 +78,7 @@ func TestActorHostAdmission(t *testing.T) {
 			}
 		}
 		return nil
-	}, func(node.Context, any) ([]byte, error) { return nil, nil })
+	}, func(actor.Context, any) ([]byte, error) { return nil, nil })
 	if a, fresh, err := e.Activate(t.Context(), 1); a != nil || fresh || !errors.Is(err, cluster.ErrNotFoundEndpoint) {
 		t.Fatal("错误宿主被接纳", err)
 	}
@@ -98,7 +91,7 @@ func TestActorHostAdmission(t *testing.T) {
 	if a, err := e.Lookup(t.Context(), 4); a != nil || err != nil {
 		t.Fatal("确认缺失时意外激活", a, err)
 	}
-	found := make(chan *node.Actor, 1)
+	found := make(chan *actor.Actor, 1)
 	go func() {
 		a, err := e.Lookup(t.Context(), 3)
 		if err != nil {
@@ -115,46 +108,21 @@ func TestActorHostAdmission(t *testing.T) {
 	if actorSignal(t, found) != a {
 		t.Fatal("宿主核验后未复查已经激活的实例")
 	}
-	// Node 先订阅再登记。等共享 Watch 看到 Work，保证 Gate 的首份快照包含目标。
-	nid := n.View().ID()
-	reg := core.Registry(n.network.Resources)
-	watch, err := reg.Watch(t.Context(), cluster.Node)
-	if err != nil {
-		t.Fatal(err)
-	}
-	timeout := time.AfterFunc(3*time.Second, func() { _ = watch.Stop() })
-	defer timeout.Stop()
-	defer watch.Stop()
-	for {
-		members, err := watch.Next()
-		if err != nil {
-			t.Fatal("未观察到 Node 就绪", err)
-		}
-		if len(members) == 1 && members[0].ID == nid && members[0].State == cluster.Work.String() {
-			break
-		}
-	}
-
-	// 从真实 Gate 控制连接切换状态，服务视图不提供管理权限。
-	peers, err := link.OpenNodes(t.Context(), reg, core.Locator(n.network.Resources), link.ClientOptions(drpc.Gate, "gate", false), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer peers.Close()
-	if err = peers.SetState(t.Context(), nid, cluster.Busy); err != nil {
+	// 只有本地主机可以更改状态。Busy 仍允许访问已激活的实例。
+	if err = n.SetState(cluster.Busy); err != nil {
 		t.Fatal(err)
 	}
 	if hot, fresh, err := e.Activate(t.Context(), 3); err != nil || fresh || hot != a || checks.Load() != 2 {
 		t.Fatal("热访问重复核验或激活", err)
 	}
-	if _, _, err = e.Activate(t.Context(), 4); !errors.Is(err, node.ErrNodeBusy) {
+	if _, _, err = e.Activate(t.Context(), 4); !errors.Is(err, actor.ErrNodeBusy) {
 		t.Fatal("Busy 仍允许冷建", err)
 	}
-	if _, err = e.Lookup(t.Context(), 4); !errors.Is(err, node.ErrNodeBusy) || cold.Load() != 1 {
+	if _, err = e.Lookup(t.Context(), 4); !errors.Is(err, actor.ErrNodeBusy) || cold.Load() != 1 {
 		t.Errorf("Busy 的本地未命中不能查宿主或解释为业务缺失，核验次数 %d，错误 %v", cold.Load(), err)
 	}
 	n.Close()
-	if _, err = e.Lookup(t.Context(), 3); !errors.Is(err, node.ErrNodeShutdown) {
+	if _, err = e.Lookup(t.Context(), 3); !errors.Is(err, actor.ErrNodeShutdown) {
 		t.Fatal("关闭后误报缺失", err)
 	}
 }
@@ -180,7 +148,7 @@ func TestActorCallQueueSettlement(t *testing.T) {
 			release := sync.OnceFunc(func() { close(resume) })
 			defer release()
 			var skipped atomic.Int32
-			_, e := actorNode(t, nil, func(_ node.Context, input any) ([]byte, error) {
+			_, e := actorNode(t, nil, func(_ actor.Context, input any) ([]byte, error) {
 				if input == "barrier" {
 					return nil, nil
 				}
@@ -196,7 +164,7 @@ func TestActorCallQueueSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = a.Deliver(1, node.Message{Route: 1}); err != nil {
+			if err = a.Deliver(1, actor.Message{Route: 1}); err != nil {
 				t.Fatal(err)
 			}
 			actorSignal(t, entered)
@@ -212,7 +180,7 @@ func TestActorCallQueueSettlement(t *testing.T) {
 			if mode == "清队" {
 				a.RequestStop()
 				release()
-				if err := actorSignal(t, out); !errors.Is(err, node.ErrActorNotStarted) {
+				if err := actorSignal(t, out); !errors.Is(err, actor.ErrActorNotStarted) {
 					t.Fatal(err)
 				}
 			} else {
@@ -222,7 +190,7 @@ func TestActorCallQueueSettlement(t *testing.T) {
 				}
 				release()
 				// 同邮箱的后续消息作为屏障，确认清队未依赖等待者。
-				if err := a.Submit(t.Context(), 1, 1, "barrier", func(node.Result) { a.RequestStop() }); err != nil {
+				if err := a.Submit(t.Context(), 1, 1, "barrier", func(actor.Result) { a.RequestStop() }); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -230,7 +198,7 @@ func TestActorCallQueueSettlement(t *testing.T) {
 			if skipped.Load() != 1 {
 				t.Fatal("未开工结算次数", skipped.Load())
 			}
-			if _, err := call.Do(call.WithSource(t.Context(), call.Cluster), a, req); !errors.Is(err, node.ErrActorNotStarted) || skipped.Load() != 2 {
+			if _, err := call.Do(call.WithSource(t.Context(), call.Cluster), a, req); !errors.Is(err, actor.ErrActorNotStarted) || skipped.Load() != 2 {
 				t.Fatal("拒绝未独立结算", err)
 			}
 		})
@@ -245,7 +213,7 @@ func TestActorCallCancellationAndLateResult(t *testing.T) {
 	var runs atomic.Int32
 	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), key{}, 42), time.Minute)
 	defer cancel()
-	_, e := actorNode(t, nil, func(c node.Context, input any) ([]byte, error) {
+	_, e := actorNode(t, nil, func(c actor.Context, input any) ([]byte, error) {
 		if runs.Add(1) == 1 {
 			want, _ := ctx.Deadline()
 			if d, ok := c.Context().Deadline(); !ok || d != want || c.UID() != 42 || c.Actor().ID() != 7 || c.Context().Value(key{}) != 42 || call.RequireSource(c.Context(), call.Client) != nil {
@@ -292,7 +260,7 @@ func TestActorCallOutcomeAndTrace(t *testing.T) {
 	method := &metrics.ActorMethod{Service: "test", Kind: "role", Method: "Role.Operation"}
 	runtime := txn.NewRuntime()
 	var commits atomic.Int32
-	_, e := actorNode(t, nil, func(c node.Context, input any) ([]byte, error) {
+	_, e := actorNode(t, nil, func(c actor.Context, input any) ([]byte, error) {
 		if call.RequireSource(c.Context(), call.Cluster) != nil || call.Begin(c, method) == nil {
 			t.Error("来源或观测通道丢失")
 		}
@@ -321,7 +289,7 @@ func TestActorCallOutcomeAndTrace(t *testing.T) {
 	}
 	for _, input := range []string{"panic", "return"} {
 		rec.Reset()
-		ctx, span := tracing.Root(t.Context(), "mesh")
+		ctx, span := tracing.Root(t.Context(), "unary")
 		done := make(chan error, 1)
 		go func() {
 			body, err := call.Do(call.WithSource(ctx, call.Cluster), a, call.Request{UID: 1, Route: 1, Input: input, Method: method, NotStarted: func() { t.Error("已执行的调用被误报为未开工") }})
@@ -331,7 +299,7 @@ func TestActorCallOutcomeAndTrace(t *testing.T) {
 			done <- err
 		}()
 		err = actorSignal(t, done)
-		if (input == "panic" && !errors.Is(err, node.ErrActorPanicked)) || (input == "return" && err != nil) || commits.Load() != 1 || !span.IsRecording() {
+		if (input == "panic" && !errors.Is(err, actor.ErrActorPanicked)) || (input == "return" && err != nil) || commits.Load() != 1 || !span.IsRecording() {
 			t.Fatal("执行结果、次数或父段归属错误", err)
 		}
 		tracing.End(span, err)
@@ -351,7 +319,7 @@ func TestActorCallOutcomeAndTrace(t *testing.T) {
 
 func BenchmarkActorCall(b *testing.B) {
 	result := []byte{1}
-	_, e := actorNode(b, nil, func(node.Context, any) ([]byte, error) { return result, nil })
+	_, e := actorNode(b, nil, func(actor.Context, any) ([]byte, error) { return result, nil })
 	a, _, err := e.Activate(b.Context(), 1)
 	if err != nil {
 		b.Fatal(err)
@@ -381,7 +349,7 @@ func TestActorProcedureDrainAndExit(t *testing.T) {
 	r := openNetwork(t)
 	var nid string
 	var cleaned atomic.Bool
-	var actor *node.Actor
+	var target *actor.Actor
 	root := drainProcedure{func(tx *txn.Tx) error {
 		close(entered)
 		<-proceed
@@ -398,7 +366,7 @@ func TestActorProcedureDrainAndExit(t *testing.T) {
 	var entities *lifecycle.Entities
 	app, err := server.New(server.Config{AppID: "actor-procedure", Cluster: r.config}).Services(
 		nodeRegistration("game", &nodeFixture{
-			init: func(n *node.Node, c server.Context) error {
+			init: func(n *actor.Runtime, c server.Context) error {
 				nid = n.ID()
 				if err := n.OnClose(func() { close(closing) }); err != nil {
 					return err
@@ -409,14 +377,14 @@ func TestActorProcedureDrainAndExit(t *testing.T) {
 				}
 				entities = e
 				exec := c.CModProcedure()
-				return e.Kind().AddMethod(1, func(c node.Context, _ any) ([]byte, error) {
+				return e.Kind().AddMethod(1, func(c actor.Context, _ any) ([]byte, error) {
 					c.Defer(func() { cleaned.Store(true) })
 					return nil, exec.Call(c.Context(), root)
 				})
 			},
 			start: func(ctx context.Context) error {
 				a, _, err := entities.Activate(ctx, 1)
-				actor = a
+				target = a
 				return err
 			},
 			stop: func(ctx context.Context) error {
@@ -450,13 +418,13 @@ func TestActorProcedureDrainAndExit(t *testing.T) {
 	t.Cleanup(func() { next(); release(); _ = app.Stop(context.Background()) })
 	result, stopped := make(chan error, 1), make(chan error, 1)
 	go func() {
-		_, err := call.Do(call.WithSource(t.Context(), call.Cluster), actor, call.Request{UID: 1, Route: 1})
+		_, err := call.Do(call.WithSource(t.Context(), call.Cluster), target, call.Request{UID: 1, Route: 1})
 		result <- err
 	}()
 	actorSignal(t, entered)
 	go func() { stopped <- app.Stop(t.Context()) }()
 	actorSignal(t, closing)
-	if err := actor.Deliver(1, node.Message{Route: 1}); !errors.Is(err, node.ErrActorNotStarted) {
+	if err := target.Deliver(1, actor.Message{Route: 1}); !errors.Is(err, actor.ErrActorNotStarted) {
 		t.Fatal("停服仍接纳新投递", err)
 	}
 	next()

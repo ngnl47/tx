@@ -1,15 +1,16 @@
-// Package discovery 管理服务成员目录与 Actor 逻辑槽位归属，两者不等同于业务对象生命周期。
-//
-// Runtime 维护成员注册及 Watch 视图；Due Registry 与 Locator 承担 Node 路由和 UID 绑定。
+// Package discovery 管理实例登记、进程租约和成员目录。实体归属由 Locator 维护。
 package discovery
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/ngnl47/tx/internal/discovery/membership"
 )
 
 var ErrInvalidInstance = errors.New("discovery: invalid instance")
@@ -24,12 +25,20 @@ const (
 )
 
 type Instance struct {
+	// EntityHost 表示该实例声明提供实体承载能力，不依赖是否提供单向或 Unary 端点。
+	EntityHost bool `json:"entityHost,omitempty"`
+	// State 是通信端点的工作资格，独立于服务发现的生命周期。
+	State     string            `json:"state,omitempty"`
+	ProcessID string            `json:"processID,omitempty"`
 	ID        string            `json:"id"`
 	Services  []string          `json:"services"`
 	Endpoint  string            `json:"endpoint"`
 	Endpoints map[string]string `json:"endpoints,omitempty"`
 	Version   string            `json:"version,omitempty"`
 	Status    Status            `json:"status"`
+
+	// 只读通信声明和实例快照一起更替。对外提供通信名单时再复制其中的集合。
+	member *communication
 }
 
 // RouteInstance 是消息路由所需的只读实例视图。它刻意不携带 Services 切片和
@@ -43,7 +52,7 @@ type RouteInstance struct {
 
 func (i Instance) Validate() error {
 	if i.ID == "" || i.ID != strings.TrimSpace(i.ID) ||
-		i.Endpoint == "" || i.Endpoint != strings.TrimSpace(i.Endpoint) ||
+		i.Endpoint != strings.TrimSpace(i.Endpoint) ||
 		!i.Status.Valid() {
 		return ErrInvalidInstance
 	}
@@ -69,7 +78,7 @@ func (s Status) Valid() bool {
 
 type ServiceDirectory struct {
 	// publish 仅用于 Runtime 单轮 Watch 的写入入口，不参与路由读取。
-	publish func([]Instance) error
+	publish func([]Instance, int64) error
 
 	readyOnce sync.Once
 	ready     chan struct{}
@@ -77,6 +86,7 @@ type ServiceDirectory struct {
 	mu        sync.RWMutex
 	changed   chan struct{}
 	available bool
+	revision  int64
 	byID      map[string]Instance
 	byService map[string][]Instance
 	next      map[string]uint64
@@ -118,11 +128,14 @@ func (d *ServiceDirectory) Ready() <-chan struct{} {
 
 // Replace 应用一份完整的发现快照。
 func (d *ServiceDirectory) Replace(instances []Instance) error {
+	return d.replaceAt(instances, 0)
+}
+
+func (d *ServiceDirectory) replaceAt(instances []Instance, revision int64) error {
 	if d.publish != nil {
-		return d.publish(instances)
+		return d.publish(instances, revision)
 	}
 	byID := make(map[string]Instance, len(instances))
-	byService := make(map[string][]Instance)
 	for _, instance := range instances {
 		if err := instance.Validate(); err != nil {
 			return err
@@ -130,9 +143,22 @@ func (d *ServiceDirectory) Replace(instances []Instance) error {
 		if _, exists := byID[instance.ID]; exists {
 			return ErrInvalidInstance
 		}
-		instance.Services = append([]string(nil), instance.Services...)
-		instance.Endpoints = maps.Clone(instance.Endpoints)
-		byID[instance.ID] = instance
+		byID[instance.ID] = cloneInstance(instance)
+	}
+	byService := serviceIndex(byID)
+	d.mu.Lock()
+	// 本批公布已经生效时，积压的旧事件不能再把目录退回准备阶段。
+	if revision == 0 || revision >= d.revision {
+		d.install(byID, byService, revision)
+	}
+	d.mu.Unlock()
+	d.readyOnce.Do(func() { close(d.ready) })
+	return nil
+}
+
+func serviceIndex(byID map[string]Instance) map[string][]Instance {
+	byService := make(map[string][]Instance)
+	for _, instance := range byID {
 		for _, service := range instance.Services {
 			byService[service] = append(byService[service], instance)
 		}
@@ -143,7 +169,12 @@ func (d *ServiceDirectory) Replace(instances []Instance) error {
 		})
 	}
 
-	d.mu.Lock()
+	return byService
+}
+
+// 调用方持有目录写锁。按同一版本切换定向和按服务查询的视图。
+func (d *ServiceDirectory) install(byID map[string]Instance, byService map[string][]Instance, revision int64) {
+	d.revision = revision
 	d.byID = byID
 	d.byService = byService
 	d.available = true
@@ -153,9 +184,6 @@ func (d *ServiceDirectory) Replace(instances []Instance) error {
 		}
 	}
 	d.notifyLocked()
-	d.mu.Unlock()
-	d.readyOnce.Do(func() { close(d.ready) })
-	return nil
 }
 
 // Invalidate 清空当前实例快照，但不把失效事件计作成功的首轮同步。
@@ -168,6 +196,7 @@ func (d *ServiceDirectory) Invalidate() {
 	d.byService = make(map[string][]Instance)
 	d.next = make(map[string]uint64)
 	d.available = false
+	d.revision = 0
 	d.notifyLocked()
 	d.mu.Unlock()
 }
@@ -177,6 +206,86 @@ func (d *ServiceDirectory) Changes() <-chan struct{} {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.changed
+}
+
+// Members 从当前有效目录取得指定方向的通信名单。排水中的已知目标仍支持定向访问，
+// 但不再参与新分配和广播。Watch 失效时不能把未知成员当成全部退役。
+func (d *ServiceDirectory) Members(kind string) ([]*membership.Member, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if !d.available {
+		return nil, membership.ErrDirectoryUnavailable
+	}
+	var members []*membership.Member
+	for _, item := range d.byID {
+		if item.member == nil || item.member.Kind != kind || item.member.OneWay == "" || item.Status == StatusStarting {
+			continue
+		}
+		c := item.member
+		m := &membership.Member{ID: item.ID, State: item.State, EntityHost: item.EntityHost,
+			Kind: c.Kind, Name: c.Name, Alias: c.Alias, Endpoint: c.OneWay,
+			Events: slices.Clone(c.Events), Routes: slices.Clone(c.Routes), Metadata: maps.Clone(c.Metadata)}
+		if item.Status != StatusRunning && m.State != membership.Shut.String() {
+			m.State = membership.Hang.String()
+		}
+		members = append(members, m)
+	}
+	return members, nil
+}
+
+// UnaryTargets 在同一份有效目录中选出可接纳新扇出的通信成员。
+// 通信角色由成员声明，不能从服务名、单向地址或是否已建连推断。
+func (d *ServiceDirectory) UnaryTargets(kind string) ([]string, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if !d.available {
+		return nil, membership.ErrDirectoryUnavailable
+	}
+	var targets []string
+	for _, item := range d.byID {
+		if item.member == nil || item.member.Kind != kind || item.Endpoint == "" || item.Status != StatusRunning {
+			continue
+		}
+		if membership.AcceptsFanout(item.State) {
+			targets = append(targets, item.ID)
+		}
+	}
+	return targets, nil
+}
+
+// EntityTargets 在同一有效快照中核对旧归属或列出本服务的实体宿主。
+// 旧实例存在但停止接纳时仍返回其 ID，防止误判为已撤销。失效目录不授予接管资格。
+func (d *ServiceDirectory) EntityTargets(ctx context.Context, service, owner string) ([]*membership.Member, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if !d.available {
+		return nil, membership.ErrDirectoryUnavailable
+	}
+	target := func(item Instance) *membership.Member {
+		m := &membership.Member{ID: item.ID, Alias: service, State: item.State, EntityHost: item.EntityHost}
+		if item.Status != StatusRunning {
+			m.State = membership.Hang.String()
+		}
+		return m
+	}
+	if owner != "" {
+		if item, ok := d.byID[owner]; ok {
+			if !item.EntityHost || !slices.Contains(item.Services, service) {
+				return []*membership.Member{{ID: owner, State: membership.Hang.String()}}, nil
+			}
+			return []*membership.Member{target(item)}, nil
+		}
+	}
+	var targets []*membership.Member
+	for _, item := range d.byService[service] {
+		if item.EntityHost {
+			targets = append(targets, target(item))
+		}
+	}
+	return targets, nil
 }
 
 // IsRetired 仅在有效快照确认身份缺席或地址变化时返回 true；排水和 Watch 失联均不代表退役。

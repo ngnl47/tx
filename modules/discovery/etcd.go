@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	txetcd "github.com/ngnl47/tx/etcd"
+	"github.com/ngnl47/tx/internal/discovery/membership"
 )
 
 var (
@@ -84,7 +85,7 @@ func (r *EtcdRegistry) Register(ctx context.Context, appID string, descriptor In
 	if err != nil {
 		return nil, err
 	}
-	_, created, err := lease.Create(ctx, r.instanceKey(descriptor.ID), payload)
+	starting, created, err := lease.Create(ctx, r.instanceKey(descriptor.ID), payload)
 	if err == nil && !created {
 		err = fmt.Errorf("discovery: instance %q already registered", descriptor.ID)
 	}
@@ -93,10 +94,49 @@ func (r *EtcdRegistry) Register(ctx context.Context, appID string, descriptor In
 	}
 	return &EtcdRegistration{
 		registry: r,
+		starting: starting,
 		identity: identity,
 		instance: cloneInstance(descriptor),
 		lease:    lease,
 	}, nil
+}
+
+// ReadDirectory 供没有常驻 Watch 的独立工具权威读取一次。校验和成员投影与运行时相同。
+func ReadDirectory(ctx context.Context, client *txetcd.Client, prefix string) (*ServiceDirectory, error) {
+	if client == nil {
+		return nil, ErrEtcdClientNil
+	}
+	prefix = strings.TrimSuffix(prefix, "/")
+	if prefix == "" {
+		return nil, ErrInvalidEtcdConfig
+	}
+	r := EtcdRegistry{client: client, config: EtcdConfig{Prefix: prefix}}
+	directory := NewServiceDirectory()
+	if _, _, err := r.loadSnapshot(ctx, directory); err != nil {
+		return nil, err
+	}
+	return directory, nil
+}
+
+// ReadEntityTargets 借用客户端，从同一份实例快照查询实体宿主。
+func ReadEntityTargets(ctx context.Context, client *txetcd.Client, prefix, service, owner string) ([]*membership.Member, error) {
+	d, err := ReadDirectory(ctx, client, prefix)
+	if err != nil {
+		return nil, err
+	}
+	return d.EntityTargets(ctx, service, owner)
+}
+
+func (r *EtcdRegistry) loadSnapshot(ctx context.Context, directory *ServiceDirectory) ([]Instance, int64, error) {
+	snapshot, err := r.client.Snapshot(ctx, r.watchPrefix())
+	if err != nil {
+		return nil, 0, err
+	}
+	instances, err := r.decodeSnapshot(snapshot.Values)
+	if err != nil {
+		return nil, 0, err
+	}
+	return instances, snapshot.Revision, directory.replaceAt(instances, snapshot.Revision)
 }
 
 // Watch 持续用 etcd 快照更新目录，直到 ctx 取消或 etcd 返回错误。
@@ -104,23 +144,16 @@ func (r *EtcdRegistry) Watch(ctx context.Context, directory *ServiceDirectory) e
 	if directory == nil {
 		return ErrInvalidInstance
 	}
-	prefix := r.watchPrefix()
-	snapshot, err := r.client.Snapshot(ctx, prefix)
+	instances, revision, err := r.loadSnapshot(ctx, directory)
 	if err != nil {
-		return err
-	}
-	instances, err := r.decodeSnapshot(snapshot.Values)
-	if err != nil {
-		return err
-	}
-	if err := directory.Replace(instances); err != nil {
 		return err
 	}
 	current := make(map[string]Instance, len(instances))
 	for _, instance := range instances {
 		current[instance.ID] = instance
 	}
-	watch := r.client.WatchPrefix(ctx, prefix, snapshot.Revision+1)
+	prefix := r.watchPrefix()
+	watch := r.client.WatchPrefix(ctx, prefix, revision+1)
 	for {
 		select {
 		case <-ctx.Done():
@@ -137,6 +170,9 @@ func (r *EtcdRegistry) Watch(ctx context.Context, directory *ServiceDirectory) e
 					return ctx.Err()
 				}
 				return mapEtcdWatchError(response.Err)
+			}
+			if len(response.Events) == 0 {
+				continue
 			}
 			for _, event := range response.Events {
 				switch event.Type {
@@ -156,7 +192,7 @@ func (r *EtcdRegistry) Watch(ctx context.Context, directory *ServiceDirectory) e
 			for _, instance := range current {
 				instances = append(instances, instance)
 			}
-			if err := directory.Replace(instances); err != nil {
+			if err := directory.replaceAt(instances, response.Events[len(response.Events)-1].Value.ModRevision); err != nil {
 				return err
 			}
 		}
@@ -166,6 +202,8 @@ func (r *EtcdRegistry) Watch(ctx context.Context, directory *ServiceDirectory) e
 type EtcdRegistration struct {
 	registry *EtcdRegistry
 	lease    *txetcd.Lease
+	starting txetcd.KeyValue
+	keys     []string
 
 	mu       sync.Mutex
 	identity RuntimeIdentity
@@ -207,36 +245,21 @@ func (r *EtcdRegistration) SetStatus(ctx context.Context, status Status) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.Err() != nil {
-		return ErrRegistrationDone
+	keys := r.keys
+	if len(keys) == 0 {
+		keys = []string{r.starting.Key}
 	}
-	// 状态更新不抢回已换租约的成员键。按读到的修订有条件写入，保留原租约。
-	key := r.registry.instanceKey(r.instance.ID)
-	current, found, err := r.registry.client.Get(ctx, key)
-	if err != nil {
-		return err
+	var result error
+	for _, key := range keys {
+		result = errors.Join(result, r.updateField(ctx, key, "status", string(status)))
 	}
-	if !found || current.LeaseID != r.lease.ID() {
-		return ErrRuntimeIdentityLost
+	if result == nil {
+		r.instance.Status = status
 	}
-	next := r.instance
-	next.Status = status
-	payload, err := json.Marshal(next)
-	if err != nil {
-		return err
-	}
-	updated, err := r.registry.client.CompareAndSwap(ctx, key, current.ModRevision, payload)
-	if err != nil {
-		return err
-	}
-	if !updated {
-		return fmt.Errorf("discovery: instance %q changed during status update", next.ID)
-	}
-	r.instance = next
-	return nil
+	return result
 }
 
-// Close 只撤销本次登记的独立租约。直接沿用租约的完成原因，不能覆盖先前的失租。
+// Close 撤销本次启动持有的租约和剩余登记，保留先前的失租原因。
 func (r *EtcdRegistration) Close(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -267,10 +290,11 @@ func (r *EtcdRegistry) decodeSnapshot(values []txetcd.KeyValue) ([]Instance, err
 }
 
 func (r *EtcdRegistry) decodeInstance(value txetcd.KeyValue) (Instance, error) {
-	var instance Instance
-	if json.Unmarshal(value.Value, &instance) != nil {
+	var record instanceRecord
+	if json.Unmarshal(value.Value, &record) != nil {
 		return Instance{}, ErrInvalidInstance
 	}
+	instance := record.snapshot()
 	if err := r.config.ValidateInstance(instance); err != nil {
 		return Instance{}, err
 	}

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/ngnl47/tx/internal/discovery/membership"
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/meta"
 	"github.com/ngnl47/tx/modules/discovery"
@@ -16,10 +17,17 @@ import (
 	"github.com/ngnl47/tx/sessionid"
 )
 
-// instanceRuntime 只保存一个服务实例的资源。进程身份、监听与根生命周期由宿主借出。
+// instanceRuntime 只保存一个服务实例的资源。进程身份与根生命周期由宿主借出。
 type instanceRuntime struct {
+	id, name  string
+	endpoints map[string]string
+	members   *membership.Handle
 	*runtime
 	provider          *runtimeAccess
+	rpc               *txrpc.Host
+	rpcEndpoint       string
+	rpcIngress        atomic.Pointer[lifecycle.Ingress]
+	rpcClient         *txrpc.ClientPool
 	config            Config
 	selection         AssemblySelection
 	types             meta.TypeRegistry
@@ -43,7 +51,6 @@ type runtime struct {
 	selectedCMods map[CModID]struct{}
 	config        Config
 	lifecycle     *lifecycle.WaitGroupContext
-	rpc           *txrpc.Host
 	directory     *discovery.ServiceDirectory
 
 	accessClosed atomic.Bool
@@ -90,15 +97,6 @@ func (runtime *runtime) setInstanceStatus(status discovery.Status) {
 	}
 	runtime.instanceMu.Lock()
 	runtime.instance.Status = status
-	runtime.instanceMu.Unlock()
-}
-
-func (runtime *runtime) setInstanceEndpoint(endpoint string) {
-	if runtime == nil {
-		return
-	}
-	runtime.instanceMu.Lock()
-	runtime.instance.Endpoint = endpoint
 	runtime.instanceMu.Unlock()
 }
 

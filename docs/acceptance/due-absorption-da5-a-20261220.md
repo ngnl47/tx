@@ -4,7 +4,7 @@
 
 ## 资源作用域
 
-[ClusterModule](../../server/cmod_cluster.go) 实现现有 CMod 接口。项目按一次 Build 登记一份配置，依赖闭包选中后宿主才打开 [Owner](../../modules/cluster/resources.go)。每个需要 Node 的服务由 [nodeCMod](../../server/cmod_node.go) 单独管理身份、监听、准入与销毁。直接使用集群能力的服务与 Node 工厂分别声明依赖。服务只拿到借用视图，无法关闭底层资源或登记正常退出。独立工具仍自行打开并释放自己的 Owner。
+ClusterModule（当时的 `server/cmod_cluster.go`） 实现现有 CMod 接口。项目按一次 Build 登记一份配置，依赖闭包选中后宿主才打开 [Owner](../../modules/cluster/resources.go)。每个需要 Node 的服务由 nodeCMod（当时的 `server/cmod_node.go`） 单独管理身份、监听、准入与销毁。直接使用集群能力的服务与 Node 工厂分别声明依赖。服务只拿到借用视图，无法关闭底层资源或登记正常退出。独立工具仍自行打开并释放自己的 Owner。
 
 ```text
 Discovery
@@ -27,7 +27,7 @@ Discovery
 | Gate | 指定无法绑定的 Node 和 Mesh 地址，WebSocket 101。只登记一个 Gate | 1 / 0 |
 | Gate、Game、PVP、Sched | 一份进程登记，一个 Cluster，1 Gate、3 Node 和 3 Mesh 共 7 个独立内部监听。三个 NID 与各自 ServiceNodeID 一致 | 1 / 1 |
 
-[接入隔离回归](../../../txgame/server/tests/integration/server_runtime_test.go)覆盖缺失和不可用配置。[组合业务回归](../../../txgame/server/services/tests/duegame/formal_business_test.go)另核对三个工厂取得同一资源指针、各自 NID 不重复、停止后不再出借资源及 Mesh 拒绝借用。
+[接入隔离回归](../../../txgame/server/tests/integration/server_runtime_test.go)覆盖缺失和不可用配置。[组合业务回归](../../../txgame/server/services/tests/gamecluster/formal_business_test.go)另核对三个工厂取得同一资源指针、各自 NID 不重复、停止后不再出借资源及 Mesh 拒绝借用。
 
 独立 sched-probe 先查询服务，再按 NID 查询与登记 `rank.inspect`。Server 1001 的任务产生 executionID 并进入 done，account-observe 核对同一 Game 归属。两轮共六次 SIGTERM 均退出 0。服务发现和成员登记、监听及订阅均清空，组合部署三个 NID 均有正常退出确认，已建立的 Sched 和 Game 权威归属仍在。
 
@@ -43,7 +43,7 @@ Discovery
 ```
 
 - [Locator](../../internal/cluster/locator/watch.go) 原先在停止和积压同时可读时，Next 可能继续交付正常事件。[复现用例](../../internal/cluster/locator/watcher_close_test.go)在真实 Redis 订阅上向两个观察者排入同一事件，停止其中一个。修复后由观察者自身的取消上下文同时承接单独停止和组取消，选中事件仍检查有效性。另一个观察者保持原订阅，最后一个退出等待共享任务结束。覆盖父任务取消、断开重订阅、无新事件唤醒和借用客户端仍可用。
-- [Registry](../../internal/cluster/registry/registry_test.go) 覆盖共享快照、阻塞读取和退出等待。[Link](../../internal/cluster/link/link_test.go) 断开五条连接之一，等重连发出握手但不回包，关闭后对端观察到重连和另外四条连接均断开。[独立 Owner](../../modules/cluster/resources_test.go) 验证借用视图不暴露关闭权。
+- [Registry](../../internal/discovery/membership/registry_test.go) 覆盖共享快照、阻塞读取和退出等待。[Link](../../internal/cluster/link/link_test.go) 断开五条连接之一，等重连发出握手但不回包，关闭后对端观察到重连和另外四条连接均断开。[独立 Owner](../../modules/cluster/resources_test.go) 验证借用视图不暴露关闭权。
 - [Node 退出顺序](../../server/node_location_shutdown_test.go)验证等待取消、最终写回及确认失败时保留依赖。[写回子进程](../../../txgame/server/internal/writeback/process_shutdown_test.go)覆盖正常、恢复与失败耗尽。另跑 Fusion 排水、退出恢复、Save 恢复、内核关闭和事务回滚五项。解除绑定等待只影响本地关停，正常退出标记也不能证明异步 MongoDB 保存完成。
 
 ## 统计口径

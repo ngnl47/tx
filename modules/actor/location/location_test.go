@@ -7,8 +7,7 @@ import (
 	"testing"
 
 	"github.com/ngnl47/tx/internal/cluster/link"
-	"github.com/ngnl47/tx/internal/cluster/registry"
-	"github.com/ngnl47/tx/internal/transport/drpc"
+	"github.com/ngnl47/tx/internal/discovery/membership"
 )
 
 // 只模拟本地视图，缓存关闭与真实 Redis 的衔接由集成用例覆盖。
@@ -19,6 +18,7 @@ type fixture struct {
 	alive     map[string]bool
 	exits     map[string]bool
 	lists     int
+	binds     int
 	unbindErr error
 }
 
@@ -52,16 +52,17 @@ func (f *fixture) UnbindNode(_ context.Context, _ int64, _, nid string) error {
 func (f *fixture) BindNodeIfAbsent(_ context.Context, _ int64, _, nid string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.binds++
 	if f.owner == "" {
 		f.owner = nid
 	}
 	return f.owner, nil
 }
-func (f *fixture) Services(context.Context, string) ([]*registry.ServiceInstance, error) {
+func (f *fixture) EntityTargets(context.Context, string, string) ([]*membership.Member, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
-	return []*registry.ServiceInstance{{ID: "b", Alias: "game", State: drpc.Work.String()}, {ID: "other", Alias: "world", State: drpc.Work.String()}}, nil
+	return []*membership.Member{{ID: "b", EntityHost: true, Alias: "game", State: membership.Work.String()}, {ID: "other", EntityHost: true, Alias: "world", State: membership.Work.String()}}, nil
 }
 func (f *fixture) Confirmed(_ context.Context, nid string) (bool, error) {
 	f.mu.Lock()
@@ -102,7 +103,7 @@ func TestResolveFirstBindingAndWarmLookup(t *testing.T) {
 		}
 	}
 	if f.lists != before {
-		t.Fatal("热查询重复列出 Registry")
+		t.Fatal("热查询重复读取候选目录")
 	}
 }
 func TestResolveRetirementRequiresConfirmation(t *testing.T) {
@@ -130,6 +131,20 @@ func TestResolveRetirementRequiresConfirmation(t *testing.T) {
 		t.Fatal(nid, err, f.owner)
 	}
 }
+
+// 正常退出证明可能早于注销。即便本地视图已看不到 A，也不能抢在权威登记撤销前换主。
+func TestResolveRetirementRequiresDirectoryRemoval(t *testing.T) {
+	f, r := setup()
+	f.owner, f.exits["a"] = "a", true
+	r.Discovery = candidateDiscovery{members: []*membership.Member{
+		{ID: "a", EntityHost: true, Alias: "game", State: membership.Hang.String()},
+		{ID: "b", EntityHost: true, Alias: "game", State: membership.Work.String()},
+	}}
+	if got, err := r.Resolve(t.Context(), 1001, "game", true); !errors.Is(err, link.ErrNotFoundEndpoint) || f.owner != "a" {
+		t.Fatalf("仍有旧主登记时提前接管，返回 %q，权威归属 %q，错误 %v", got, f.owner, err)
+	}
+}
+
 func TestResolveCleanupFailureDoesNotRebind(t *testing.T) {
 	f, r := setup()
 	f.owner = "a"
@@ -138,17 +153,17 @@ func TestResolveCleanupFailureDoesNotRebind(t *testing.T) {
 	if _, err := r.Resolve(t.Context(), 1001, "game", true); !errors.Is(err, f.unbindErr) {
 		t.Fatal(err)
 	}
-	if f.owner != "a" || f.lists != 0 {
+	if f.owner != "a" || f.binds != 0 {
 		t.Fatal("清理失败后仍建立新归属")
 	}
 }
 
 type candidateDiscovery struct {
-	members      []*registry.ServiceInstance
+	members      []*membership.Member
 	beforeReturn func()
 }
 
-func (d candidateDiscovery) Services(context.Context, string) ([]*registry.ServiceInstance, error) {
+func (d candidateDiscovery) EntityTargets(context.Context, string, string) ([]*membership.Member, error) {
 	if d.beforeReturn != nil {
 		d.beforeReturn()
 	}
@@ -157,15 +172,15 @@ func (d candidateDiscovery) Services(context.Context, string) ([]*registry.Servi
 
 // 新绑定只从对应逻辑服务的 Work 节点选择；已有绑定不随候选变化漂移。
 func TestResolveServiceCandidates(t *testing.T) {
-	for _, state := range []drpc.State{drpc.Work, drpc.Busy, drpc.Hang} {
+	for _, state := range []membership.State{membership.Work, membership.Busy, membership.Hang} {
 		t.Run(state.String(), func(t *testing.T) {
 			f, r := setup()
-			r.Discovery = candidateDiscovery{members: []*registry.ServiceInstance{
-				{ID: "b", Alias: "game", State: state.String()},
-				{ID: "other", Alias: "pvp", State: drpc.Work.String()},
+			r.Discovery = candidateDiscovery{members: []*membership.Member{
+				{ID: "b", EntityHost: true, Alias: "game", State: state.String()},
+				{ID: "other", EntityHost: true, Alias: "pvp", State: membership.Work.String()},
 			}}
 			nid, err := r.Resolve(t.Context(), 1001, "game", true)
-			if state == drpc.Work {
+			if state == membership.Work {
 				if err != nil || nid != "b" {
 					t.Fatal(nid, err)
 				}

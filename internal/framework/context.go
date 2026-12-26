@@ -7,6 +7,7 @@ import (
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/meta"
 
+	"github.com/ngnl47/tx/modules/actor/location"
 	"github.com/ngnl47/tx/modules/discovery"
 	txrpc "github.com/ngnl47/tx/modules/rpc"
 	"github.com/ngnl47/tx/modules/txn"
@@ -60,6 +61,12 @@ type Advanced interface {
 	Redis() txgoredis.ClientProvider
 }
 
+// InstanceDirectory 将同一只读目录按服务查询和实体定位两种能力交付，借用者只声明所需接口。
+type InstanceDirectory interface {
+	discovery.Directory
+	location.Discovery
+}
+
 // Context 是传递给选中服务的稳定能力视图，并隔离资源所有权。
 // 它可以执行业务工作，但返回的模块契约均不包含进程启动或停止权限。
 type Context interface {
@@ -67,7 +74,7 @@ type Context interface {
 	RuntimeAccess() txruntime.Provider
 	// AppID 返回当前应用的稳定集群标识。
 	AppID() string
-	// Instance 返回当前进程已经注册的实例快照。
+	// Instance 在服务内返回本服务实例，进程上下文只返回进程身份。
 	Instance() discovery.Instance
 	// Tasks 返回当前 owner 独立的后台任务入口；框架会在释放 owner 前取消并等待这些任务。
 	Tasks() lifecycle.Tasks
@@ -79,10 +86,12 @@ type Context interface {
 	Storage() Storage
 	// StorageFor 返回绑定到单一持久化模式的窄存储能力；未装配时返回 nil。
 	StorageFor(meta.StorageMode) ModeStorage
-	// RPC 返回共享 gRPC Host 的注册入口；未启用时返回 nil。
+	// RPC 返回实例的业务方法登记入口。
 	RPC() txrpc.Registrar
+	// RPCClient 只借出实例定向调用能力。
+	RPCClient() txrpc.Client
 	// Directory 返回服务发现维护的只读实例目录；未启用时返回 nil。
-	Directory() discovery.Directory
+	Directory() InstanceDirectory
 
 	// Transaction 返回单机 Procedure 执行器；无状态服务返回 nil。
 	Transaction() txn.Executor
@@ -103,6 +112,7 @@ type serviceContext struct {
 }
 
 type cmodContext struct {
+	server *Server
 	*serviceContext
 	tasks lifecycle.Tasks
 }
@@ -123,7 +133,7 @@ func newCModContext(server *Server) *cmodContext {
 		return &cmodContext{}
 	}
 	return &cmodContext{
-		serviceContext: &serviceContext{runtime: server.runtime},
+		server: server, serviceContext: &serviceContext{runtime: server.runtime},
 	}
 }
 
@@ -148,6 +158,9 @@ func (service *serviceContext) AppID() string {
 func (service *serviceContext) Instance() discovery.Instance {
 	if service == nil || service.runtime == nil {
 		return discovery.Instance{}
+	}
+	if service.scope != nil {
+		return service.scope.snapshot()
 	}
 	return service.runtime.instanceSnapshot()
 }
@@ -184,17 +197,20 @@ func (service *serviceContext) StorageFor(mode meta.StorageMode) ModeStorage {
 }
 
 func (service *serviceContext) RPC() txrpc.Registrar {
-	if service == nil || service.runtime == nil || service.runtime.rpc == nil {
+	if service == nil || service.scope == nil || service.scope.rpc == nil || !service.HasCMod(CModRPC) {
 		return nil
 	}
-	access := rpcAccess{runtime: service.runtime}
-	if service.scope != nil {
-		access.provider = service.scope.provider
-	}
-	return access
+	return rpcAccess{service.scope.rpc}
 }
 
-func (service *serviceContext) Directory() discovery.Directory {
+func (service *serviceContext) RPCClient() txrpc.Client {
+	if service == nil || service.scope == nil || service.scope.rpcClient == nil || !service.HasCMod(CModRPCClient) {
+		return nil
+	}
+	return service.scope.rpcClient.Client()
+}
+
+func (service *serviceContext) Directory() InstanceDirectory {
 	if service == nil || service.runtime == nil || service.runtime.directory == nil {
 		return nil
 	}

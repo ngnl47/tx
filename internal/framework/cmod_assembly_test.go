@@ -158,7 +158,7 @@ func fixtureOwners(spec Spec, mods []CMod) []CMod {
 		}
 	}
 	var result []CMod
-	for _, id := range []CModID{CModRedisStorage, CModMongoStorage, CModFusionStorage, CModRPC, CModDiscovery, CModSessionID} {
+	for _, id := range []CModID{CModRedisStorage, CModMongoStorage, CModFusionStorage, CModDiscovery, CModRPC, CModRPCClient, CModSessionID} {
 		if selected[id] {
 			result = append(result, Borrow(id, nil, nil))
 		}

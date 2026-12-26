@@ -1,0 +1,8 @@
+services	registrations	controlBefore	drain	wait	registrationsAtDrained	confirmedNodeExits	controlAfterWait	repeatDrain	repeatWait	exitCode	registrationsAfterStop	confirmedAfterStop	controlClosed	containersStopped
+login	1	running	draining	drained	0	0	drained	drained	drained	0	0	0	1	4
+gate	1	running	draining	drained	0	0	drained	drained	drained	0	0	0	1	4
+game	1	running	draining	drained	0	1	drained	drained	drained	0	0	1	1	4
+pvp	1	running	draining	drained	0	1	drained	drained	drained	0	0	1	1	4
+sched	1	running	draining	drained	0	1	drained	drained	drained	0	0	1	1	4
+game-pvp	2	running	draining	drained	0	2	drained	drained	drained	0	0	2	1	4
+pvp-game	2	running	draining	drained	0	2	drained	drained	drained	0	0	2	1	4

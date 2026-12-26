@@ -11,21 +11,22 @@ import (
 
 	"github.com/ngnl47/tx/internal/cluster/link"
 	"github.com/ngnl47/tx/internal/cluster/locator"
-	"github.com/ngnl47/tx/internal/cluster/registry"
-	"github.com/ngnl47/tx/internal/transport/drpc"
+	"github.com/ngnl47/tx/internal/discovery/membership"
+	"github.com/ngnl47/tx/internal/transport/oneway"
+	"github.com/ngnl47/tx/internal/transport/packet"
 	"github.com/redis/go-redis/v9"
 )
 
 // 登录准备与内部调用同时竞争。旧实例必须摘除且已确认退出才允许重新绑定。
 func TestLinkOwnership(t *testing.T) {
-	etcd, addr := os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
+	etcd, addr := os.Getenv("TX_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
 	if etcd == "" || addr == "" {
 		t.Skip("需要独占 etcd 和 Redis")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	prefix := "tx-link-owner-" + rand.Text()
-	r, err := registry.Open([]string{etcd}, prefix)
+	r, err := membership.Open([]string{etcd}, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,16 +38,20 @@ func TestLinkOwnership(t *testing.T) {
 	l := locator.New(ctx, db, prefix)
 	defer l.Close()
 	exits := NewRedisExits(db, exitKey)
-	members := map[string]*registry.ServiceInstance{}
+	members := map[string]*membership.Member{}
 	for _, id := range []string{"a", "b"} {
-		m := &registry.ServiceInstance{ID: id, Name: "node", Kind: "node", State: "work", Alias: "game", Endpoint: "drpc://127.0.0.1:1"}
+		m := &membership.Member{ID: id, Name: "node", Kind: "node", EntityHost: true, State: "work", Alias: "game", Endpoint: "oneway://127.0.0.1:1"}
 		members[id] = m
 		if err = r.Register(ctx, m); err != nil {
 			t.Fatal(err)
 		}
 		defer r.Deregister(ctx, m)
 	}
-	n, err := link.OpenNodes(ctx, r, l, link.ClientOptions(drpc.Node, "caller", false), nil)
+	codec, err := packet.NewClientCodec(1 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := link.OpenNodes(ctx, r, l, link.Options{ID: "caller", Direction: oneway.NodeToNode, Codec: codec, Connections: oneway.DefaultConnections})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +119,7 @@ func TestLinkOwnership(t *testing.T) {
 	if winner == old {
 		t.Fatal("重新分配到了已退出节点")
 	}
-	if err = n.UnbindNode(ctx, 42, "game", old); err != nil {
+	if err = l.UnbindNode(ctx, 42, "game", old); err != nil {
 		t.Fatal(err)
 	}
 	if id, err := l.LocateNode(ctx, 42, "game"); err != nil || id != winner {

@@ -12,31 +12,20 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// GateRoute 配对装配 Gate 入口和清队出口。生成层另行选择路由选项和绑定方式。
-// 未开工的已接纳请求只结束入口观测，不补发响应。
+// GateRoute 为手写路由配对有序入口和清队出口。项目回调只在 Router 上调用。
 func GateRoute(method *metrics.ActorMethod, fail func(actor.Context, error) error) actor.Route {
+	entry := gateAdmission(method, fail)
 	return actor.Route{
-		Handler: func(c actor.Context) { forwardGate(c, method, fail) },
-		Discard: func(c actor.Context) {
-			method.On(metrics.Gate).Failed(metrics.Delivery)
-			if stamp, ok := c.Context().Value(sourceKey{}).(*gateEntry); ok && stamp.span != nil {
-				stamp.span.SetName("Gate " + method.Command)
-				tracing.Abort(stamp.span)
+		Handler: func(c actor.Context) {
+			if err := entry.Enter(c); err != nil {
+				_ = fail(c, err)
+				return
+			}
+			if err := c.Next(); err != nil {
+				entry.Reject(c, err)
 			}
 		},
-	}
-}
-
-// forwardGate 只在可信 Node 路由抽样。Next 成功即交出上下文，不能在这里结束 Span。
-func forwardGate(c actor.Context, method *metrics.ActorMethod, fail func(actor.Context, error) error) {
-	if err := Enter(c, Client); err != nil {
-		method.On(metrics.Gate).Failed(metrics.Source)
-		_ = fail(c, err)
-		return
-	}
-	if err := c.Next(); err != nil {
-		method.On(metrics.Gate).Failed(metrics.Delivery)
-		HandleGate(c, method, func(actor.Context) ([]byte, error) { return nil, err }, fail)
+		Discard: entry.Discard,
 	}
 }
 
@@ -81,7 +70,7 @@ func (c *lazyGate) SetValue(key, value any) {
 	c.handlerContext.SetValue(key, value)
 }
 
-// StartHandler 在来源和解码通过后调用。Gate 也必须传递未采样决定，防止下游 Mesh 再次抽样。
+// StartHandler 在来源和解码通过后调用。Gate 也必须传递未采样决定，防止下游 Unary 再次抽样。
 func StartHandler(c actor.Context, method *metrics.ActorMethod) (actor.Context, trace.Span) {
 	if tracing.Provider() == nil {
 		return c, nil

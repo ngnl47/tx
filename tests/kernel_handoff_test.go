@@ -18,6 +18,7 @@ import (
 	"github.com/ngnl47/tx/etcd"
 	"github.com/ngnl47/tx/meta"
 	"github.com/ngnl47/tx/modules/actor"
+	"github.com/ngnl47/tx/modules/actor/location"
 	"github.com/ngnl47/tx/modules/cluster"
 	controlpb "github.com/ngnl47/tx/modules/control/pb"
 	"github.com/ngnl47/tx/modules/discovery"
@@ -50,6 +51,7 @@ func checkTakeover(t *testing.T, kill bool) {
 	}
 	ns := "tx-handoff-" + rand.Text()
 	cfg := kernelConfig(t, ns)
+	cfg.Cluster.DirectoryPrefix = "/" + ns + "/discovery/instances"
 	host, err := cfg.Cluster.Open(ctx)
 	check(err)
 	t.Cleanup(func() { check(host.Close()) })
@@ -73,21 +75,21 @@ func checkTakeover(t *testing.T, kill bool) {
 		prefix := "/" + ns + "/discovery/instances/"
 		instances, e := client.Snapshot(ctx, prefix)
 		check(e)
-		nodes, e := host.Registry.Services(ctx, cluster.Node)
+		nodes, e := host.Members(ctx, cluster.Node)
 		check(e)
 		if nid == "" {
 			if len(instances.Values) != 0 || len(nodes) != 0 {
-				t.Fatalf("交接后仍有登记，实例 %d，Node %d", len(instances.Values), len(nodes))
+				t.Fatalf("交接后仍有登记，实例 %d，单向接收 %d", len(instances.Values), len(nodes))
 			}
 			return
 		}
 		positionKeys = append(positionKeys, ns+"/normal-exits/"+nid)
 		if len(instances.Values) != 1 || len(nodes) != 1 || nodes[0].ID != nid {
-			t.Fatalf("登记不完整，实例 %d，Node %v，期望 %s", len(instances.Values), nodes, nid)
+			t.Fatalf("登记不完整，实例 %d，单向接收 %v，期望 %s", len(instances.Values), nodes, nid)
 		}
 		id := strings.TrimPrefix(instances.Values[0].Key, prefix)
-		if server.ServiceNodeID(id, "game") != nid {
-			t.Fatalf("进程 %s 与 Node %s 不匹配", id, nid)
+		if id != nid {
+			t.Fatalf("服务实例 %s 与通信成员 %s 不匹配", id, nid)
 		}
 		bound, e := host.Locator.LocateNode(ctx, 1001, "game")
 		check(e)
@@ -251,19 +253,22 @@ func runHandoffGame(t *testing.T, ns string) {
 	s := &kernelService{}
 	var kind *actor.Kind
 	var data redis.Cmdable
-	s.init = func() error {
+	var directory location.Discovery
+	s.init = func(ctx context.Context) error {
+		// 只有跨进程接管用例声明了 Discovery，独立宿主沿用自己的成员目录。
+		directory = server.ServiceContext(ctx).CModDiscovery().(location.Discovery)
 		var err error
 		data, err = s.CMods.Redis.Clients().Client("main")
 		if err != nil {
 			return err
 		}
-		kind, err = s.CMods.Node.RegisterActorKind("role", 1, nil)
+		kind, err = s.CMods.ActorRuntime.RegisterActorKind("role", 1, nil)
 		if err != nil {
 			return err
 		}
 		return kind.AddMethod(1, func(c actor.Context, _ any) ([]byte, error) {
 			if previous == "" {
-				role.values[changeFieldName] = s.CMods.Node.ID()
+				role.values[changeFieldName] = s.CMods.ActorRuntime.ID()
 				return nil, s.CMods.Procedure.Call(c.Context(), entityProcedure(func(tx *txn.Tx) error {
 					return txn.Create(tx.Context(), &kernelRoot{&persistentNewRoot{&fusionProcedureStore{storageIntegrationStore: role}}})
 				}))
@@ -283,10 +288,10 @@ func runHandoffGame(t *testing.T, ns string) {
 		})
 	}
 	s.flush = func(ctx context.Context) error {
-		return data.HSet(ctx, ns+":snapshot", "flush", s.CMods.Node.ID()).Err()
+		return data.HSet(ctx, ns+":snapshot", "flush", s.CMods.ActorRuntime.ID()).Err()
 	}
 	s.stop = func(ctx context.Context) error {
-		return data.HSet(ctx, ns+":snapshot", "stop", s.CMods.Node.ID()).Err()
+		return data.HSet(ctx, ns+":snapshot", "stop", s.CMods.ActorRuntime.ID()).Err()
 	}
 	app := kernelGame(t, cfg, types, s, cmod.Require("discovery"), cmod.Require("rpc"))
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -294,15 +299,14 @@ func runHandoffGame(t *testing.T, ns string) {
 	addr := listener.Addr().String()
 	check(listener.Close())
 	check(app.Start(ctx, server.RunOptions{Services: []string{"game"}, ControlListen: addr, RPCListen: "127.0.0.1:0"}))
-	host := s.CMods.Cluster
-	bound, err := host.Locator.LocateNode(ctx, 1001, "game")
+	bound, err := s.CMods.Locator.LocateNode(ctx, 1001, "game")
 	check(err)
 	if bound != previous {
 		t.Fatalf("预期保留原归属 %q，实际 %q", previous, bound)
 	}
-	owner, err := host.Authority().Resolve(ctx, 1001, "game", true)
+	owner, err := s.CMods.Locator.Authority(directory).Resolve(ctx, 1001, "game", true)
 	check(err)
-	if owner != s.CMods.Node.ID() {
+	if owner != s.CMods.ActorRuntime.ID() {
 		t.Fatalf("角色未接管 %q", owner)
 	}
 	a, _, err := kind.Activate(ctx, 1001)

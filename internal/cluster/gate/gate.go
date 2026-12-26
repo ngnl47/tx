@@ -12,27 +12,28 @@ import (
 
 	"github.com/ngnl47/tx/internal/cluster/link"
 	"github.com/ngnl47/tx/internal/cluster/locator"
-	"github.com/ngnl47/tx/internal/cluster/registry"
+	"github.com/ngnl47/tx/internal/discovery/membership"
 	"github.com/ngnl47/tx/internal/transport"
 	"github.com/ngnl47/tx/internal/transport/buffer"
-	"github.com/ngnl47/tx/internal/transport/drpc"
 	"github.com/ngnl47/tx/internal/transport/network"
+	"github.com/ngnl47/tx/internal/transport/oneway"
+	txlog "github.com/ngnl47/tx/log"
 )
 
 const controlTimeout = 3 * time.Second
 
-// ErrDeregistrationPending 表示网络已停止，但需保留 Registry 以便继续注销。
+// ErrDeregistrationPending 表示网络已停止，但需保留 Members 以便继续注销。
 var ErrDeregistrationPending = errors.New("gate: deregistration pending")
 
-// Options 的 Server 由本 Gate 独占，Registry 和 Locator 由宿主借出。
-// Address 是集群 DRPC 监听地址，玩家入口及包长由 Server 指定。
+// Options 的 Server 由本 Gate 独占，Members 和 Locator 由宿主借出。
+// Address 是集群单向通信的监听地址，玩家入口及包长由 Server 指定。
 type Options struct {
 	ID, Address string
 	Server      *network.Server
-	Registry    *registry.Registry
+	OneWay      *link.OneWay
+	Members     *membership.Handle
 	Locator     *locator.Locator
 	Connections int
-	Release     bool
 	Hooks       Hooks
 }
 
@@ -43,7 +44,7 @@ type Hooks struct {
 	Connect      func(*network.Conn)
 	Filter       func(*network.Conn, int32, int32, []byte, error) bool
 	Disconnect   func(*network.Conn)
-	Push         func(context.Context, drpc.Session, int64, bool, []byte) (bool, error)
+	Push         func(context.Context, oneway.Session, int64, bool, []byte) (bool, error)
 	BatchPush    func(context.Context, BatchPushRequest, []BatchRecipient, []byte) (BatchPushResult, error)
 	Subscription func(context.Context, SubscriptionRequest) ([]int64, error)
 	Failure      func(string)
@@ -59,17 +60,17 @@ type Gate struct {
 	closeErr        error
 	removeErr       error
 	nodes           *link.Nodes
-	rpc             *drpc.Server
+	listener        *oneway.Server
 	sending         context.Context
 	cancel          context.CancelFunc
 	tasks           sync.WaitGroup
 
 	registration sync.Mutex
-	member       registry.ServiceInstance
+	member       membership.Member
 	state        atomic.Uint32
 }
 
-// provider 隔离 DRPC 控制入口，接入层只需要按本地 CID 断开连接。
+// provider 复用 Gate 的本地控制和投递逻辑，供 Unary 命令与单向接入调用。
 type provider struct{ *Gate }
 
 func New(opts Options) *Gate {
@@ -85,46 +86,54 @@ func (g *Gate) Start(ctx context.Context) error {
 		return errors.New("gate: already started or closed")
 	}
 	o := g.opts
-	if o.Server == nil || o.Server.Protocol != network.WS && o.Server.Protocol != network.TCP {
+	if o.Server == nil || o.Server.Codec == nil || o.Server.Protocol != network.WS && o.Server.Protocol != network.TCP {
 		return transport.ErrInvalidArgument
 	}
-	opts := link.ClientOptions(drpc.Gate, o.ID, o.Release)
-	if o.Connections != 0 {
-		opts.ConnNum = o.Connections
+	if o.OneWay == nil {
+		g.opts.OneWay = link.NewOneWay(o.Members, link.Options{ID: o.ID, Codec: o.Server.Codec, Connections: o.Connections})
 	}
-	nodes, err := link.OpenNodes(ctx, o.Registry, o.Locator, opts, nil)
+	var err error
+	g.nodes, g.listener, err = g.opts.OneWay.PrepareGate(ctx, o.Locator, o.Address, o.Hooks.Failure, provider{g}.receive)
 	if err != nil {
 		return err
 	}
-	g.nodes = nodes
 	g.sending, g.cancel = context.WithCancel(context.WithoutCancel(ctx))
-	g.rpc, err = drpc.ListenGate(o.Address, drpc.QueueOptions{}, provider{g})
-	if err != nil {
-		g.cancel()
-		return errors.Join(err, nodes.Close())
-	}
 	o.Server.Hooks = network.Hooks{Connect: g.connect, Receive: g.receive, Disconnect: g.disconnect}
 	if err = o.Server.Start(); err != nil {
 		g.cancel()
-		return errors.Join(err, g.rpc.Close(), nodes.Close())
+		return errors.Join(err, g.listener.Close(), g.opts.OneWay.ReleaseGate())
 	}
-	g.member = registry.ServiceInstance{ID: o.ID, Name: "gate", Kind: "gate", Alias: "gate", Endpoint: g.rpc.Endpoint()}
+	g.member = membership.Member{ID: o.ID, Name: "gate", Kind: "gate", Alias: "gate", Endpoint: g.listener.Endpoint()}
 	g.registration.Lock()
-	err = g.register(ctx, drpc.Work)
+	if o.Members.Shared() {
+		g.member.State = membership.Work.String()
+		if o.Server.Protocol == network.WS {
+			g.member.Listeners = map[string]string{"gate.websocket": o.Server.Addr()}
+		}
+		err = o.Members.Prepare(g.member, func() {
+			g.state.Store(uint32(membership.Work))
+			g.listener.Start()
+		})
+	} else {
+		err = g.register(ctx, membership.Work)
+		if err == nil {
+			g.listener.Start()
+		}
+	}
 	g.registration.Unlock()
 	if err != nil {
 		g.cancel()
-		return errors.Join(err, g.deregister(context.WithoutCancel(ctx)), o.Server.Stop(), g.rpc.Close(), nodes.Close())
+		return errors.Join(err, g.deregister(context.WithoutCancel(ctx)), o.Server.Stop(), g.listener.Close(), g.opts.OneWay.ReleaseGate())
 	}
 	g.started = true
 	return nil
 }
 
-func (g *Gate) register(ctx context.Context, state drpc.State) error {
+func (g *Gate) register(ctx context.Context, state membership.State) error {
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
 	g.member.State = state.String()
-	err := g.opts.Registry.Register(ctx, &g.member)
+	err := g.opts.Members.Register(ctx, &g.member)
 	if err == nil {
 		g.state.Store(uint32(state))
 	}
@@ -132,9 +141,15 @@ func (g *Gate) register(ctx context.Context, state drpc.State) error {
 }
 
 func (g *Gate) deregister(parent context.Context) error {
+	// 联合登记同时承载 Unary 端点。无论启动回滚还是正常关闭，都只由宿主撤销租约。
+	if g.opts.Members.Shared() {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(parent, controlTimeout)
 	defer cancel()
-	return g.opts.Registry.Deregister(ctx, &g.member)
+	err := g.opts.Members.Deregister(ctx, &g.member)
+	txlog.DebugContext(ctx, "gate deregistration returned", "instanceID", g.opts.ID, "err", err)
+	return err
 }
 
 // Close 先停止接入和上行提交，再排空物理连接和控制回调，最后等待异步清理。
@@ -143,7 +158,7 @@ func (g *Gate) Close() error {
 	return g.Shutdown(context.Background())
 }
 
-// Shutdown 用调用方的剩余期限更新和撤销登记。即使登记失败，已启动的物理接入也必须关闭。
+// Shutdown 停止物理接入。独立登记由 Gate 撤销，联合登记随宿主交接结束。
 func (g *Gate) Shutdown(ctx context.Context) error {
 	g.life.Lock()
 	defer g.life.Unlock()
@@ -163,47 +178,50 @@ func (g *Gate) Shutdown(ctx context.Context) error {
 
 func (g *Gate) shutdown(ctx context.Context) {
 	g.registration.Lock()
-	g.state.Store(uint32(drpc.Hang))
-	g.cancel()
-	hangErr := g.register(ctx, drpc.Hang)
+	published := g.accepting()
+	g.state.Store(uint32(membership.Hang))
+	// Hang 已封闭准入。后续命令可立即拒绝，无需等待登记 I/O。
 	g.registration.Unlock()
+	g.cancel()
+	var hangErr error
+	if published {
+		hangErr = g.register(ctx, membership.Hang)
+	}
 
 	stopErr := g.opts.Server.Stop()
-	g.state.Store(uint32(drpc.Shut))
+	g.state.Store(uint32(membership.Shut))
 	g.removeErr = g.deregister(ctx)
-	rpcErr := g.rpc.Close()
-	// 两个任务生产者均已停止。普通事件只等待本地投递尝试。
+	listenerErr := g.listener.Close()
+	// 物理接入与单向通信已停，Hang 已封闭新确认命令。等待在途命令和派生清理任务。
 	g.tasks.Wait()
-	g.closeErr = errors.Join(hangErr, stopErr, rpcErr, g.nodes.Close())
+	g.closeErr = errors.Join(hangErr, stopErr, listenerErr, g.opts.OneWay.ReleaseGate())
 }
 
-func (g *Gate) current() drpc.State              { return drpc.State(g.state.Load()) }
-func (p provider) GetState() (drpc.State, error) { return p.current(), nil }
-func (p provider) SetState(state drpc.State) error {
-	p.registration.Lock()
-	defer p.registration.Unlock()
-	if state != drpc.Work && state != drpc.Busy || !p.accepting() {
-		return transport.ErrInvalidArgument
-	}
-	if p.current() == state {
-		return nil
-	}
-	return p.register(context.Background(), state)
-}
-
+func (g *Gate) current() membership.State { return membership.State(g.state.Load()) }
 func (g *Gate) accepting() bool {
 	s := g.current()
-	return s == drpc.Work || s == drpc.Busy
+	return s == membership.Work || s == membership.Busy
 }
 
 func (g *Gate) ConnectionCount() int64 { return g.sessions.count.Load() }
+
+// BoundUserCount 只统计本地仍绑定物理连接的 UID，不含短断保留的逻辑会话。
+func (g *Gate) BoundUserCount() int64 {
+	g.sessions.mu.RLock()
+	defer g.sessions.mu.RUnlock()
+	return int64(len(g.sessions.users))
+}
 
 // HasNode 使用当前 Gate 的实际路由快照，不额外查询注册中心。
 func (g *Gate) HasNode(id string) bool { return g.nodes != nil && g.nodes.HasNode(id) }
 
 // Disconnect 只等待物理连接收发与同步断开回调。拒绝接入不依赖可用的 Node。
 func (g *Gate) Disconnect(cid int64) error {
-	return (provider{g}).Disconnect(context.Background(), drpc.Conn, cid, false)
+	c, err := (provider{g}).lookup(oneway.Conn, cid)
+	if err != nil {
+		return err
+	}
+	return c.Close(false)
 }
 
 func (g *Gate) connect(c *network.Conn) {
@@ -219,13 +237,13 @@ func (g *Gate) connect(c *network.Conn) {
 		fn(c)
 	}
 	// 允许没有事件订阅者。单个目标投递失败由 Link 记录。
-	_ = g.nodes.Trigger(g.sending, drpc.Connected, c.ID(), 0)
+	_ = g.nodes.Trigger(g.sending, oneway.Connected, c.ID(), 0)
 	entry.binding.Unlock()
 }
 
 func (g *Gate) disconnect(c *network.Conn) {
 	// Stop 可早于读协程启动，此时网络仍回调 Disconnect，但没有配对的接入。
-	if g.sessions.find(drpc.Conn, c.ID()) == nil {
+	if g.sessions.find(oneway.Conn, c.ID()) == nil {
 		return
 	}
 	if fn := g.opts.Hooks.Disconnect; fn != nil {
@@ -240,7 +258,7 @@ func (g *Gate) disconnect(c *network.Conn) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
-		_ = g.nodes.Trigger(ctx, drpc.Disconnected, cid, uid)
+		_ = g.nodes.Trigger(ctx, oneway.Disconnected, cid, uid)
 	})
 }
 
@@ -270,22 +288,26 @@ func (g *Gate) receive(c *network.Conn, b *buffer.Buffer) {
 		b.Release()
 		return
 	}
-	err = g.nodes.Deliver(g.sending, "", c.ID(), c.UID(), route, b)
+	err = g.nodes.Deliver(g.sending, c.ID(), c.UID(), route, b)
 	switch {
-	case err == nil:
+	case err == nil, errors.Is(err, link.ErrNotFoundUserLocation):
+		// 未绑定的玩家上行沿用丢弃语义。
+		return
 	case errors.Is(err, link.ErrNotFoundRoute):
 		g.failure("route")
 	case errors.Is(err, link.ErrNotFoundEndpoint):
 		g.failure("endpoint")
 	case errors.Is(err, context.Canceled) && g.sending.Err() != nil:
 		g.failure("shutdown")
+	case errors.Is(err, oneway.ErrFull), errors.Is(err, oneway.ErrDirectoryUnavailable), errors.Is(err, net.ErrClosed):
+		g.failure("send_rejected")
 	default:
 		g.failure("delivery")
 	}
 }
 
-func (p provider) lookup(kind drpc.Session, id int64) (*connection, error) {
-	if p.current() == drpc.Shut {
+func (p provider) lookup(kind oneway.Session, id int64) (*connection, error) {
+	if p.current() == membership.Shut {
 		return nil, net.ErrClosed
 	}
 	if !validKind(kind) {
@@ -298,42 +320,10 @@ func (p provider) lookup(kind drpc.Session, id int64) (*connection, error) {
 	return c, nil
 }
 
-func (p provider) Disconnect(_ context.Context, kind drpc.Session, id int64, force bool) error {
-	c, err := p.lookup(kind, id)
-	if err != nil {
-		return err
-	}
-	return c.Close(force)
-}
-
-func (p provider) GetIP(_ context.Context, kind drpc.Session, id int64) (string, error) {
-	c, err := p.lookup(kind, id)
-	if err != nil {
-		return "", err
-	}
-	host, _, err := net.SplitHostPort(c.RemoteAddr().String())
-	return host, err
-}
-
-func (p provider) IsOnline(_ context.Context, kind drpc.Session, id int64) (bool, error) {
+func (p provider) IsOnline(_ context.Context, kind oneway.Session, id int64) (bool, error) {
 	_, err := p.lookup(kind, id)
 	if errors.Is(err, transport.ErrNotFoundSession) {
 		return false, nil
 	}
 	return err == nil, err
-}
-
-func (p provider) Stat(_ context.Context, kind drpc.Session) (int64, error) {
-	if p.current() == drpc.Shut {
-		return 0, net.ErrClosed
-	}
-	if kind == drpc.Conn {
-		return p.ConnectionCount(), nil
-	}
-	if kind != drpc.User {
-		return 0, transport.ErrInvalidArgument
-	}
-	p.sessions.mu.RLock()
-	defer p.sessions.mu.RUnlock()
-	return int64(len(p.sessions.users)), nil
 }

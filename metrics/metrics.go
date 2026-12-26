@@ -1,4 +1,4 @@
-// Package metrics 提供 SID 邮箱、Mesh 一元 RPC、Actor、存储、服务发现和 Go/进程指标。
+// Package metrics 提供 SID 邮箱、业务 Unary、Actor、存储、服务发现和 Go/进程指标。
 // 各模块通过 Record 系列函数观测，Handler 暴露独立注册表，Listen 可选地启动专用采集端口。
 // 邮箱统计通过 RegisterMailboxMetrics 按采集读取，不接管被观察资源的生命周期。
 package metrics

@@ -31,7 +31,6 @@ func TestServiceContextExposesCModsWithoutLifecycleOwnership(t *testing.T) {
 	runtime := &runtime{
 		config:    Config{AppID: "context-test"},
 		lifecycle: root,
-		rpc:       &txrpc.Host{},
 		directory: discovery.NewServiceDirectory(),
 		instance:  discovery.Instance{ID: "game-1", Services: []string{"game"}, Endpoint: "127.0.0.1:9000", Status: discovery.StatusRunning},
 		selectedCMods: map[CModID]struct{}{
@@ -42,6 +41,8 @@ func TestServiceContextExposesCModsWithoutLifecycleOwnership(t *testing.T) {
 		},
 	}
 	scope := fixtureInstance(runtime)
+	scope.rpc = &txrpc.Host{}
+	scope.id, scope.name = "service-a", "game"
 	scope.storage = &storageRuntime{}
 	scope.transaction = &txn.Runtime{}
 	serviceContext := &serviceContext{runtime: runtime, scope: scope, admission: ingress}
@@ -65,7 +66,7 @@ func TestServiceContextExposesCModsWithoutLifecycleOwnership(t *testing.T) {
 		t.Fatal("Tasks exposes lifecycle cancellation")
 	}
 	if _, ok := any(serviceContext.RPC()).(interface{ Stop(context.Context) error }); ok {
-		t.Fatal("RPC exposes shared host shutdown")
+		t.Fatal("RPC 借用方取得了实例宿主的关闭权")
 	}
 	if _, ok := any(serviceContext.Transaction()).(interface{ Shutdown(context.Context) error }); ok {
 		t.Fatal("Transaction exposes runtime shutdown")

@@ -8,7 +8,7 @@ import (
 )
 
 func TestReservedEndpoint(t *testing.T) {
-	for _, scheme := range []string{"drpc", "grpc"} {
+	for _, scheme := range []string{"oneway", "grpc"} {
 		t.Run(scheme, func(t *testing.T) {
 			secure := scheme == "grpc"
 			ln, endpoint, err := ListenEndpoint(scheme, "127.0.0.1:0", secure)

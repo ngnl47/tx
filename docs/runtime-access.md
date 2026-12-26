@@ -1,6 +1,6 @@
 # 启动绑定与显式执行上下文
 
-CMod 仍由项目显式声明，GD 元数据只选择存储模式，不自动启用 CMod。同一个 `server.Server` 可组合多个服务。每个服务实例独立装配存储、事务、任务和 Cluster，持有本实例的连接与缓存。进程统一协调启动与关闭，按需提供发现身份、SessionID 发号与 RPC 监听。详见[资源归属图](design.md#runtime-ownership)。
+CMod 仍由项目显式声明，GD 元数据只选择存储模式，不自动启用 CMod。同一个 `server.Server` 可组合多个服务。每个服务实例独立装配存储、事务、任务、Cluster 与[业务 Unary](design.md#instance-unary)，持有本实例的连接与缓存。进程统一协调启动与关闭，按需协调发现租约与 SessionID 发号。详见[资源归属图](design.md#runtime-ownership)。
 
 ## 启动绑定
 
@@ -14,9 +14,9 @@ CMod 仍由项目显式声明，GD 元数据只选择存储模式，不自动启
 
 `txruntime.Procedure(ctx)` 与 `CModProcedure()` 均返回同一类受限执行视图，只提供 Call/Submit；其动态值不暴露事务运行时的 Drain、配置或提交参与者绑定能力。这些管理操作由框架拥有。
 
-同样，Redis 命令借用值不携带连接 Close 或配置方法，gRPC 协议注册回调只取得注册视图，不能通过类型断言取回共享服务器的 Stop/GracefulStop。原生命令、返回类型和生成协议登记方式不变。Mongo 高级查询的官方句柄仍遵守下文明确的调用方约定。
+同样，Redis 命令借用值不携带连接 Close 或配置方法，gRPC 协议注册回调只取得注册视图，不能通过类型断言取回实例宿主的 Stop/GracefulStop。原生命令、返回类型和生成协议登记方式不变。Mongo 高级查询的官方句柄仍遵守下文明确的调用方约定。
 
-普通只读使用 `data.SnapshotGD*(ctx, id)`。启用共享缓存时，完整 `data.FindGD*(ctx, id)` 与 `db.Create/Remove` 必须在 Procedure 内执行，修改交由 WriteBack；显式声明 `domain` 的 [Fusion 私有根](api-reference.md#fusion-procedure) 由 Procedure 同步提交。其余未启用缓存或显式排除的独占对象使用 Find 与 `db.Save/Create/Remove` 直接存取。所有入口显式传 ctx，不提供 Access、对象式 db.Find 或可选上下文包装。N2 应用中，需要访问 GD 的 Handler 通过 beginOperation 创建默认十秒操作期限，继承消息取消、较短期限与事务关联，方法返回时释放。Module 沿用 ctx，不重建根范围；纯内存规则不要求 ctx。活跃 Procedure 中 `db.Save/SaveChange` 拒绝直接持久化；`db.Create` 通过唯一缓存占位、事务回滚与 WriteBack 首次写入登记新根对象。标准宿主的首次共享 Create 与查询复用同一 EntityCache 懒初始化入口，不要求业务先查询或预热；缺少 Provider 或受管写回仍报错，低层 txn/writeback SPI 仍由组合者显式装配。结束后的事务 ctx 不得用于存储写入。 Actor 通信由生成的 Due 原生客户端执行，显式指定 NID 与 UID，不创建第二套宿主。
+普通只读使用 `data.SnapshotGD*(ctx, id)`。启用共享缓存时，完整 `data.FindGD*(ctx, id)` 与 `db.Create/Remove` 必须在 Procedure 内执行，修改交由 WriteBack；显式声明 `domain` 的 [Fusion 私有根](api-reference.md#fusion-procedure) 由 Procedure 同步提交。其余未启用缓存或显式排除的独占对象使用 Find 与 `db.Save/Create/Remove` 直接存取。所有入口显式传 ctx，不提供 Access、对象式 db.Find 或可选上下文包装。N2 应用中，需要访问 GD 的 Handler 通过 beginOperation 创建默认十秒操作期限，继承消息取消、较短期限与事务关联，方法返回时释放。Module 沿用 ctx，不重建根范围；纯内存规则不要求 ctx。活跃 Procedure 中 `db.Save/SaveChange` 拒绝直接持久化；`db.Create` 通过唯一缓存占位、事务回滚与 WriteBack 首次写入登记新根对象。标准宿主的首次共享 Create 与查询复用同一 EntityCache 懒初始化入口，不要求业务先查询或预热；缺少 Provider 或受管写回仍报错，低层 txn/writeback SPI 仍由组合者显式装配。结束后的事务 ctx 不得用于存储写入。跨实例调用由[生成的 Actor 引用](api-reference.md#actor-communication)按实体归属或指定的服务实例 ID 定向发送。
 
 模块可以保存资源与自己拥有的配置缓存、查询索引，不保存当前玩家、请求上下文或事务，不增加逐请求 Service 包装。单例获取和测试清理由项目管理，不能推导出跨进程状态唯一性。
 
@@ -112,7 +112,8 @@ GD 原生解码使用 BSON 标签，必须为每条文档创建新对象，再�
 统一服务入口的可选 ServiceFlusher.Flush(ctx) 在全部 Actor 与已登记后台任务排空后、CMod 排水前执行。服务在此完成自己负责的持久化、在途响应或会话退役，不把必要工作留到 Stop。已成功的服务 Flush 不因其他服务/传输失败重复执行。
 
 ```text
-停止外部准入 → 主动输入停领并等待本地 Handler → 关闭 Actor 准入 → 服务后台任务退出 → 完整 Node.Close
+停止外部准入 → 主动输入停领并等待本地 Handler → 关闭 Actor 准入
+  → 公布排水状态 → 等待服务后台任务退出 → ActorRuntime.WaitQuiesced
   → 等业务 RPC 响应 → Procedure 排水 → ServiceFlusher.Flush → CMod 排水
   → 正常退出确认 → 撤销业务登记 → Drained → 正常 Stop 释放资源
 ```
@@ -172,6 +173,6 @@ CMod 准备连接、读取 ConsumerInfo、静态校验
 
 启动取消与根生命周期分离，保留必要依赖用于失败清理；回调须响应取消，框架不强杀 goroutine。RPC Host 的失败回调由 Server 接收，独立使用 Host 时可传 nil；回调不能同步等待 Host 关闭。控制面同理。正常 Stop、根取消与 gRPC 正常停止不报告故障。
 
-项目 Gate 负责 due TCP/WebSocket 监听与物理连接。每条连接由宿主分配 CID，交给 tx 会话执行器。排水时，Gate 取消连接上下文并等待网络层与会话协程完成，之后才关闭路由器和邮箱。服务遇到不可恢复的运行错误可通过 `Context.ReportFatal(error)` 报告给 Server。
+项目 Gate 负责 WebSocket 监听与物理连接。每条连接由宿主分配 CID，交给 tx 会话执行器。排水时，Gate 取消连接上下文并等待网络层与会话协程完成，之后才关闭路由器和邮箱。服务遇到不可恢复的运行错误可通过 `Context.ReportFatal(error)` 报告给 Server。
 
 `task-stream` 在 `Start` 期间连接并核对源流。仅发布时无需查询消费者。启用 `task-consumer` 时，其 `Start` 校验消费者、死信和所需补漏资源，暂不领取消息。`OpenInput` 准备订阅，失败时保留诊断并回收已取得的资源。公布成功后，`StartInput` 先启动已配置的补漏循环，再启动普通消费循环。拉取时的运行错误按消费契约处理，框架不自动重建消费者或重启服务。

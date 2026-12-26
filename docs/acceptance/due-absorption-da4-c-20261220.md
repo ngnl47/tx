@@ -7,7 +7,7 @@
 | 顺序 | 变更与验证 |
 | --- | --- |
 | 共享资源 | [cluster.Config.Open](../../modules/cluster/resources.go) 交给进程一个 Owner。它持有 Registry、Locator、Mesh 和退出登记，向服务借出 Resources。共享目录下两个独立 Owner 的关闭、编解码、连接和退出确认见[资源回归](../../modules/cluster/resources_test.go) |
-| 服务级 Node | 应用工厂（[DA5-B](due-absorption-da5-b-20261220.md) 已迁移）提供参数，[宿主](../../server/cmod_node.go)确定身份并创建唯一 Node。业务拿到 [actor.Node](../../internal/cluster/node/view.go)，没有启动、销毁和关闭共享连接的权限。保留项目 CMod、NodeSpec 和确认回调，DA5 再处理声明 |
+| 服务级 Node | 应用工厂（[DA5-B](due-absorption-da5-b-20261220.md) 已迁移）提供参数，宿主（当时的 `server/cmod_node.go`）确定身份并创建唯一 Node。业务拿到 [actor.Node](../../internal/cluster/node/view.go)，没有启动、销毁和关闭共享连接的权限。保留项目 CMod、NodeSpec 和确认回调，DA5 再处理声明 |
 | 静态分派 | [协议模板](../../../txgen/gen/templates/protocol.go.tmpl)与 [Actor 引用模板](../../../txgen/gen/templates/actors.go.tmpl)使用 tx 公开契约。服务方法注册返回错误，由 [Game](../../../txgame/server/services/game/binding.go)、[Pvp](../../../txgame/server/services/pvp/binding.go) 和 [Sched](../../../txgame/server/services/sched/service.go)传回启动方。普通 Tell 不等执行结果，Call 只交付本次结果，结果未知不重投 |
 | 接入与工具 | [Gate](../../../txgame/server/services/gate/network.go) 与 [KCP](../../modules/network/kcp.go)走 tx 的接入层。[txbot](../../../txbot/modules/transport/ws.go) 由 [tx/client](../../client/client.go)驱动，保留心跳、握手、错误与回放语义。生成工程与消费工程不直接导入 tx/internal |
 

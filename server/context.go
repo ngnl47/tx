@@ -59,15 +59,16 @@ type FusionStorage interface {
 // Context 供 Service 和 Setup 在装配时借用运行时能力。项目 CMod 通过自己的 CMods 字段借用直接依赖。
 // 未声明或不可用的能力在 Service 和 Setup 回调边界转为启动错误，普通业务 panic 继续传播。
 type Context interface {
-	// CModCluster 只借出本实例的资源。Node 的间接依赖不授予访问权。
-	CModCluster() *cluster.Resources
-	// CModNode 返回所属服务的 Node 路由与 Actor API；Init 阶段用于绑定，Start 后可执行任务。
-	CModNode() *actor.Node
+	// 只允许访问服务直接声明的能力。Setup 没有实例资源的借用权。
+	CModOneWay() *cluster.OneWay
+	CModLocator() *cluster.Locations
+	CModActorRuntime() *actor.Runtime
+	CModEntityHost() *EntityHost
 	// Runtime 返回可在启动装配中绑定的能力；Setup 不授予实例资源，服务仅可借用本实例直接选用的能力。
 	Runtime() txruntime.Provider
 	// AppID 返回当前应用的稳定集群标识。
 	AppID() string
-	// Instance 返回当前进程已注册的实例快照。
+	// Instance 返回本服务的身份和本地生命周期状态。通信声明来自有效目录，进程上下文只返回进程身份。
 	Instance() discovery.Instance
 	// Tasks 返回当前 owner 的后台任务入口。
 	Tasks() lifecycle.Tasks
@@ -83,8 +84,10 @@ type Context interface {
 	CModMongoStorage() MongoStorage
 	// CModFusionStorage 返回已声明的 Fusion 文档能力。
 	CModFusionStorage() FusionStorage
-	// CModRPC 返回共享 gRPC Host 的服务注册入口。
+	// CModRPC 返回本服务实例的业务方法登记入口。
 	CModRPC() txrpc.Registrar
+	// CModRPCClient 返回本服务实例借用的定向调用能力。
+	CModRPCClient() txrpc.Client
 	// CModDiscovery 返回 Watch 维护的只读服务实例目录。
 	CModDiscovery() discovery.Directory
 	// CModSessionID 返回已声明的 SessionID 分配能力。
@@ -94,12 +97,14 @@ type Context interface {
 	CModProcedure() txn.Executor
 }
 
+// InstanceDirectory 同时提供实例查询和实体承载资格查询，无登记和撤销权限。
+type InstanceDirectory = framework.InstanceDirectory
+
 type contextView struct {
-	cluster *clusterCMod
-	node    *nodeCMod
-	kernel  framework.Context
-	owner   string
-	setup   bool
+	instance *serviceAdapter
+	kernel   framework.Context
+	owner    string
+	setup    bool
 }
 
 func newSetupContext(kernel framework.Context) *contextView {
@@ -188,7 +193,20 @@ func (view *contextView) CModRPC() txrpc.Registrar {
 	return value
 }
 
+func (view *contextView) CModRPCClient() txrpc.Client {
+	view.require(CModRPCClient)
+	value := view.kernel.RPCClient()
+	if value == nil {
+		panic(framework.CapabilityError{Err: view.unavailable(CModRPCClient)})
+	}
+	return value
+}
+
 func (view *contextView) CModDiscovery() discovery.Directory {
+	return view.directory()
+}
+
+func (view *contextView) directory() framework.InstanceDirectory {
 	view.require(CModDiscovery)
 	value := view.kernel.Directory()
 	if value == nil {
@@ -303,4 +321,36 @@ func (view *contextView) ReportFatal(err error) {
 	if view != nil && view.kernel != nil {
 		view.kernel.ReportFatal(err)
 	}
+}
+
+func (v *contextView) CModOneWay() *cluster.OneWay {
+	v.require(CModOneWay)
+	if v.instance == nil || v.instance.oneway.owner == nil {
+		panic(framework.CapabilityError{Err: v.unavailable(CModOneWay)})
+	}
+	return v.instance.oneway.owner.OneWay
+}
+
+func (v *contextView) CModLocator() *cluster.Locations {
+	v.require(CModLocator)
+	if v.instance == nil || v.instance.locator.owner == nil {
+		panic(framework.CapabilityError{Err: v.unavailable(CModLocator)})
+	}
+	return v.instance.locator.owner.Locations
+}
+
+func (v *contextView) CModActorRuntime() *actor.Runtime {
+	v.require(CModActorRuntime)
+	if v.instance == nil || v.instance.actors.engine == nil {
+		panic(framework.CapabilityError{Err: v.unavailable(CModActorRuntime)})
+	}
+	return v.instance.actors.engine.View()
+}
+
+func (v *contextView) CModEntityHost() *EntityHost {
+	v.require(CModEntityHost)
+	if v.instance == nil || v.instance.host.bindings == nil {
+		panic(framework.CapabilityError{Err: v.unavailable(CModEntityHost)})
+	}
+	return v.instance.host.bindings
 }

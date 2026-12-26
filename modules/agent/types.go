@@ -1,6 +1,6 @@
-// Package agent 提供 Due Gate 使用的账号验票契约、会话身份和 WebSocket Origin 校验。
+// Package agent 提供 Gate 使用的账号验票契约、会话身份和 WebSocket Origin 校验。
 //
-// 连接与业务收发由 Due 管理，本包不再创建监听器、执行 Serve 循环或定义线上帧。
+// 连接与业务收发由 Gate 管理，本包不再创建监听器、执行 Serve 循环或定义线上帧。
 package agent
 
 import (

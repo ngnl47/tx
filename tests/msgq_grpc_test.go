@@ -1,22 +1,18 @@
 package tests
 
 import (
-	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
-	"slices"
 	"testing"
+
+	msgqpb "github.com/ngnl47/tx/modules/msgq/pb"
 )
 
-// 远端仅控制已有会话；业务发布、订阅和回放不得恢复独立邮箱传输。
+// 查询直接读取权威许可。远端仅允许撤销指定 SID，不承载下行、订阅或回放。
 func TestMsgQGRPCDescriptorOnlyControlsExistingSessions(t *testing.T) {
-	methods := make([]string, len(msgqpb.SessionControlService_ServiceDesc.Methods))
-	for i, m := range msgqpb.SessionControlService_ServiceDesc.Methods {
-		methods[i] = m.MethodName
+	desc := &msgqpb.SessionControlService_ServiceDesc
+	if len(desc.Methods) != 1 || desc.Methods[0].MethodName != "TerminateLogicalSession" {
+		t.Fatalf("远端邮箱控制方法不符合约定: %v", desc.Methods)
 	}
-	slices.Sort(methods)
-	if !slices.Equal(methods, []string{"InspectSession", "TerminateLogicalSession"}) {
-		t.Fatalf("远端邮箱仍开放非会话控制入口: %v", methods)
-	}
-	if len(msgqpb.SessionControlService_ServiceDesc.Streams) != 0 {
+	if len(desc.Streams) != 0 {
 		t.Fatal("远端邮箱仍开放流式入口")
 	}
 }

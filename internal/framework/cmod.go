@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ngnl47/tx/component"
+	"github.com/ngnl47/tx/internal/discovery/membership"
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/meta"
 
@@ -214,6 +215,8 @@ type CModShutdownReporter interface {
 type CModContext interface {
 	// BindService 为实例的接收入口绑定本服务直接取得的能力。
 	BindService(context.Context) context.Context
+	MemberDirectory() (discovery.EtcdConfig, error)
+	PrepareMembers() *membership.Handle
 	AppID() string
 	Instance() discovery.Instance
 	Tasks() lifecycle.Tasks
@@ -222,7 +225,7 @@ type CModContext interface {
 	Storage() Storage
 	StorageFor(meta.StorageMode) ModeStorage
 	RPC() txrpc.Registrar
-	Directory() discovery.Directory
+	Directory() InstanceDirectory
 
 	Transaction() txn.Executor
 	SessionIDs() sessionid.Allocator

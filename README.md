@@ -4,7 +4,7 @@
 
 # tx
 
-`tx` 是 Go 游戏后端框架。通信内核与 Actor 已[迁入 tx](docs/acceptance/due-absorption-da4-c-20261220.md)。框架提供 Gate、Node、服务发现、定位、SID 邮箱与短断回放、GD/GDView、Procedure、EntityCache、WriteBack、Fusion、可靠任务及进程收尾。应用通过统一的 `server` 入口声明服务，按需装配 CMod，并实现业务协议和玩法。
+`tx` 是 Go 游戏后端框架。通信内核与 Actor 已[迁入 tx](docs/acceptance/due-absorption-da4-c-20261220.md)。框架提供 Gate 接入、服务发现与定位、OneWay、业务 Unary、ActorRuntime、SID 邮箱与短断回放、GD/GDView、Procedure、EntityCache、WriteBack、Fusion、可靠任务及进程收尾。应用通过统一的 `server` 入口声明服务，按需装配 CMod，并实现业务协议和玩法。
 
 ## 第一次阅读
 
@@ -15,8 +15,8 @@
 | 定义 GD、命令、配置并生成代码 | [txgen](https://github.com/ngnl47/txgen/blob/main/README.md)、[txconfig](https://github.com/ngnl47/txconfig/blob/main/README.md) |
 | 查公共 API、配置字段与低层示例 | [API 参考](docs/api-reference.md) |
 | 检查实现是否符合团队约定 | [工程约定](docs/engineering-conventions.md)、[审计标准](docs/architecture_audit_standard.md) |
-| 确认已完成能力与下一阶段计划 | [当前计划](docs/IMPLEMENTATION_PLAN.md)、[N2/N3 总表](docs/due-native-routing-plan.md) |
-| 升级 Due 时核对增强与修复 | [fork 保留清单](docs/due-fork-retention.md)、[官方示例对比](docs/due-official-examples-review.md) |
+| 确认已完成能力与下一阶段计划 | [当前计划](docs/IMPLEMENTATION_PLAN.md)、[集群通信验收](docs/acceptance/cluster-communication-gd5-d4-20261227.md) |
+| 装配单向投递、业务调用和本地执行 | [通信装配契约](docs/api-reference.md#actor-communication)、[架构决策](docs/adr/0004-cluster-communication.md) |
 
 [txgame](https://github.com/ngnl47/txgame/blob/master/README.md) 展示受管角色数据、Procedure 和短时对战房间。[txclient](https://github.com/ngnl47/txclient/blob/main/README.md) 展示 TS 协议与大厅 WS；[txbot](https://github.com/ngnl47/txbot/blob/main/README.md) 通过 tx/client 驱动大厅与 Pvp node 的 KCP 乐观帧同步示例。接入、Actor 和通信内核均在 tx 内。构建无需旧仓工作副本，见 [无旧仓构建和跨进程验收](docs/acceptance/due-absorption-da6-20261220.md)。
 
@@ -67,7 +67,7 @@ sequenceDiagram
 
 业务服务还可以使用以下能力，它们不属于每次客户端请求都必须经过的步骤：
 
-- **内部 Actor 调用**：使用 Tell/Call 与 Actor 单邮箱；Game node 与 Pvp node 即使合启也保留独立 NID，跨 Node 路径与拆分部署一致。NATS JetStream 只用于可靠任务。
+- 跨实例的 Actor Tell 通过 OneWay 投递，Call 通过业务 Unary 等待结果。Game 与 Pvp 合启时各有独立实例 ID，沿用拆分部署的通信路径。NATS JetStream 只用于可靠任务。
 - [可靠任务](docs/api-reference.md#task-cmods)可按服务独立启用发布和消费。发布者等待 JetStream 持久确认，消费者通过业务回调执行任务，可按需调用 Actor。
 - **数据存取**：通过生成的 GD/Store 使用 Redis、Mongo 或 Fusion 路径。
 
@@ -76,15 +76,15 @@ sequenceDiagram
 - Login 业务流程、业务身份、排行榜、定时结算、合服和玩法实例的创建/结束规则在应用侧。
 - `Ready` 表示本地会话接入和内部 Role.Enter 准备完成，不表示后续所有业务快照均已到达；重连仅恢复邮箱下行，不自动重投业务请求。登录、借号、顶号与退出流程见[会话设计](docs/design.md#客户端协议与-gate-node)，txgame 普通包入口见[实施计划](docs/IMPLEMENTATION_PLAN.md)。
 - tx 管理寻址、连接、Actor 分派、会话、事务和资源收尾，业务校验权限，不从消息名称推断权限。
-- 同一进程可以组合多个 Service。各实例独占业务资源，现行发现身份、发号与 RPC 监听按需共用。排水以进程为单位。
+- 同一进程可以组合多个 Service。各实例独占业务资源，按需启用自己的 [Unary 监听与客户端](docs/design.md#instance-unary)。进程协调发现租约与发号。排水以进程为单位。
 - Actor 不等于 GD 缓存条目，卸载 Actor 不等于删除数据库或回收全部实体缓存。
-- Role actor 按需创建并驻留至 Node 关闭；Room actor 随业务结束显式销毁。实体首次绑定、旧归属清理与正常退出确认见 [归属契约](docs/actor-placement.md)。
+- Role actor 按需创建并驻留至所属 ActorRuntime 关闭；Room actor 随业务结束显式销毁。实体首次绑定、旧归属清理与正常退出确认见 [归属契约](docs/actor-placement.md)。
 
 ## 包结构
 
 ```text
 tx/
-├── server/         # [L3] 统一服务声明、CMod 视图与服务级 Node
+├── server/         # [L3] 服务声明、实例级模组装配与授权
 ├── cmod/           # [L3] 模组定义、参数、能力导出与可选生命周期
 ├── runtime/        # 操作范围中的 Actor、存储、Procedure 访问
 ├── modules/        # Actor 公开能力、接入身份、SID 邮箱、发现、事务、缓存与可靠任务
@@ -98,7 +98,7 @@ tx/
 ├── lifecycle/      # 准入与生命周期
 ├── log/            # 日志封装
 ├── metrics/        # Prometheus 封装
-├── internal/       # 进程装配、资源管理与可靠任务实现
+├── internal/       # 进程装配、通信与执行内核、可靠任务实现
 └── cmd/            # 运维工具与固定版本协议生成入口
 ```
 
@@ -108,7 +108,7 @@ tx/
 
 1. 在项目 `gen/` 定义 GD 与统一 cmd，使用 txgen 输出 `server/gen/data`、`server/gen/cmd` 和客户端代码。
 2. 项目解析配置，组装 `server.Config`；服务显式声明 CMod，不由 GD 注解推导。
-3. 用完整注册表声明各服务及其 Node，在服务 Init 取得本实例的能力。只启动当前进程选中的服务。
+3. 在服务清单中登记各服务，通过 `Spec.Requires` 声明直接依赖。服务在 `Init` 取得本实例的能力。只启动当前进程选中的服务。
 4. 各服务 Init 组合 Module 与共享 Handler，通过生成接口按需创建原生 Actor；必要的启动工作在 Start 中完成。
 5. 使用显式 ctx 的生成 GD 入口和生成 Actor 调用器；不要在业务方法中创建数据库连接。
 
@@ -125,12 +125,12 @@ return app.Run(ctx, server.RunOptions{
     Services:          []string{"gate", "game", "login"},
     InstanceVersion:   buildVersion,
     InstanceEndpoint:  internalEndpoint,
-    InstanceEndpoints: map[string]string{"gate.websocket": "wss://gate.example.com/"},
+    ServiceEndpoints: map[string]map[string]string{"gate": {"gate.websocket": "wss://gate.example.com/"}},
     RPCListen:         rpcListen,
 })
 ```
 
-`InstanceEndpoint` 发布内部 RPC 地址。`InstanceEndpoints` 可另外发布具名的客户端公开地址，txgame 的 Gate 和 Login 约定使用 `gate.websocket`。每次启动生成新的 `AppID-UUID` 形式 InstanceID，同进程子服务共用，业务按不透明身份使用，不用 RoleID、ServerID 或 WorldID 替代。
+`InstanceEndpoint` 只向装配业务 RPC 的实例公布内部地址。`ServiceEndpoints` 按服务名公布具名端点，txgame 的 Gate 和 Login 约定使用 `gate.websocket`。进程身份用于观测，各服务实例拥有独立的 `AppID-UUID`，定向调用使用完整的实例 ID。见[实例登记](docs/design.md#member-identities)。
 
 Login 签票时分配 `TicketOrder`。Gate 将 `s.CMods.SessionID.AllocateSessionID` 交给选角流程，选角成功后为新 Session 发号，短断恢复沿用原编号。两处发号各自写入同一 etcd 键，以成功响应的 revision 取得 `0 < id <= 2^53-1` 的编号。发号不编码 InstanceID，也不申请 work slot。Registry 成员记录与 Locator 实体绑定分别管理存活和归属。派生发号键、取消/空号、首次切换与恢复要求见[运行身份与发号](docs/design.md#运行身份与-sessionid)。
 
@@ -176,6 +176,6 @@ go test -race ./modules/txn ./modules/entitycache ./modules/writeback
 
 当前 [Actor 归属](docs/actor-placement.md)使用 Locator。旧 NID 已摘除且存在正常退出确认后才允许条件清理；不因成员缺席自动接管，不重投已发送业务请求。
 
-已提交源码、普通包摘要与验收适用范围见 [交付基线](docs/acceptance/due-v268-delivery-baseline-20261128.md)；BON、txbot、大厅阶段容量与 KCP 正式重连各自的交付范围见[统一实施计划](docs/client-protocol-txbot-plan.md)。
+普通 test 制品、生成产物及同版交接见 [GD5-D4 验收](docs/acceptance/cluster-communication-gd5-d4-20261227.md)。BON、txbot、大厅阶段容量与 KCP 正式重连各自的交付范围见[统一实施计划](docs/client-protocol-txbot-plan.md)。
 
 设计与 README 维护现行方案；专题文档维护详细契约；有日期的报告保留原始条件。已完成施工步骤由 Git 历史追溯，不保留互相矛盾的多轮使用说明。

@@ -1,5 +1,7 @@
 # DA4-D 生成、依赖与关闭验收
 
+> 历史验收。文中旧 Mesh 源码可在 tx 的 `8ac1871f2293` 查看，替代路径见 [GD3-C5](cluster-communication-gd3-c5-20261226.md)。
+
 2026-12-20 · `feature/due-absorption` 未提交工作区，Go 1.27.0，darwin/amd64。按 [ADR 0005](../adr/0005-due-absorption.md) 收尾。五模块无需旧仓即可导出和构建，正式通信仍沿用本次迁入的 DRPC、Mesh 和既有包头。下一阶段为 [DA5-A 资源接管](../IMPLEMENTATION_PLAN.md#da5)。
 
 ## 1. 先从空目录导出
@@ -20,7 +22,7 @@
 <a id="deps"></a>
 ## 2. 依赖与制品
 
-- tx、txgen、txgame/server 从 [DA4-C](due-absorption-da4-c-20261220.md#deps) 各 34 个 Due 包降至 0。txgame/gen、txbot 维持 0。移除旧模块声明和 [txgen 临时编译](../../../txgen/tests/generated_compile_test.go)里的旧仓路径。独立 Registry 原型的 3 个用例已迁入 [tx 主模块](../../internal/cluster/registry/registry_test.go)，移除旧模块，保留[历史记录](../../prototypes/due-registry/README.md)与[许可](../../third_party/due/LICENSE)。
+- tx、txgen、txgame/server 从 [DA4-C](due-absorption-da4-c-20261220.md#deps) 各 34 个 Due 包降至 0。txgame/gen、txbot 维持 0。移除旧模块声明和 [txgen 临时编译](../../../txgen/tests/generated_compile_test.go)里的旧仓路径。独立 Registry 原型的 3 个用例已迁入 [tx 主模块](../../internal/discovery/membership/registry_test.go)，移除旧模块，保留[历史记录](../../prototypes/due-registry/README.md)与[许可](../../third_party/due/LICENSE)。
 - `GOWORK=off GOPROXY=off GOTOOLCHAIN=local` 下五模块 `go mod tidy -diff` 无差异，`go list -mod=readonly -deps -test ./...` 和各入口带对应标签的依赖图无旧包。未引入新版本。tx 直接使用已有的 BurntSushi/toml 1.6.0。grpc-go、go-redis 分别保持 tx 的 1.82.1、9.17.3 和 txgame/server 的 1.83.1、9.22.0。
 - 临时副本的 txgen、txgame/gen、txgame/server、txbot 全包构建通过。工作区以 `go build -mod=readonly` 构建下表制品，逐份核对 `go version -m`。数字为依赖模块数，不含主模块。未发现旧模块或旧仓替换。txgame/server 的 `./tools/acceptance/...` 另行构建通过。
 
@@ -51,10 +53,10 @@ Run 退出触发 ─┐
 | [等待实际返回](../../internal/framework/run_shutdown_test.go) | 切换前后都让原 Flush 收到期限后继续阻塞。Run 不能抢先返回或提前释放存储。显式重试成功后只释放一次。另核对[加入已有 Stop](../../server/service_node_shutdown_test.go)、启动回滚及失败退出码 |
 | [登记与排水](../../server/shutdown_result_test.go) | Hang 登记失败不阻断后续写回，错误可合并返回。原任务尚未退出或写回失败时不能伪造正常退出。解除本地绑定等待不删除权威归属 |
 | [Fusion](../../tests/kernel_shutdown_test.go) | 已接纳 Submit 排空后才取最终快照。Redis 写入故障和退出确认故障分阶段重试，提交一次、快照两次、确认两次。独立数据和 Save Redis 验证重启恢复，另以三主 Redis 验证分槽提交 |
-| [应用关闭](../../../txgame/server/services/tests/duegame/formal_shutdown_test.go) | 三个 Actor 在途时关闭准入，释放屏障前保留存储。排空已接纳 Procedure 后读回三次领奖、最终改名和 Save 任务 |
+| [应用关闭](../../../txgame/server/services/tests/gamecluster/formal_shutdown_test.go) | 三个 Actor 在途时关闭准入，释放屏障前保留存储。排空已接纳 Procedure 后读回三次领奖、最终改名和 Save 任务 |
 | [受控失败](../../../txgame/server/internal/writeback/process_shutdown_test.go) | 普通及 race 中原 Hook 一次，成功根一次。另一根正常、恢复、耗尽时分别观察到 1、2、5 次写入尝试，包含后台写入。最终关闭本身限三轮。耗尽保留脏数据与依赖，不确认正常退出，子进程非零退出 |
 | [部署配置](../../modules/cluster/deployment.go) | 先复现 [Gate](../../modules/gate/gate_test.go) 忽略内部地址而公布默认网卡。修复后在 Cluster 打开时读取一次 Gate、Node、Mesh 地址和模式，Gate 的 WS 地址独立。只接管[文档约定的 TOML 与环境变量](../../../txgame/README.md#内部通信地址)，不恢复通用插件或热更新。配置损坏、显式路径不存在或模式未知时报错 |
-| [日志](../../internal/framework/logging_test.go) | 移除 Due Logger、Syncer 和二次资源绑定。门面和命名记录器共用本轮 Handler，旧清理不能撤销新身份。[Mesh panic](../../internal/transport/mesh/mesh_test.go)保留服务端堆栈，调用方仅收到脱敏错误 |
+| [日志](../../internal/framework/logging_test.go) | 移除 Due Logger、Syncer 和二次资源绑定。门面和命名记录器共用本轮 Handler，旧清理不能撤销新身份。Mesh panic（`internal/transport/mesh/mesh_test.go`）保留服务端堆栈，调用方仅收到脱敏错误 |
 
 ## 4. 普通和 race 结果
 

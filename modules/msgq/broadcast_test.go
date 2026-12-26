@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Due 批量委托逐 SID 调用本地邮箱；部分溢出不能回滚或重投健康邮箱。
+// Gate 批量委托逐 SID 调用本地邮箱；部分溢出不能回滚或重投健康邮箱。
 func TestBroadcastPreservesPartialDelivery(t *testing.T) {
 	for _, budget := range []bool{false, true} {
 		name := "单SID上限"

@@ -153,9 +153,7 @@ func TestInvalidInstancePreflight(t *testing.T) {
 		want      string
 	}{
 		{"事务", proc, func(cfg *Config) { cfg.Runtime.Transaction.Module.Async.MaxConcurrent = -1 }, "async"},
-		{"定位地址", cmod.Require("due-cluster"), func(cfg *Config) {
-			cfg.Cluster.BufferBytes = 4096
-			cfg.Cluster.Endpoints = []string{"127.0.0.1:2379"}
+		{"定位地址", cmod.Require("locator"), func(cfg *Config) {
 			cfg.Cluster.RedisURL = "bad://invalid"
 		}, "redis"},
 	} {

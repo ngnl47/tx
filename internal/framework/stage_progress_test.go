@@ -2,12 +2,14 @@ package framework
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
 
 	"github.com/ngnl47/tx/lifecycle"
 	"github.com/ngnl47/tx/modules/control"
+	"github.com/ngnl47/tx/modules/discovery"
 )
 
 func TestServiceDrainResumesIncompleteServices(t *testing.T) {
@@ -61,6 +63,10 @@ func (m *progressCMod) WaitQuiesced(context.Context) error {
 	return m.record("wait", &m.waitErr)
 }
 
+func (m *progressCMod) MarkDraining() {
+	*m.events = append(*m.events, "hang:"+string(m.id))
+}
+
 func (m *progressCMod) ConfirmExit(context.Context) error {
 	return m.record("confirm", &m.confirmErr)
 }
@@ -91,7 +97,6 @@ func TestExecutionQuiesceResumesIncompleteSteps(t *testing.T) {
 	}
 }
 
-func (m *progressCMod) DrainResponses(context.Context) error { return nil }
 func (m *progressCMod) Deregister(context.Context) error {
 	return m.record("remove", &m.removeErr)
 }
@@ -104,7 +109,7 @@ func TestConfirmExitResumesIncompleteOwners(t *testing.T) {
 	game := &progressCMod{cmodLifecycleFake: cmodLifecycleFake{id: "game", events: &events}}
 	pvp := &progressCMod{cmodLifecycleFake: cmodLifecycleFake{id: "pvp", events: &events}, confirmErr: busy, removeErr: unavailable}
 	service := func(mod *progressCMod) Service {
-		return testService{spec: Spec{Name: string(mod.id)}, mods: []CMod{Borrow("due-node", mod, nil)}}
+		return testService{spec: Spec{Name: string(mod.id)}, mods: []CMod{Borrow(CModEntityHost, mod, nil)}}
 	}
 	app, err := New(Config{AppID: "multi-handoff"}, WithService(service(game), service(pvp)))
 	if err != nil {
@@ -125,8 +130,49 @@ func TestConfirmExitResumesIncompleteOwners(t *testing.T) {
 	if err := app.Stop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"start:game", "start:pvp", "pause:pvp", "pause:game", "wait:pvp", "wait:game", "drain:pvp", "drain:game", "confirm:game", "remove:game", "confirm:pvp", "confirm:pvp", "remove:pvp", "remove:pvp", "stop:pvp", "stop:game"}
+	want := []string{"start:game", "start:pvp", "pause:pvp", "pause:game", "hang:game", "hang:pvp", "wait:pvp", "wait:game", "drain:pvp", "drain:game", "confirm:game", "confirm:pvp", "confirm:pvp", "remove:game", "remove:pvp", "remove:pvp", "stop:pvp", "stop:game"}
 	if !slices.Equal(events, want) {
 		t.Fatalf("交接顺序 %v，期望 %v", events, want)
+	}
+}
+
+// 联合登记只撤销一次发现租约。第二份证明失败时不提前撤下第一条登记。
+func TestSharedLeaseWaitsForAllExitProofs(t *testing.T) {
+	endpoint, prefix, observer := sessionIDEtcdEnvironment(t)
+	var events []string
+	pending := errors.New("退出证明尚未提交")
+	service := func(name string, confirmErr error) Service {
+		mod := &progressCMod{cmodLifecycleFake: cmodLifecycleFake{id: CModID(name), events: &events},
+			confirmErr: confirmErr, removeErr: errors.New("联合登记不能逐键撤销")}
+		return testService{spec: Spec{Name: name, Direct: []CModID{CModDiscovery}}, mods: []CMod{Borrow(CModEntityHost, mod, nil)}}
+	}
+	app := newDiscoveryIdentityTestServer(t, endpoint, prefix, "", service("game", nil), service("sched", pending))
+	ctx := t.Context()
+	if err := app.Start(ctx, RunOptions{Services: []string{"game", "sched"}}); err != nil {
+		t.Fatal(err)
+	}
+	defer app.Stop(context.Background())
+	if err := app.Drain(ctx); !errors.Is(err, pending) || app.Status().State != control.StateFailed {
+		t.Fatalf("确认失败时的排水进度 %v %v", err, app.Status())
+	}
+	snapshot, err := observer.Snapshot(ctx, prefix+"/")
+	if err != nil || len(snapshot.Values) != 2 {
+		t.Fatalf("确认失败后登记数 %d %v", len(snapshot.Values), err)
+	}
+	for _, item := range snapshot.Values {
+		var member discovery.Instance
+		if err := json.Unmarshal(item.Value, &member); err != nil || member.Status != discovery.StatusDraining {
+			t.Fatalf("已公布的成员应保留排水状态 %+v %v", member, err)
+		}
+	}
+	if err := app.Drain(ctx); err != nil || app.Status().State != control.StateDrained {
+		t.Fatalf("继续交接 %v %v", err, app.Status())
+	}
+	if snapshot, err := observer.Snapshot(ctx, prefix+"/"); err != nil || len(snapshot.Values) != 0 {
+		t.Fatalf("Drained 后登记数 %d %v", len(snapshot.Values), err)
+	}
+	want := []string{"confirm:game", "confirm:sched", "confirm:sched"}
+	if i := slices.Index(events, "confirm:game"); i < 0 || !slices.Equal(events[i:], want) {
+		t.Fatalf("退出证明或撤销调用 %v", events)
 	}
 }

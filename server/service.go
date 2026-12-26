@@ -45,11 +45,21 @@ type ServiceStopper interface {
 type serviceAdapter struct {
 	registration ServiceRegistration
 	catalog      assembly.Catalog
-	cluster      *clusterCMod
+	oneway       oneWayCMod
+	host         entityHostCMod
+	actors       actorRuntimeCMod
+	locator      locatorCMod
 	defaults     []assembly.Requirement
 	plan         *assembly.Plan
 	prepared     *assembly.Prepared
 	source, view contextView
+}
+
+// 各模组只为本实例已选择的能力创建资源。
+func (a *serviceAdapter) configure(cfg Config) {
+	a.locator.config = cfg.Cluster
+	a.oneway.configure(cfg)
+	a.actors.unmarshal = cfg.NodeUnmarshal
 }
 
 func (a *serviceAdapter) Spec() framework.Spec {
@@ -62,7 +72,7 @@ func (a *serviceAdapter) Spec() framework.Spec {
 // BindResources 仅让内置模组的导出方法访问已选资源。业务入口使用独立的直接授权视图。
 func (a *serviceAdapter) BindResources(runtime framework.Context) {
 	a.plan, a.catalog, a.defaults = nil, nil, nil
-	a.source = contextView{kernel: runtime, cluster: a.cluster, node: a.view.node, setup: true, owner: "builtin"}
+	a.source = contextView{kernel: runtime, setup: true, owner: "builtin"}
 }
 
 type serviceContextKey struct{}

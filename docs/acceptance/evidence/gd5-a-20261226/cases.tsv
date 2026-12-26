@@ -1,0 +1,6 @@
+old	tests/test_combined_services.py::test_split_services[split-services]	12.444
+new	tests/test_combined_services.py::test_split_services[split-services]	15.339
+new	tests/test_combined_services.py::test_combined_services[pvp-game-order1]	16.067
+new	tests/test_gate_restart.py::test_gate_restart[lobby]	20.159
+new	tests/test_sched.py::test_finite_sched[sched]	19.642
+new	tests/test_ownership.py::test_owner_recovery[cluster0]	15.613

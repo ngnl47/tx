@@ -146,7 +146,7 @@ Due fork 仅保留[当前清单](due-fork-retention.md)中有真实调用或明�
 | 已完成 | packet.Read、正文上限、客户端封包与配置 | [包契约](acceptance/due-native-packet-20261127.md)、[配置接线](acceptance/due-runtime-packet-config-20261127.md) |
 | 已完成 | fork 实际调用、有效断言与文档导航 | [按流程分组的 fork 清单](due-fork-retention.md) |
 
-框架测试放在 tx，生成测试放在 txgen，正式接入和业务断言放在 txgame/txclient；tx 不反向引用示例工程。[Registry 故障契约验证](../internal/cluster/registry/registry_test.go)已迁入主模块，按[复跑说明](../prototypes/due-registry/README.md)使用专用 etcd。
+框架测试放在 tx，生成测试放在 txgen，正式接入和业务断言放在 txgame/txclient；tx 不反向引用示例工程。[Registry 故障契约验证](../internal/discovery/membership/registry_test.go)已迁入主模块，按[复跑说明](../prototypes/due-registry/README.md)使用专用 etcd。
 
 ## N3：正式入口有限验收（已收口，2026-11-28）
 

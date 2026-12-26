@@ -1,0 +1,4 @@
+scenario	processes	oneway_endpoints	game_process_unary_handlers	game_process_grpc_server_ok	traces	spans	unary_pairs
+split1	5	4	8	8	33	131	28
+combo1	4	4	24	24	33	131	28
+take1	5	4	6	6	13	39	11

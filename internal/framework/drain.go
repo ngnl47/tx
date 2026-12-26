@@ -64,6 +64,7 @@ func (a *shutdownAttempt) wait(ctx context.Context) error {
 	case <-a.done:
 		return a.err
 	case <-ctx.Done():
+		txlog.DebugContext(ctx, "shutdown observer stopped waiting", "err", ctx.Err())
 		return ctx.Err()
 	}
 }
@@ -173,15 +174,18 @@ func (server *Server) handoff(ctx context.Context) error {
 		return server.handoffErrorLocked(ctx)
 	}
 	if server.cmodHost != nil {
-		if err := server.cmodHost.handoff(ctx, check); err != nil {
+		if err := server.cmodHost.confirmExits(ctx, check); err != nil {
 			return err
+		}
+		if server.discovery == nil {
+			return server.cmodHost.deregisterStandalone(ctx, check)
 		}
 	}
 	if err := check(); err != nil {
 		return err
 	}
 	if server.discovery != nil {
-		// 撤销成员租约。借用的客户端和控制口留给物理关闭。
+		// 所有宿主确认完毕后统一撤销进程租约。借用的客户端和控制口留给物理关闭。
 		return server.discovery.Runtime.Close(ctx)
 	}
 	return nil

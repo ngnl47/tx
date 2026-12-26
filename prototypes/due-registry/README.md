@@ -1,18 +1,18 @@
-# due etcd 成员发现契约验证
+# tx 的 etcd 成员发现契约验证
 
-原独立模块基于 Due v2.6.8（75fb214d）。[回归用例](../../internal/cluster/registry/registry_test.go)已进入 tx 主模块，旧模块已移除。复跑时仅启动一个临时 etcd。注册端、观察端通过独立 TCP 连接访问它。测试按客户端断开现有连接并禁止重拨，其他客户端仍可提交或读回数据。
+原独立模块基于 Due v2.6.8（75fb214d）。[回归用例](../../internal/discovery/membership/registry_test.go)已进入 tx 主模块，旧模块已移除。复跑时仅启动一个临时 etcd。注册端、观察端通过独立 TCP 连接访问它。测试按客户端断开现有连接并禁止重拨，其他客户端仍可提交或读回数据。
 
 ## 如何复跑
 
 本地记录使用 Go 1.27.0、etcd 服务端 v3.5.15、客户端 v3.7.1。压缩影响整个 etcd 实例的历史，环境变量只指向为本次测试创建的专用实例。示例命令在本目录执行。
 
 ```sh
-docker run --rm -d --name tx-due-registry-test -p 127.0.0.1::2379 \
+docker run --rm -d --name tx-registry-test -p 127.0.0.1::2379 \
   quay.io/coreos/etcd:v3.5.15 etcd --data-dir=/tmp/contract-etcd \
   --listen-client-urls=http://0.0.0.0:2379 --advertise-client-urls=http://127.0.0.1:2379
-export TX_DUE_REGISTRY_DEDICATED_ETCD="$(docker port tx-due-registry-test 2379/tcp)"
-go test -mod=readonly -count=1 -timeout=90s -v ../../internal/cluster/registry
-docker stop tx-due-registry-test
+export TX_REGISTRY_DEDICATED_ETCD="$(docker port tx-registry-test 2379/tcp)"
+go test -mod=readonly -count=1 -timeout=90s -v ../../internal/discovery/membership
+docker stop tx-registry-test
 ```
 
 ## 2026-11-14 原版基线

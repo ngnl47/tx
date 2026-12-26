@@ -19,12 +19,18 @@ type RuntimeIdentity struct {
 }
 
 func newRuntimeIdentity(appID string) (RuntimeIdentity, error) {
+	id, err := NewInstanceID(appID)
+	return RuntimeIdentity{InstanceID: id}, err
+}
+
+// NewInstanceID 为一次独立运行生成不透明标识。调用方只比较完整值。
+func NewInstanceID(appID string) (string, error) {
 	if appID == "" || appID != strings.TrimSpace(appID) {
-		return RuntimeIdentity{}, ErrInvalidRuntimeIdentity
+		return "", ErrInvalidRuntimeIdentity
 	}
 	id, err := uuid.NewRandom()
 	if err != nil {
-		return RuntimeIdentity{}, err
+		return "", err
 	}
-	return RuntimeIdentity{InstanceID: appID + "-" + id.String()}, nil
+	return appID + "-" + id.String(), nil
 }

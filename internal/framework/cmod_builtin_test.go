@@ -18,9 +18,14 @@ func TestBuiltInCModsRespectSelectedDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []CModID{CModRPC, CModDiscovery, CModSessionID, CModRedisStorage, CModMongoStorage, CModFusionStorage}
-	if got := plan.logicalOrder(); !slices.Equal(got, want) {
-		t.Fatalf("启动顺序 = %v，期望 %v", got, want)
+	got := plan.logicalOrder()
+	for _, pair := range [][2]CModID{
+		{CModDiscovery, CModSessionID}, {CModDiscovery, CModRPC},
+		{CModRedisStorage, CModFusionStorage}, {CModMongoStorage, CModFusionStorage},
+	} {
+		if i := slices.Index(got, pair[0]); i < 0 || i >= slices.Index(got, pair[1]) {
+			t.Fatalf("%s 应先于 %s 启动，实际 %v", pair[0], pair[1], got)
+		}
 	}
 	if got := cmodTopology(plan.ordered, ServiceSelection{}); !slices.Equal(got, []string{"fusion-storage:game(scheduler=delay)"}) {
 		t.Fatalf("内部组件 = %v", got)
@@ -83,8 +88,8 @@ func TestRPCOnlyServiceDoesNotRequireStorageOrGeneratedData(t *testing.T) {
 	if app.Context().Storage() != nil {
 		t.Fatal("RPC-only service unexpectedly assembled storage")
 	}
-	if !app.Context().HasCMod(CModRPC) {
-		t.Fatal("RPC-only service did not start CModRPC")
+	if app.Context().HasCMod(CModRPC) || app.Context().RPC() != nil || app.runtime.instances[0].rpc == nil {
+		t.Fatal("RPC 归属错误")
 	}
 }
 

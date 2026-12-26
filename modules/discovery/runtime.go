@@ -166,13 +166,13 @@ func (runtime *Runtime) watchOnce(ctx context.Context) error {
 	// 每轮独立发布入口，失效与发布共用锁，拒绝旧轮次的迟到快照。
 	active := true
 	services := NewServiceDirectory()
-	services.publish = func(values []Instance) error {
+	services.publish = func(values []Instance, revision int64) error {
 		runtime.watchMu.Lock()
 		if !active || ctx.Err() != nil {
 			runtime.watchMu.Unlock()
 			return context.Canceled
 		}
-		if err := runtime.directory.Replace(values); err != nil {
+		if err := runtime.directory.replaceAt(values, revision); err != nil {
 			runtime.watchMu.Unlock()
 			return err
 		}

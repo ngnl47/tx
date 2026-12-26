@@ -10,7 +10,6 @@ import (
 
 	txlog "github.com/ngnl47/tx/log"
 	"github.com/ngnl47/tx/meta"
-
 	"github.com/ngnl47/tx/modules/control"
 	"github.com/ngnl47/tx/modules/discovery"
 )
@@ -25,10 +24,10 @@ func WithService(services ...Service) Option {
 	}
 }
 
-// WithNodePublication 将最终公布交给内置通信层，宿主只决定提交时机。
-func WithNodePublication(publish func(context.Context, []Service) error) Option {
+// WithActorInputPublication 将最终公布交给内置通信层，宿主只决定提交时机。
+func WithActorInputPublication(publish func(context.Context, []Service) error) Option {
 	return func(s *Server) error {
-		s.publishNodes = publish
+		s.publishActorInputs = publish
 		return nil
 	}
 }
@@ -75,12 +74,12 @@ func WithSetup(setup func(Context) (cleanup func(), err error)) Option {
 type Server struct {
 	config Config
 
-	servicePhases  map[string]*servicePhase
-	services       []Service
-	configProvider CModConfigProvider
-	publishNodes   func(context.Context, []Service) error
-	types          meta.TypeRegistry
-	setups         []func(Context) (func(), error)
+	servicePhases      map[string]*servicePhase
+	services           []Service
+	configProvider     CModConfigProvider
+	publishActorInputs func(context.Context, []Service) error
+	types              meta.TypeRegistry
+	setups             []func(Context) (func(), error)
 
 	// mu 协调启动、关闭和交接尝试，禁止生命周期阶段并行执行。
 	mu           sync.Mutex
@@ -161,7 +160,7 @@ func (server *Server) Run(ctx context.Context, options RunOptions) error {
 //	  → 按依赖启动 CMod → 执行 Setup → 初始化实体放置
 //	  → 服务 Init → 准备 Node、RPC 与控制入口
 //	  → 全部服务 Start 成功 → 开放会话发号与服务准入
-//	  → 打开输入资源 → 标记进程 Running → 整批公布 Node 和 Mesh → 启动领取
+//	  → 打开输入资源 → 标记进程 Running → 公布本批实例与通信端点 → 启动领取
 //	任一阶段失败 → shutdown 回滚；未收尾完成则保留资源供 Stop 重试
 //
 // 公布 Work 是首次分配的提交点。提交后到达的取消按运行期关闭处理。
@@ -258,11 +257,9 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 		selectedCMods: plan.process,
 		instances:     plan.instances,
 		instance: discovery.Instance{
-			Endpoint:  strings.TrimSpace(options.InstanceEndpoint),
-			Endpoints: maps.Clone(options.InstanceEndpoints),
-			Version:   strings.TrimSpace(options.InstanceVersion),
-			Services:  selectedServiceNames(selected),
-			Status:    discovery.StatusStarting,
+			Version:  strings.TrimSpace(options.InstanceVersion),
+			Services: selectedServiceNames(selected),
+			Status:   discovery.StatusStarting,
 		},
 	}
 	server.mu.Lock()
@@ -272,6 +269,9 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 	for i, spec := range plan.services {
 		inst := plan.instances[i]
 		inst.runtime = runtime
+		inst.endpoints = maps.Clone(options.ServiceEndpoints[spec.Name])
+		// rpc 仅用于选择本实例公布地址。实际端点统一由宿主写入 Endpoint。
+		delete(inst.endpoints, "rpc")
 		inst.provider = inst.access(spec)
 		runtime.serviceAccess[spec.Name] = inst.provider
 		runtime.servicePhases[spec.Name] = &servicePhase{}
@@ -319,9 +319,11 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 	if err := cmodHost.open(ctx); err != nil {
 		return err
 	}
-	if runtime.rpc != nil {
-		if err := runtime.rpc.Start(root, server.reportFatal); err != nil {
-			return fmt.Errorf("framework: start RPC host: %w", err)
+	for _, inst := range runtime.instances {
+		if inst.rpc != nil {
+			if err := inst.rpc.Start(root, server.reportFatal); err != nil {
+				return fmt.Errorf("framework: start %s RPC: %w", inst.name, err)
+			}
 		}
 	}
 	if err := server.startControl(options.ControlListen); err != nil {
@@ -347,11 +349,6 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	if server.discovery != nil {
-		if err := server.discovery.MarkRunning(ctx); err != nil {
-			return fmt.Errorf("framework: mark discovery running: %w", err)
-		}
-	}
 	// 所有可回滚钩子都已结束。提交期间不持有状态锁，Stop 仍等 startDone。
 	server.mu.Lock()
 	startupErr = errors.Join(context.Cause(ctx), server.fatalErr)
@@ -359,20 +356,29 @@ func (server *Server) Start(ctx context.Context, options RunOptions) (err error)
 	if startupErr != nil {
 		return startupErr
 	}
-	if server.publishNodes != nil {
-		if err := server.publishNodes(ctx, selected); err != nil {
-			return fmt.Errorf("framework: publish nodes: %w", err)
+	if server.discovery != nil {
+		if err := server.publishInstances(ctx); err != nil {
+			return fmt.Errorf("framework: publish instances: %w", err)
+		}
+	} else if server.publishActorInputs != nil {
+		if err := server.publishActorInputs(ctx, selected); err != nil {
+			return fmt.Errorf("framework: publish actor inputs: %w", err)
 		}
 	}
 	committed = true
 	runtime.setInstanceStatus(discovery.StatusRunning)
+	// 整批公布成功才开放实例方法。主动输入的首次调用可以直接使用本批端点。
+	for _, current := range host.started {
+		if inst := current.access.scope; inst.rpc != nil {
+			inst.rpcIngress.Store(current.ingress)
+		}
+	}
 	cmodHost.inputs.start()
 	txlog.Info("server started successfully",
 		"app", server.config.AppID,
 		"services", strings.Join(selectedServiceNames(selected), ","),
 		"cmods", strings.Join(plan.ownerIDs(), ","),
 		"components", strings.Join(cmodTopology(plan.ordered, newServiceSelection(selected)), ";"),
-		"endpoint", server.runtime.instanceSnapshot().Endpoint,
 	)
 	return nil
 }

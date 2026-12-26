@@ -7,26 +7,22 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"net"
 	"os"
 	"testing"
 	"time"
 
 	core "github.com/ngnl47/tx/internal/cluster"
-	"github.com/ngnl47/tx/internal/cluster/link"
 	"github.com/ngnl47/tx/internal/transport"
-	"github.com/ngnl47/tx/internal/transport/drpc"
 	"github.com/ngnl47/tx/modules/cluster"
 	"github.com/ngnl47/tx/protocol"
 	"github.com/redis/go-redis/v9"
 )
 
 // 回放正文包含 8 字节 SID 序号和完整业务帧。用本次宿主的读取上限核对客户端的固定包头。
-func checkOwnerTraffic(t *testing.T, r *cluster.Resources, limit int, cooldown time.Duration) {
+func checkOwnerTraffic(t *testing.T, r *cluster.OneWay, limit, connections int) {
 	t.Helper()
-	opts := link.ClientOptions(drpc.Gate, "gate", r.IsReleaseMode())
-	if r.BufferBytes() != limit || opts.FaultRecoveryTime != cooldown {
-		t.Fatalf("正文上限=%d，故障冷却=%v", r.BufferBytes(), opts.FaultRecoveryTime)
+	if n := core.ConnectionsPerTarget(r); n != connections || r.BufferBytes() != limit {
+		t.Fatalf("连接数=%d，正文上限=%d", n, r.BufferBytes())
 	}
 	body := bytes.Repeat([]byte{0x7f}, limit-8-13)
 	inner, err := protocol.PackMessage(70001, -2, body)
@@ -61,7 +57,7 @@ func checkOwnerTraffic(t *testing.T, r *cluster.Resources, limit int, cooldown t
 
 // 两次启动可共享外部目录，不能互相替换编解码配置或关闭对方的客户端。
 func TestSharedDirectoryAndIndependentOwners(t *testing.T) {
-	etcd, addr := os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
+	etcd, addr := os.Getenv("TX_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
 	if etcd == "" || addr == "" {
 		t.Skip("需要独占 etcd 和 Redis")
 	}
@@ -73,23 +69,20 @@ func TestSharedDirectoryAndIndependentOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg := cluster.Config{Endpoints: []string{etcd}, Namespace: "tx-owner-" + rand.Text(), RedisURL: "redis://" + addr + "/13", BufferBytes: 1024}
-	t.Setenv("DUE_MODE", "debug")
+	cfg := cluster.Config{Endpoints: []string{etcd}, Namespace: "tx-owner-" + rand.Text(), RedisURL: "redis://" + addr + "/13", BufferBytes: 1024, ConnectionsPerTarget: 2}
 	host, err := cfg.Open(ctx)
 	check(err)
 	defer host.Close()
-	// 冷却由启动时的通信模式决定。后启动的实例不得反向修改前一个实例。
-	t.Setenv("DUE_MODE", "pre-release")
-	cfg.BufferBytes, cfg.MeshMetrics = 4096, true
+	// 每个实例只读取自己的启动配置，后启动的实例不得反向修改前一个实例。
+	cfg.BufferBytes = 4096
+	cfg.ConnectionsPerTarget = 3
 	peer, err := cfg.Open(ctx)
 	check(err)
 	defer peer.Close()
-	r := host.Resources
-	checkOwnerTraffic(t, r, 1024, 0)
-	checkOwnerTraffic(t, peer.Resources, 4096, 5*time.Second)
-	client, err := r.MeshClient("direct://game-a")
-	check(err)
-	for _, borrower := range []any{r, r.Registry, r.Locator, r.Authority().Exits, client} {
+	r := host.OneWay
+	checkOwnerTraffic(t, r, 1024, 2)
+	checkOwnerTraffic(t, peer.OneWay, 4096, 3)
+	for _, borrower := range []any{r, host.Locations, host.Locator, host.Authority().Exits, host.Authority().Discovery} {
 		if _, ok := borrower.(io.Closer); ok {
 			t.Fatalf("%T 暴露了共享资源的关闭权", borrower)
 		}
@@ -97,8 +90,8 @@ func TestSharedDirectoryAndIndependentOwners(t *testing.T) {
 	db := redis.NewClient(&redis.Options{Addr: addr, DB: 13})
 	defer db.Close()
 	defer db.Del(ctx, cfg.Namespace+":locate:user:42:node", cfg.Namespace+"/normal-exits/game-a")
-	member := &cluster.ServiceInstance{ID: "game-a", Kind: cluster.Node, Name: cluster.Node, Alias: "game", State: cluster.Work.String()}
-	reg := core.Registry(r)
+	member := &cluster.ServiceInstance{ID: "game-a", EntityHost: true, Kind: cluster.Node, Name: cluster.Node, Alias: "game", State: cluster.Work.String()}
+	reg := core.Members(r)
 	check(reg.Register(ctx, member))
 	defer reg.Deregister(ctx, member)
 	if nid, err := peer.Authority().Resolve(ctx, 42, "game", true); err != nil || nid != member.ID {
@@ -118,10 +111,7 @@ func TestSharedDirectoryAndIndependentOwners(t *testing.T) {
 	check(host.ConfirmExit(ctx, member.ID))
 	check(host.Close())
 	check(host.Close())
-	if _, err := r.MeshClient("direct://game-a"); !errors.Is(err, net.ErrClosed) {
-		t.Fatal("关闭后仍可获取 RPC 客户端", err)
-	}
-	if _, err := r.Confirmed(ctx, member.ID); err == nil {
+	if _, err := host.Confirmed(ctx, member.ID); err == nil {
 		t.Fatal("关闭后仍可访问专用 Redis")
 	}
 	if confirmed, err := peer.Confirmed(ctx, member.ID); err != nil || !confirmed {

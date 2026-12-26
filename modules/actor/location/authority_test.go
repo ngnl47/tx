@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/ngnl47/tx/internal/cluster/link"
-	"github.com/ngnl47/tx/internal/cluster/registry"
-	"github.com/ngnl47/tx/internal/transport/drpc"
+	"github.com/ngnl47/tx/internal/discovery/membership"
+	"github.com/ngnl47/tx/modules/discovery"
 )
 
 func setupAuthority() (*fixture, Authority) {
@@ -29,14 +29,15 @@ func TestAuthorityChecksOwnerAndService(t *testing.T) {
 	}
 	// 旧节点仍登记，即便已看到退出确认也不能清理绑定。
 	f.exits["b"] = true
-	for _, invalid := range []*registry.ServiceInstance{
-		{ID: "b", Alias: "pvp", State: drpc.Work.String()},
-		{ID: "b", Alias: "game", State: drpc.Busy.String()},
-		{ID: "b", Alias: "game", State: drpc.Hang.String()},
-		{ID: "b", Alias: "game", State: drpc.Shut.String()},
+	for _, invalid := range []*membership.Member{
+		{ID: "b", Alias: "game", State: membership.Work.String()},
+		{ID: "b", EntityHost: true, Alias: "pvp", State: membership.Work.String()},
+		{ID: "b", EntityHost: true, Alias: "game", State: membership.Busy.String()},
+		{ID: "b", EntityHost: true, Alias: "game", State: membership.Hang.String()},
+		{ID: "b", EntityHost: true, Alias: "game", State: membership.Shut.String()},
 	} {
-		a.Discovery = candidateDiscovery{members: []*registry.ServiceInstance{
-			{ID: "other", Alias: "game", State: drpc.Work.String()}, invalid,
+		a.Discovery = candidateDiscovery{members: []*membership.Member{
+			{ID: "other", EntityHost: true, Alias: "game", State: membership.Work.String()}, invalid,
 		}}
 		if _, err := a.Resolve(t.Context(), 1, "game", true); !errors.Is(err, link.ErrNotFoundEndpoint) || f.owner != "b" {
 			t.Fatal("仍登记的非工作节点或错误服务不能接纳或改派", invalid, err, f.owner)
@@ -61,11 +62,53 @@ func TestAuthorityRetirement(t *testing.T) {
 	}
 }
 
+// 调用方拿到旧宿主退出证明后，仍须等有效快照确认该身份已撤销。
+func TestAuthorityDirectoryHandoff(t *testing.T) {
+	f, a := setupAuthority()
+	directory := discovery.NewServiceDirectory()
+	a.Discovery = directory
+	replace := func(instance discovery.Instance) {
+		t.Helper()
+		if err := directory.Replace([]discovery.Instance{instance}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := discovery.Instance{
+		ID: "old", Services: []string{"sched"}, Endpoint: "127.0.0.1:9001",
+		State: membership.Work.String(), Status: discovery.StatusRunning,
+	}
+	resolve := func() (string, error) { return a.Resolve(t.Context(), 1, "sched", true) }
+	replace(target)
+	if _, err := resolve(); !errors.Is(err, link.ErrNotFoundEndpoint) || f.owner != "" {
+		t.Fatalf("仅有 Unary 和 Work 就获得实体 %q: %v", f.owner, err)
+	}
+	target.EntityHost = true
+	replace(target)
+	if got, err := resolve(); err != nil || got != target.ID {
+		t.Fatal("首次绑定失败", got, err)
+	}
+	f.exits[target.ID] = true
+	target.Status = discovery.StatusDraining
+	replace(target)
+	if _, err := resolve(); !errors.Is(err, link.ErrNotFoundEndpoint) || f.owner != target.ID {
+		t.Fatal("旧宿主仍在排水时清理了归属", f.owner, err)
+	}
+	directory.Invalidate()
+	if _, err := resolve(); !errors.Is(err, membership.ErrDirectoryUnavailable) || f.owner != target.ID {
+		t.Fatal("目录失效时凭退出证明清理了归属", f.owner, err)
+	}
+	target.ID, target.Status = "new", discovery.StatusRunning
+	replace(target)
+	if got, err := resolve(); err != nil || got != target.ID || f.owner != got || f.binds != 2 {
+		t.Fatal("同址换代后未切到新实例", got, f.owner, f.binds, err)
+	}
+}
+
 func TestAuthorityUsesWinnerOutsideSnapshot(t *testing.T) {
 	f, a := setupAuthority()
 	f.owner, f.exits["a"] = "a", true
 	a.Discovery = candidateDiscovery{
-		members: []*registry.ServiceInstance{{ID: "b", Alias: "game", State: drpc.Work.String()}},
+		members: []*membership.Member{{ID: "b", EntityHost: true, Alias: "game", State: membership.Work.String()}},
 		// 另一发起方在本次读到 A 后完成条件清理和首次绑定，且看到了不同的候选。
 		beforeReturn: func() { f.owner = "winner" },
 	}
@@ -79,7 +122,7 @@ func TestAuthorityCanceledBeforeBinding(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	a.Discovery = candidateDiscovery{
-		members:      []*registry.ServiceInstance{{ID: "b", Alias: "game", State: drpc.Work.String()}},
+		members:      []*membership.Member{{ID: "b", EntityHost: true, Alias: "game", State: membership.Work.String()}},
 		beforeReturn: cancel,
 	}
 	if _, err := a.Resolve(ctx, 1, "game", true); !errors.Is(err, context.Canceled) || f.owner != "" {

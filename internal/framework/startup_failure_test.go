@@ -108,7 +108,7 @@ func TestCancellationDuringSuccessfulPublication(t *testing.T) {
 		return nil
 	}
 	var err error
-	app, err = New(Config{AppID: "cancel-at-commit"}, WithService(service), WithNodePublication(publish))
+	app, err = New(Config{AppID: "cancel-at-commit"}, WithService(service), WithActorInputPublication(publish))
 	if err != nil {
 		t.Fatal(err)
 	}

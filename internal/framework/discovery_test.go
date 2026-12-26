@@ -76,7 +76,7 @@ func TestDiscoveryAutomaticIdentityWithEtcd(t *testing.T) {
 	}
 }
 
-func TestDiscoveryAutomaticIdentityIsSharedByServicesWithEtcd(t *testing.T) {
+func TestDiscoveryPublishesDistinctServiceIdentitiesWithEtcd(t *testing.T) {
 	endpoint := os.Getenv("TX_ETCD_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("set TX_ETCD_ENDPOINT to run the etcd integration test")
@@ -114,7 +114,7 @@ func TestDiscoveryAutomaticIdentityIsSharedByServicesWithEtcd(t *testing.T) {
 		t.Fatalf("start server: %v", err)
 	}
 	t.Cleanup(func() { _ = server.Stop(context.Background()) })
-	if calls != 1 || observed == "" || observed != firstID || observed != secondID {
+	if calls != 1 || observed == "" || observed == firstID || observed == secondID || firstID == secondID || firstID == "" || secondID == "" {
 		t.Fatalf("观测 %d 次，实例 ID 分别为 %q, %q, %q", calls, observed, firstID, secondID)
 	}
 	if !slices.Equal(server.Context().Instance().Services, []string{"game", "login"}) {

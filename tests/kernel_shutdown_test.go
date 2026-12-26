@@ -38,26 +38,28 @@ func (v *kernelRoot) FusionCreateStore() storage.ChangeStore {
 // 测试服务独立拥有一个最终快照。它的 Flush 失败与同步 Fusion 提交分开判定。
 type kernelService struct {
 	CMods struct {
-		Node      *actor.Node
-		Cluster   *cluster.Resources
-		Procedure txn.Executor
-		Redis     server.RedisStorage
-		Mongo     server.MongoStorage
-		Fusion    server.FusionStorage
+		OneWay       *cluster.OneWay
+		EntityHost   *server.EntityHost
+		ActorRuntime *actor.Runtime
+		Locator      *cluster.Locations
+		Procedure    txn.Executor
+		Redis        server.RedisStorage
+		Mongo        server.MongoStorage
+		Fusion       server.FusionStorage
 	}
-	init  func() error
+	init  func(context.Context) error
 	flush func(context.Context) error
 	stop  func(context.Context) error
 }
 
-func (s *kernelService) Init(context.Context) error      { return s.init() }
+func (s *kernelService) Init(ctx context.Context) error  { return s.init(ctx) }
 func (s *kernelService) Flush(ctx context.Context) error { return s.flush(ctx) }
 func (s *kernelService) Stop(ctx context.Context) error  { return s.stop(ctx) }
 
 // 单机集成夹具只操作本次命名空间，集群定位和存储数据分库。
 func kernelConfig(t *testing.T, ns string) server.Config {
 	t.Helper()
-	etcd, addr := os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
+	etcd, addr := os.Getenv("TX_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
 	data, save, mongoURI := os.Getenv("TX_ST2_REDIS_URI"), os.Getenv("TX_ST3_SAVE_URI"), os.Getenv("TX_MONGO_URI")
 	if etcd == "" || addr == "" || data == "" || save == "" || mongoURI == "" || os.Getenv("TX_ST2_CLUSTER_ADDR") != "" {
 		t.Skip("需要专用 etcd、定位 Redis、数据和 Save 单机 Redis、MongoDB")
@@ -87,7 +89,8 @@ func kernelGame(t *testing.T, cfg server.Config, types *meta.Registry, service *
 	t.Helper()
 	app, err := server.New(cfg).GeneratedData(types).Services(server.ServiceRegistration{
 		Spec: server.ServiceSpec{Name: "game", Requires: append([]cmod.Requirement{
-			cmod.Require("due-node"), cmod.Require("due-cluster"),
+			cmod.Require("locator"), cmod.Require("entity-host"), cmod.Require("actor-runtime"),
+			server.OneWayOptions{ReceiveActors: true},
 			cmod.Require("procedure"), cmod.Require("fusion-storage"),
 			cmod.Require("redis-storage"), cmod.Require("mongo-storage"),
 		}, extra...)},
@@ -123,8 +126,6 @@ func TestKernelFusionShutdown(t *testing.T) {
 	observerCluster, err := cfg.Cluster.Open(ctx)
 	check(err)
 	defer func() { check(observerCluster.Close()) }()
-	var host *cluster.Resources
-	var n *actor.Node
 	var k *actor.Kind
 	var nid string
 	positions := kernelRedis(t, cfg.Cluster.RedisURL)
@@ -167,8 +168,8 @@ func TestKernelFusionShutdown(t *testing.T) {
 	flushes, stops := 0, 0
 	service.flush = func(ctx context.Context) error {
 		flushes++
-		if n.State() != cluster.Shut || future == nil {
-			return errors.New("Node 尚未退出就冲刷快照")
+		if service.CMods.OneWay.State() != cluster.Shut || future == nil {
+			return errors.New("单向接收尚未退出就冲刷快照")
 		}
 		select {
 		case <-future.Done():
@@ -193,15 +194,13 @@ func TestKernelFusionShutdown(t *testing.T) {
 		}
 		return nil
 	}
-	service.init = func() error {
-		host = service.CMods.Cluster
-		n = service.CMods.Node
-		nid = n.ID()
-		if err := n.OnClose(func() { close(closing) }); err != nil {
+	service.init = func(context.Context) error {
+		nid = service.CMods.ActorRuntime.ID()
+		if err := service.CMods.ActorRuntime.OnClose(func() { close(closing) }); err != nil {
 			return err
 		}
 		var err error
-		k, err = n.RegisterActorKind("role", 1, nil)
+		k, err = service.CMods.ActorRuntime.RegisterActorKind("role", 1, nil)
 		if err != nil {
 			return err
 		}
@@ -225,7 +224,8 @@ func TestKernelFusionShutdown(t *testing.T) {
 	}()
 	defer finishSubmit()
 	defer finishActor()
-	check(n.BindLocal(ctx, 1001))
+	_, bindErr := service.CMods.EntityHost.BindLocal(ctx, 1001)
+	check(bindErr)
 	a, _, err := k.Activate(ctx, 1001)
 	check(err)
 	results := make(chan actor.Result, 1)
@@ -234,7 +234,7 @@ func TestKernelFusionShutdown(t *testing.T) {
 	stopping := make(chan error, 1)
 	go func() { stopping <- app.Drain(ctx) }()
 	await(closing)
-	if n.State() != cluster.Hang {
+	if service.CMods.OneWay.State() != cluster.Hang {
 		t.Fatal("未等待执行中的 Actor")
 	}
 	check(alive(ctx))
@@ -258,8 +258,8 @@ func TestKernelFusionShutdown(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
-	if n.State() != cluster.Shut {
-		t.Fatal("Node 尚未退出就封闭了根事务准入")
+	if service.CMods.OneWay.State() != cluster.Shut {
+		t.Fatal("单向接收尚未退出就封闭了根事务准入")
 	}
 	check(alive(ctx))
 	finishSubmit()
@@ -269,12 +269,12 @@ func TestKernelFusionShutdown(t *testing.T) {
 	retained := func() {
 		t.Helper()
 		check(alive(ctx))
-		confirmed, e := host.Confirmed(ctx, nid)
+		confirmed, e := service.CMods.Locator.Confirmed(ctx, nid)
 		check(e)
-		bound, e := host.Locator.LocateNode(ctx, 1001, "game")
+		bound, e := service.CMods.Locator.LocateNode(ctx, 1001, "game")
 		check(e)
-		// 从仍在使用的进程级资源核对登记及归属。
-		members, e := host.Registry.Services(ctx, cluster.Node)
+		// 排水失败后仍可借用本实例的成员目录和定位资源。
+		members, e := service.CMods.OneWay.Members(ctx, cluster.Node)
 		check(e)
 		if confirmed || bound != nid || len(members) != 1 || members[0].ID != nid {
 			t.Fatal("提前确认退出、清除归属或注销节点", confirmed, bound, members)
@@ -302,8 +302,8 @@ func TestKernelFusionShutdown(t *testing.T) {
 	if confirmed, err := observerCluster.Confirmed(ctx, nid); err != nil || !confirmed || stops != 0 {
 		t.Fatalf("交接结果不完整 confirmed=%v stops=%d err=%v", confirmed, stops, err)
 	}
-	if members, err := observerCluster.Registry.Services(ctx, cluster.Node); err != nil || len(members) != 0 {
-		t.Fatalf("Drained 后 Node 登记残留 %v err=%v", members, err)
+	if members, err := observerCluster.Members(ctx, cluster.Node); err != nil || len(members) != 0 {
+		t.Fatalf("Drained 后单向接收登记残留 %v err=%v", members, err)
 	}
 	if pending() != rev {
 		t.Fatal("重试快照时重复提交了 Fusion 根")
@@ -321,14 +321,14 @@ func TestKernelFusionShutdown(t *testing.T) {
 	if !ok || stops != 1 || flushes != 2 || !found || status.State != lifecycle.ServiceStopped || status.Failure != nil {
 		t.Fatal("未按失败阶段恢复或未完成退出")
 	}
-	if _, e := host.Confirmed(ctx, nid); !errors.Is(e, redis.ErrClosed) {
-		t.Fatalf("宿主退出后集群连接仍可借用: %v", e)
+	if _, e := service.CMods.Locator.Confirmed(ctx, nid); !errors.Is(e, redis.ErrClosed) {
+		t.Fatalf("宿主退出后定位连接仍可借用: %v", e)
 	}
 	if !errors.Is(redisDB.Ping(ctx).Err(), redis.ErrClosed) || !errors.Is(mongoDB.Client().Ping(ctx, nil), mongo.ErrClientDisconnected) {
 		t.Fatal("依赖未随宿主关闭")
 	}
-	if m, e := observerCluster.Registry.Services(ctx, cluster.Node); e != nil || len(m) != 0 {
-		t.Fatal("Node 退出后登记残留", m, e)
+	if m, e := observerCluster.Members(ctx, cluster.Node); e != nil || len(m) != 0 {
+		t.Fatal("退出后单向接收登记残留", m, e)
 	}
 	if pending() != rev {
 		t.Fatal("物理关闭改变了已交接的修订")

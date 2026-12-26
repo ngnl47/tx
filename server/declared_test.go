@@ -35,8 +35,12 @@ func TestDeclaredBeforePhysicalRPC(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := app.Start(t.Context(), RunOptions{Services: services, RPCListen: "invalid address"}); !errors.Is(err, early) {
-			t.Fatalf("%v Before 未先于 RPC 监听执行 %v", services, err)
+		// Before 只约束本实例。notify 可先打开自己的监听，不受 gate 的启动钩子约束。
+		opts := RunOptions{Services: services, ServiceEndpoints: map[string]map[string]string{
+			"gate": {"rpc": "invalid address"},
+		}}
+		if err := app.Start(t.Context(), opts); !errors.Is(err, early) {
+			t.Fatalf("%v Before 未先于 gate 自身的 RPC 监听执行 %v", services, err)
 		}
 	}
 }
@@ -84,8 +88,8 @@ func TestDeclaredProcedureStorageSelection(t *testing.T) {
 	}
 }
 
-// 同一个 RPC 监听可排在实例 A 的 Mongo 前、实例 B 的 Mongo 后，不构成依赖环。
-func TestLocalStorageOrderingAroundSharedRPC(t *testing.T) {
+// 实例 A 先启 RPC，实例 B 先启 Mongo。两个实例的局部顺序不构成依赖环。
+func TestLocalStorageOrderingAroundInstanceRPC(t *testing.T) {
 	definition := func(name, requires, before string) cmod.Registration {
 		return cmod.Define(cmod.Spec{
 			Name: name, Requires: []cmod.Requirement{cmod.Require(requires)}, Before: []string{before},

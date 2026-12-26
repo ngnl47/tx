@@ -65,7 +65,7 @@ func Registration(cfg Config) server.ServiceRegistration {
 - 上例中的消费入口仅需启用。业务通过 `s.handleTask` 处理已领取任务，无需持有消费者。如果还要发布任务，应直接声明发布模组，并在 `s.CMods` 下声明相应的发布接口。两者可以独立选择。
 - `Build` 检查定义清单。服务选择可以晚到 `Run`，仅为选中的实例解析依赖、转换配置、构造和预检。所有实例通过预检后才能开始资源操作。单启 Login 不读取 Game 的任务配置。
 - [cmod.Define](../../cmod/example_test.go) 关联 Spec、强类型工厂和该模组的导出。Options 实现 `CModName()`，可携带参数与回调。无参数工厂使用 `cmod.Unit`。每次工厂调用产生一个新的纯模组对象，资源操作留给 Start。模组代码无需引入具体项目服务类型。
-- 项目可复用定义，实例之间不共享活跃对象。进程协调信号、Control、日志和观测出口。现行发现身份、发号及旧 RPC 监听的过渡范围由实施计划限定，不能据此授予跨服务访问权。
+- 项目可复用定义，实例之间不共享活跃对象。进程协调信号、Control、日志和观测出口。发现租约和发号由进程协调。[GD3-C1](../IMPLEMENTATION_PLAN.md#gd3-c1) 已将业务 Unary 监听与客户端纳入实例独占范围，不能跨服务借权。
 
 <a id="graph"></a>
 ## 3. 一份图，两种能力访问
@@ -97,7 +97,7 @@ func Registration(cfg Config) server.ServiceRegistration {
 | 构造、Validate | 配置和注入关系有效，无连接、监听或后台工作 |
 | CMod.Start、Service.Init | 按依赖顺序取得资源，绑定业务方法。开始取得资源的所有者即纳入回滚 |
 | Open、Service.Start | 先准备通信资源和本地执行入口，全部服务启动成功后开放发号与本地准入 |
-| OpenInput、公布、StartInput | 先登记收尾责任并准备输入资源。完成可失败的准备后，整批公布 Node 与 Mesh，随后启动主动领取。没有 Node 的服务也遵守同一提交顺序 |
+| OpenInput、公布、StartInput | 先登记收尾责任并准备输入资源。完成可失败的准备后，整批公布实例与通信资格，随后启动主动领取。没有 Node 的服务也遵守同一提交顺序 |
 | Quiesce、WaitQuiesced | 同类入口先全部通知，再等真实完成。先停领并等已领取工作，再封闭其依赖的执行入口。服务解除阻塞后等待在途请求、任务及 Actor 回调 |
 | Procedure、Service.Flush、CMod.Drain | 先等所有已接纳事务及同步后续，再形成最终业务结果。产生新写入的工作必须在对应下游排水前结束 |
 | 交接、Drained | 必要持久化与业务响应收尾完成，正常退出证明、业务身份撤销均得到确认，所有实例满足条件后方可发布 |
@@ -105,7 +105,7 @@ func Registration(cfg Config) server.ServiceRegistration {
 
 宿主显式取得已装配运行时的事务收尾、正常退出证明及撤销登记能力，缺少必要接线应在启动前失败。普通模组不能凭同名方法获得这些权限。启动回滚和致命失效不签发正常退出证明。核验启动部分成功后失败时不会留下无法接管的首次绑定。
 
-[SA4-A](../IMPLEMENTATION_PLAN.md#sa4-a) 将首次分配资格集中到一次 etcd 事务。同批记录各持独立租约。提前登记会让其他 Gate 给可能启动失败的 Game 创建持久归属。提前拉取又会让积压任务在本机可分配前消耗投递次数。只在业务回调里等待无法保护有限投递额度，因此打开输入与开始领取分开。
+[SA4-A](../IMPLEMENTATION_PLAN.md#sa4-a) 将首次分配资格集中到一次 etcd 事务。当时同批记录各持独立租约。[GD2 第 2 项](../IMPLEMENTATION_PLAN.md#gd2-identity)已改为同批实例共用进程租约。提前登记会让其他 Gate 给可能启动失败的 Game 创建持久归属。提前拉取又会让积压任务在本机可分配前消耗投递次数。只在业务回调里等待无法保护有限投递额度，因此打开输入与开始领取分开。
 
 任务队列采用三个模组。TaskStream 持有连接并提供包内读写视图。TaskPublisher 提供发布能力。TaskConsumer 负责消费及补漏，通过主动输入阶段接入。仅发布不启动消费。Worker 需要跟踪超时后仍在运行的 Handler。续期、死信、确认和重交由任务适配器按 [JetStream 契约](../deployment/jetstream-tasks.md)执行，宿主不识别任务类型。
 

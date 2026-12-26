@@ -1,15 +1,21 @@
 # ADR 0003 · Actor 运行时内核与实例生命周期
 
-2026-12-18 · **[A4-F](../IMPLEMENTATION_PLAN.md#actor-a4-f) 已完成四仓本机联合验收。** [实施与验收顺序](../IMPLEMENTATION_PLAN.md#actor-runtime)以四仓联合切换为界。生命周期及应用接入边界见 [Actor 生命周期](../service-actor-lifecycle.md)、[实体归属](../actor-placement.md)和[生成契约](../../../txgen/docs/due-native-declarations.md)。正式接入以当前四仓的配套接口为准。
+2026-12-18 · **[A4-F](../IMPLEMENTATION_PLAN.md#actor-a4-f) 已完成四仓本机联合验收。** [原实施顺序](../IMPLEMENTATION_PLAN.md#actor-runtime)和第 5、6 节保留当时的替换条件与证据。现行接入见 [Actor 生命周期](../service-actor-lifecycle.md)、[实体归属](../actor-placement.md)和[生成契约](../../../txgen/docs/due-native-declarations.md)。
+
+[GD3-C2](../IMPLEMENTATION_PLAN.md#gd3-c2) 更新了传输接线。本文中的 Mesh Call 在当前生成代码中通过实例业务 Unary 调用，沿用下述激活、邮箱与完成契约。
+
+[GD4-D4](../IMPLEMENTATION_PLAN.md#gd4-d4) 更新了单向入口。下文共享 Router 的准入职责由[静态直入或有序 Router](../design.md#oneway-messaging)承接，生成入口与手写 `GateRoute` 共用来源、拒绝与清队语义。
+
+[GD5-D3b](../IMPLEMENTATION_PLAN.md#gd5-d3b) 将本地执行独立装配为 [ActorRuntime](../api-reference.md#服务级-node-装配)。旧 Node 的执行职责由该实例的唯一内核承担。过渡期 Node 仍接入单向通信，并负责实体承载登记与正常退出证明。仅有本地 Actor 不授予集群实体承载资格。
 
 ## 1. 决策与范围
 
-同步 Fusion 已将数据读写和提交交给 Procedure 与存储层。Actor 仍负责按实体寻址、串行执行及执行权交还。在 `due-for-tx` 内演进现有 Node 和 Actor，今后随 Due 一起吸收进 tx。只维护一个内核。复用 Router、请求池、Node 退出屏障及既有通信组件，不在 tx 再建调度器。
+同步 Fusion 已将数据读写和提交交给 Procedure 与存储层。Actor 负责本地实体寻址、串行执行及执行权交还。A4 在 `due-for-tx` 内演进 Node 和 Actor，[吸收完成](0005-due-absorption.md)后由 tx 维护单一执行内核。实例表、请求池和退出等待归 ActorRuntime，按需挂接单向 Router。
 
-- 一个 Node 的一个 Kind 只装配一次方法和共享 Handler，维护一张本地实例表。一个活跃实例一个有界邮箱、一个串行执行者。Handler 可并发服务不同实体，不能保存当前请求或玩家状态。
-- Role 按需驻留至节点退出。业务房间有自己的执行器、Tick、资格与终局流程。通信 Actor 负责分派，停止它不能销毁业务房间。房间示例使用的生命周期规则留在 txgame。
-- 沿用现有 Locator 的 `(Service, UID) → NID` 与首次绑定权限。本地 `(Node, Kind, ID)` 只允许一代拥有执行权。实例句柄表示本进程的一次激活，不作为分布式所有权凭证。
-- 集群规模按节点分摊。先验证单节点驻留和热点隔离，不引入共享执行池、通用空闲淘汰、虚拟迁移、第二套目录或可靠重投。保留现有 DRPC、Mesh、会话与 Control 边界。[摘流与 Fleet](0002-service-lifecycle.md)仍暂停。
+- 一个 ActorRuntime 的一个 Kind 只装配一次方法和共享 Handler，维护一张本地实例表。一个活跃实例一个有界邮箱、一个串行执行者。Handler 可并发服务不同实体，不能保存当前请求或玩家状态。
+- Role 按需驻留至 ActorRuntime 退出。业务房间有自己的执行器、Tick、资格与终局流程。通信 Actor 负责分派，停止它不能销毁业务房间。房间示例使用的生命周期规则留在 txgame。
+- 沿用 Locator 的 `(Service, UID) → NID` 与首次绑定权限。本地 `(ServiceInstance, Kind, ID)` 只允许一代拥有执行权。实例句柄表示本进程的一次激活，不作为分布式所有权凭证。
+- 集群规模按节点分摊。先验证单节点驻留和热点隔离，不引入共享执行池、通用空闲淘汰、虚拟迁移、第二套目录或可靠重投。A4 当时保留的 DRPC 和 Mesh 已由 [ADR 0004](0004-cluster-communication.md) 后续阶段替代。[摘流与 Fleet](0002-service-lifecycle.md)仍暂停。
 
 依据为 [EC-01～03](../engineering-conventions.md#ec-01)、[EC-08～11](../engineering-conventions.md#ec-08)。选择静态装配可消除逐实例登记与初始化屏障。独立执行者在同步等待时只占住本实体，代价是每个活跃实例持有协程和邮箱。A3 没有给出生产邮箱容量或整机容量结论。
 
@@ -23,8 +29,8 @@
 | Gate → Role | 已认证玩家 UID 查已有 Role | 共享 Router 只尝试入队一次，拒绝沿用原错误响应出口 |
 | Gate → 房间 Play | 已进入玩家 UID 查绑定的具体房间实例，正文 RoomID 只作校验 | 不冷建，不按正文改派。换绑、离开和旧代清理只解除匹配的绑定 |
 | 内部 Tell，当前仅 Fightroom.Act | 校验内部来源后，按传输目标 RoomID 查已有实例，不查玩家绑定 | 共享 Router 不等外部 I/O 或邮箱空位。缺失、停止或满载由接收侧记录投递失败，不补发、不回客户端 |
-| Game / Sched 的 Mesh Call | 按方法权限复用或核验宿主后冷建，保留 Sched 单例 ID 检查 | 独立调用可有限等空位，等待业务结果 |
-| Pvp 的 Mesh Call | 只有获准建房的 Create 可冷建，其他方法只查已有实例 | 命中后统一入邮箱。确认缺失时的业务结果由 Pvp 负责，见下表 |
+| Game / Sched 的 Actor Call | 按方法权限复用或核验宿主后冷建，保留 Sched 单例 ID 检查 | 独立调用可有限等空位，等待业务结果 |
+| Pvp 的 Actor Call | 只有获准建房的 Create 可冷建，其他方法只查已有实例 | 命中后统一入邮箱。确认缺失时的业务结果由 Pvp 负责，见下表 |
 | KCP 直连 | 先验票据或现有连接绑定，再查对应本代实例，玩家 UID 与房间 ID 分传 | 独立调用有限等待，结果交回原连接。接入预检不能延长房间寿命 |
 | 本地 Post | 仅用已有句柄，不重新寻址 | 单次投递，不等待结果。保留生成器对 local-only Tell 的支持 |
 
@@ -57,7 +63,7 @@ Pvp 在正常服务期间让一个有效房间始终由同一通信实例承接�
 | Leave | 复用原幂等离开与匹配解绑，允许已关闭房间清理残留关系，不解除玩家后来的绑定 |
 | Enter、GrantAccess、StartFight | 沿用对应的无房间拒绝，不发资格、不启动对局 |
 
-[生成模板](../../../txgen/gen/templates/protocol.go.tmpl)校验 Mesh 目标和请求后将 `call.Request` 交给应用，保留方法编号和已解码的独占请求。[Pvp 分派](../../../txgame/server/services/pvp/binding.go)按方法决定只查或激活。仅在 `Lookup` 返回 `(nil, nil)` 时由[缺失分支](../../../txgame/server/services/pvp/handler/fightroom.go)结算，沿用原响应编码和错误出口。该分支不模拟 Actor Context、不绕过邮箱访问活跃房间。Due、tx 和模板不解释房间语义。
+[Unary 宿主](../../internal/framework/cmod_rpc.go)核验目标实例，[生成模板](../../../txgen/gen/templates/protocol.go.tmpl)将 `call.Request` 交给应用，保留方法编号和已解码的独占请求。[Pvp 分派](../../../txgame/server/services/pvp/binding.go)按方法决定只查或激活。仅在 `Lookup` 返回 `(nil, nil)` 时由[缺失分支](../../../txgame/server/services/pvp/handler/fightroom.go)结算，沿用原响应编码和错误出口。该分支不模拟 Actor Context、不绕过邮箱访问活跃房间。tx 和模板不解释房间语义。
 
 <a id="retirement"></a>
 ## 3. 创建失败与正常销毁
@@ -79,7 +85,7 @@ Pvp 在正常服务期间让一个有效房间始终由同一通信实例承接�
 
 [房间调度者](../../../txgame/server/services/pvp/modules/internal/room/manager.go)继续负责最终通知、连接宽限和目录收尾。[OnEnd](../../../txgame/server/services/pvp/modules/room.go) 只由房间生命周期发起，清理仍匹配的进入关系，由 [Pvp 服务](../../../txgame/server/services/pvp/binding.go) 请求停止本代。沿用同步的 `OnEnd(id)` 接线，在 RoomID 不复用、结束后不能再冷建的前提下，服务可查已有句柄并请求停止，缺失即返回。确需延后停止时在发起点取得本代句柄，不延后按 ID 重新选目标。业务执行器无需持有 Actor 或独立代号，禁止保存请求 Context。
 
-框架保证按实例停止幂等、旧句柄不追随后继、已开工者收尾。需要确认退出的外部所有者在锁外等 Done。进程停服先等 Node，再由 Pvp Flush 完成终局，已回收的通信实例无需重建。Flush 未完成仍按[服务关闭契约](../service-actor-lifecycle.md)保留依赖。
+框架保证按实例停止幂等、旧句柄不追随后继、已开工者收尾。需要确认退出的外部所有者在锁外等 Done。进程停服先等 ActorRuntime 排水，再由 Pvp Flush 完成终局，已回收的通信实例无需重建。Flush 未完成仍按[服务关闭契约](../service-actor-lifecycle.md)保留依赖。
 
 ### 3.3 对原两条交错的复核
 
@@ -91,26 +97,26 @@ Pvp 在正常服务期间让一个有效房间始终由同一通信实例承接�
 <a id="interfaces"></a>
 ## 4. 跨仓接口与所有权
 
-以下约定输入、输出与完成边界。第一行是生成流程，后两行表示运行时依赖方向。运行时不加载生成器。
+以下约定现行输入、输出与完成边界。运行时不加载生成器。
 
 ~~~text
-txgame/gen/cmd → txgen/gen/templates → 生成 txgame/server/gen/cmd
-
-txgame/server/services → txgame/server/gen/cmd → tx/modules/actor → due-for-tx/cluster/node
-                                   └─────────────────────────────→ Due 原生 Context 与 Transport
+生成    txgame/gen/cmd → txgen/gen/templates → txgame/server/gen/cmd
+接入    txgame/server/services → 生成代码与 tx/modules/actor
+装配    tx/server → actor-runtime → tx/internal/actorruntime
+                  → node          → 为同一执行内核接入单向通信（过渡期）
 ~~~
 
 | 所有者 | 目标接口语义 | 约束 |
 | --- | --- | --- |
-| due-for-tx · Node / Kind | 启动前静态装配。Lookup(ID) 区分本地缺失、可用句柄和准入拒绝。获准激活时返回本代句柄与本次是否新建 | 可选 `ActorCounters` 仅在实例增删时做内存递增，不参与准入或执行。每个 Node、Kind、ID 至多一代执行。方法完整后才开放，内部方法不隐式公开 |
-| due-for-tx · Actor | 本代句柄允许提交、RequestStop 和观察 Done。执行时提供当前实体身份和可脱离请求持有的停止能力 | 停止幂等，不占邮箱位置，不等待自己。绑定指向实例，移除须核对原实例。Handler 不获得关闭 Node 的权限 |
-| due-for-tx · Router / 消费者 | 提交结果只区分转交成功和拒绝。可带单次本地完成出口，执行、跳过、彻底回收由内核保证 | 成功后原栈不再访问池对象。仅消费者结算一次，内核不感知 BON、业务房间、指标或 Trace |
-| tx · [location](../../modules/actor/location) / [lifecycle](../../modules/actor/lifecycle/entities.go) | 保留 Resolver、首次绑定与退出确认。接收端按项目装配的宿主核验和方法权限选择只查或激活 | `Entities.Lookup` 仅在 Work 未命中、锁外核验通过且复查仍缺失时返回 `(nil, nil)`。Busy 只复用，未命中拒绝。`Activate` 由 Due 在同一表判定是否新建。实体 ID 与玩家 UID 分传 |
+| tx · [ActorRuntime / Kind](../../internal/actorruntime/kind.go) | 启动前静态装配。Lookup(ID) 区分本地缺失、可用句柄和准入拒绝。获准激活时返回本代句柄与本次是否新建 | 可选 `ActorCounters` 仅在实例增删时做内存递增，不参与准入或执行。每个服务实例、Kind、ID 至多一代执行。方法完整后才开放，内部方法不隐式公开 |
+| tx · [Actor](../../internal/actorruntime/actor.go) | 本代句柄允许提交、RequestStop 和观察 Done。执行时提供当前实体身份和可脱离请求持有的停止能力 | 停止幂等，不占邮箱位置，不等待自己。绑定指向实例，移除须核对原实例。Handler 不获得关闭 ActorRuntime 的权限 |
+| tx · [Router](../../internal/actorruntime/router.go) / 消费者 | 提交结果只区分转交成功和拒绝。可带单次本地完成出口，执行、跳过、彻底回收由内核保证 | 成功后原栈不再访问池对象。仅消费者结算一次，内核不解释 BON 或房间语义 |
+| tx · [location](../../modules/actor/location) / [lifecycle](../../modules/actor/lifecycle/entities.go) | 保留 Resolver、首次绑定与退出核验。接收端按项目装配的宿主核验和方法权限选择只查或激活 | `Entities.Lookup` 仅在 Work 未命中、锁外核验通过且复查仍缺失时返回 `(nil, nil)`。Busy 只复用，未命中拒绝。`Activate` 由 Kind 在同一实例表判定是否新建。实体 ID 与玩家 UID 分传 |
 | tx · [call](../../modules/actor/call/call.go) | 借用调用 ctx、结果出口及观测句柄。把执行终态交给原 RPC 或直连出口，负责来源、等待、Trace 和失败统计 | `Do` 用单槽通道接收 `Submit` 的结果。等待者离开不能阻塞消费者，`NotStarted` 仅用于拒绝或确认跳过。`GateRoute` 配对入口与清队回调，丢弃也结束根 Span |
 | txgen · [协议模板](../../../txgen/gen/templates/protocol.go.tmpl) | `BindX` 按 Kind 一次装配，运行时注入实体 ID。`RegisterXRoutes` 选择公开方法。`RegisterXService` 在解包后保留方法身份和应用准入决定。`DispatchXClient` 接收本代句柄、玩家 UID 和正文。`PostX` 只向本代投递 | 移除逐实例 ID 闭包和共享 Calls 参数。保留强类型 Handler、Actors/Ref 业务方法、来源限制、失败回调和原有线上协议 |
 | txgame · 服务装配 | [Game](../../../txgame/server/services/game/binding.go)、[Pvp](../../../txgame/server/services/pvp/binding.go)、[Sched](../../../txgame/server/services/sched/service.go) 注入共享 Handler、宿主核验、玩家绑定和接入通道。Gate 只持有调用端 | 房间创建、确认缺失时的业务结果和终局由 Pvp 负责。认证、成员、操作号和 KCP 连接代次由应用校验。生成目录只通过[生成入口](../../../txgame/gen/run.sh)更新 |
 
-保留强类型业务方法的 `(node.Context, 实体 ID, 请求)` 形态及返回类型。提交携带方法、来源 UID 和独立载荷，目标由本代句柄确定。同步调用另带 ctx 和单次完成出口，区分未开工、业务返回及结果未知。普通投递不增加 Future。Pvp 在 Create 的本地完成路径处理未开工清理，无需为所有 Actor 增加业务存活检查。
+强类型业务方法使用 `(actor.Context, 实体 ID, 请求)`。提交携带方法、来源 UID 和独立载荷，目标由本代句柄确定。冷建核验和 Submit 都绑定[目标实例的 Provider](../../internal/framework/runtime_access.go)。同一实例沿用原操作，跨实例保留期限与 Trace，隔离来源事务与缓存。同步调用另带 ctx 和单次完成出口，区分未开工、业务返回及结果未知。普通投递不增加 Future。Pvp 在 Create 的本地完成路径处理未开工清理，无需为所有 Actor 增加业务存活检查。
 
 ### 请求、调用与退出
 
@@ -124,13 +130,13 @@ txgame/server/services → txgame/server/gen/cmd → tx/modules/actor → due-fo
                           需要应答时发布一次结果 → Defer / PostRoute / 回池
 
 RequestStop → 唤醒写者 → 已开工者收尾 → 等待在途写者 → 清队
-            → 同一 Kind 临界区内移除本代、归还 Node 计数、通知 Done → 可重建
+            → 同一 Kind 临界区内移除本代、归还执行计数、通知 Done → 可重建
 ~~~
 
 - 只保证同一实例按实际入队顺序串行执行。禁止隐式重入。入队与停止重叠时，已交付的消息不得改判为提交失败。停止前通过开工检查的 Handler 可完成，未开工的普通消息允许丢弃，Call 必须结算。满载及自停不依赖另一个可用队列槽。
-- Mesh 服务端只把已解码且所有权独立的请求交给消费者。Gate、Tell 和 KCP 保持原字节或缓冲所有权约定。可变响应在串行域内编码成独立字节。保留网络 Seq、SID DownSeq/Ack、原 gRPC 和可靠任务协议。
-- 调用方等待、结果发布、网络送达、请求清理和 Node 关闭各有完成点。执行后 panic 可能发生在事务已提交之后。仅本地能确定未开工，线上未知结果不按错误文本重试。
-- Node 进入 Hang 时持有一次关闭登记，通知实例停止并在 Close Hook 返回后归还。最终归零与新登记在同一同步边界复核，保留 Hang 期间合法的原生任务登记。先等 [Node 实际退出](../../server/cmod_node.go)，再按 [EC-08](../engineering-conventions.md#ec-08) 排空已接纳 Procedure、同步后续和待写数据。失败保留资源并沿用既定有限重试，不提前确认正常退出。
+- Unary 服务端只把已解码且所有权独立的请求交给消费者。Gate、Tell 和 KCP 保持各自的字节或缓冲所有权约定。可变响应在串行域内编码成独立字节。网络 Seq、SID DownSeq/Ack 和可靠任务继续遵循各自协议。
+- 调用方等待、结果发布、网络送达、请求清理和 ActorRuntime 退出各有完成点。执行后 panic 可能发生在事务已提交之后。仅本地能确定未开工，线上未知结果不按错误文本重试。
+- [ActorRuntime](../../internal/actorruntime/runtime.go) 进入 Hang 时临时登记一次等待，通知实例停止并将全部关闭钩子登记为 Task 后归还。各钩子及其追加的 Task 独立计数，最终归零与新登记在同一把锁下决定。宿主先等执行工作实际退出，再按 [EC-08](../engineering-conventions.md#ec-08) 收尾在途响应、已接纳 Procedure、同步后续和待写数据。失败保留资源并沿用既定有限重试，不提前确认正常退出。
 
 ### 有限期限与循环等待
 

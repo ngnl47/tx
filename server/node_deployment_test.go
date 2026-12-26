@@ -10,18 +10,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/cmod"
 	"github.com/ngnl47/tx/modules/actor"
-	"github.com/ngnl47/tx/modules/cluster"
+	"github.com/ngnl47/tx/modules/discovery"
 	"github.com/ngnl47/tx/server"
-	"google.golang.org/grpc/health"
-	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc"
+	pb "google.golang.org/grpc/interop/grpc_testing"
 )
 
-// 同进程重新启动时交换两个内部监听的主机名。用独立观察者核对公布值与实际监听。
+// 同进程两次启动互换监听地址。单向地址来自部署文件，业务端点由实例宿主公布。
 func TestNodeDeploymentRestart(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("DUE_ETC", dir)
-	observer := openNetwork(t)
+	t.Setenv("TX_CLUSTER_CONFIG", dir)
+	observer := openUnaryNetwork(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	check := func(err error) {
@@ -30,44 +31,54 @@ func TestNodeDeploymentRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	verify := func(kind, scheme, host string) {
+	verify := func(address, host string) {
 		t.Helper()
-		members, err := observer.Registry.Services(ctx, kind)
+		h, p, err := net.SplitHostPort(address)
 		check(err)
-		if len(members) != 1 {
-			t.Fatalf("%s 登记数量=%d", kind, len(members))
+		if h != host || p == "" || p == "0" {
+			t.Fatalf("公布地址=%s，期望主机 %s 和实际端口", address, host)
+		}
+		conn, err := net.DialTimeout("tcp", address, time.Second)
+		check(err)
+		check(conn.Close())
+	}
+	run := func(node, unary string) {
+		cfg := fmt.Sprintf("[cluster.node]\naddr = '%s:0'\n", node)
+		check(os.WriteFile(filepath.Join(dir, "etc.toml"), []byte(cfg), 0600))
+		var directory discovery.Directory
+		game := &nodeFixture{init: func(_ *actor.Runtime, c server.Context) error {
+			directory = c.CModDiscovery()
+			return c.CModRPC().Register(func(r grpc.ServiceRegistrar) error {
+				pb.RegisterLoadBalancerStatsServiceServer(r, pb.UnimplementedLoadBalancerStatsServiceServer{})
+				return nil
+			})
+		}}
+		app, err := server.New(observer.configFor("node-address")).Services(
+			nodeRegistration("game", game, cmod.Require("rpc"), cmod.Require("discovery")),
+		).Build()
+		check(err)
+		check(app.Start(ctx, server.RunOptions{Services: []string{"game"}, RPCListen: unary + ":0", InstanceEndpoint: unary + ":0"}))
+		defer func() {
+			check(app.Stop(ctx))
+			if members := observer.members(t); len(members) != 0 {
+				t.Fatalf("退出后仍有登记 %v", members)
+			}
+		}()
+		members := observer.members(t)
+		if len(members) != 1 || members[0].ID != game.CMods.ActorRuntime.ID() {
+			t.Fatalf("通信登记 %v", members)
 		}
 		u, err := url.Parse(members[0].Endpoint)
 		check(err)
-		if u.Scheme != scheme || u.Hostname() != host || u.Port() == "" || u.Port() == "0" {
-			t.Fatalf("%s 公布地址=%s，期望 %s://%s 和实际端口", kind, u, scheme, host)
+		if u.Scheme != "oneway" {
+			t.Fatal(u)
 		}
-		conn, err := net.DialTimeout("tcp", u.Host, time.Second)
-		check(err)
-		conn.Close()
-	}
-	run := func(node, mesh string) {
-		cfg := fmt.Sprintf("[cluster.node]\naddr = '%s:0'\n[transport.grpc.server]\naddr = '%s:0'\n", node, mesh)
-		check(os.WriteFile(filepath.Join(dir, "etc.toml"), []byte(cfg), 0600))
-		app, err := server.New(server.Config{AppID: "node-address", Cluster: observer.config}).Services(nodeRegistration("game", &nodeFixture{
-			init: func(n *actor.Node, _ server.Context) error {
-				return n.RegisterService(&healthpb.Health_ServiceDesc, health.NewServer())
-			},
-		})).Build()
-		check(err)
-		check(app.Start(ctx, server.RunOptions{Services: []string{"game"}}))
-		defer func() {
-			check(app.Stop(ctx))
-			for _, kind := range []string{cluster.Node, cluster.Mesh} {
-				members, err := observer.Registry.Services(ctx, kind)
-				check(err)
-				if len(members) != 0 {
-					t.Fatalf("退出后仍有 %s 登记 %v", kind, members)
-				}
-			}
-		}()
-		verify(cluster.Node, "drpc", node)
-		verify(cluster.Mesh, "grpc", mesh)
+		verify(u.Host, node)
+		instance, ok := directory.LookupInstance(members[0].ID)
+		if !ok {
+			t.Fatal("同一实例缺少业务登记")
+		}
+		verify(instance.Endpoint, unary)
 	}
 	run("127.0.0.1", "localhost")
 	run("localhost", "127.0.0.1")

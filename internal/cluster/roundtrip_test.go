@@ -9,13 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ngnl47/tx/internal/actorruntime"
 	"github.com/ngnl47/tx/internal/cluster/gate"
+	"github.com/ngnl47/tx/internal/cluster/gatecmd/gatecmdtest"
 	"github.com/ngnl47/tx/internal/cluster/locator"
 	"github.com/ngnl47/tx/internal/cluster/node"
-	"github.com/ngnl47/tx/internal/cluster/registry"
+	"github.com/ngnl47/tx/internal/discovery/membership"
 	"github.com/ngnl47/tx/internal/transport/client"
-	"github.com/ngnl47/tx/internal/transport/drpc"
 	"github.com/ngnl47/tx/internal/transport/network"
+	"github.com/ngnl47/tx/internal/transport/oneway"
 	"github.com/ngnl47/tx/internal/transport/packet"
 	"github.com/ngnl47/tx/protocol/bon"
 	"github.com/redis/go-redis/v9"
@@ -32,10 +34,10 @@ func wait[T any](t *testing.T, ch <-chan T) T {
 	panic("等待跨端事件超时")
 }
 
-// 同一条 WS 连接经过真实的两段 DRPC。先验证邮箱满时入口可以直接回复拒绝，
+// 同一条 WS 连接经 Unary 绑定，真实上下行使用 OneWay。先验证邮箱满时入口可以直接回复拒绝，
 // 再让 Node 在相同的邮箱占用下进入 Hang，区分已开工回复和未开工丢弃。
 func TestWSActorRoundTrip(t *testing.T) {
-	etcd, addr := os.Getenv("TX_DUE_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
+	etcd, addr := os.Getenv("TX_REGISTRY_DEDICATED_ETCD"), os.Getenv("TX_LOCATOR_TEST_REDIS")
 	if etcd == "" || addr == "" {
 		t.Skip("需要专用 etcd 和 Redis")
 	}
@@ -53,7 +55,7 @@ func TestWSActorRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	ns := "tx-roundtrip-" + rand.Text()
-	r, err := registry.Open([]string{etcd}, ns)
+	r, err := membership.Open([]string{etcd}, ns)
 	check(err)
 	defer func() { check(r.Close()) }()
 	db := redis.NewClient(&redis.Options{Addr: addr, DB: 13})
@@ -68,16 +70,18 @@ func TestWSActorRoundTrip(t *testing.T) {
 	codec, err := packet.New(packet.Config{Order: binary.BigEndian, RouteBytes: 4, SeqBytes: 4, BufferBytes: 4096})
 	check(err)
 	var posts [7]atomic.Int32
+	commands := gatecmdtest.New(t)
 	n := node.New(node.Options{
-		ID: "game-1", Name: "game", Address: listen, Registry: r, Locator: l, Codec: codec, Unmarshal: bon.Unmarshal,
-		PostRoute: func(c node.Context) { posts[c.Seq()].Add(1) },
+		ID: "game-1", Name: "game", Address: listen, Members: r, Locator: l, Codec: codec, Unmarshal: bon.Unmarshal,
+		RPCClient: commands.Client,
+		PostRoute: func(c actorruntime.Context) { posts[c.Seq()].Add(1) },
 	})
 	defer func() { check(n.Destroy()) }()
 	connected := make(chan int64, 1)
-	check(n.AddEventHandler(drpc.Connected, func(c node.Context) { connected <- c.CID() }))
+	check(n.AddEventHandler(oneway.Connected, func(c actorruntime.Context) { connected <- c.CID() }))
 	kind, err := n.RegisterActorKind("role", 1, nil)
 	check(err)
-	reply := func(c node.Context, text string) {
+	reply := func(c actorruntime.Context, text string) {
 		data, err := bon.Marshal(text)
 		if err == nil {
 			err = c.Response(data)
@@ -89,7 +93,7 @@ func TestWSActorRoundTrip(t *testing.T) {
 	entered, resume := make(chan int32, 1), make(chan struct{}, 1)
 	queued, discarded := make(chan struct{}), make(chan int32, 1)
 	defer close(resume)
-	check(kind.AddMethod(route, func(c node.Context, _ any) ([]byte, error) {
+	check(kind.AddMethod(route, func(c actorruntime.Context, _ any) ([]byte, error) {
 		if c.GID() != "gate" || c.NID() != "" || c.UID() != uid || c.Actor().ID() != uid {
 			t.Error("上行来源或执行身份错误")
 		}
@@ -108,11 +112,11 @@ func TestWSActorRoundTrip(t *testing.T) {
 		reply(c, text)
 		return nil, nil
 	}))
-	check(kind.Expose(route, node.ActorRoute{
-		RouteOptions: node.RouteOptions{Authorized: true, Stateful: true},
-		Handler: func(c node.Context) {
+	check(kind.Expose(route, actorruntime.ActorRoute{
+		RouteOptions: actorruntime.RouteOptions{Authorized: true, Stateful: true},
+		Handler: func(c actorruntime.Context) {
 			seq := c.Seq()
-			if err := c.Next(); err == node.ErrActorMailboxFull {
+			if err := c.Next(); err == actorruntime.ErrActorMailboxFull {
 				reply(c, "繁忙")
 			} else if err != nil {
 				t.Error(err)
@@ -120,7 +124,7 @@ func TestWSActorRoundTrip(t *testing.T) {
 				close(queued)
 			}
 		},
-		Discard: func(c node.Context) { discarded <- c.Seq() },
+		Discard: func(c actorruntime.Context) { discarded <- c.Seq() },
 	}))
 	check(n.Start(ctx))
 	owner, err := l.BindNodeIfAbsent(ctx, uid, "game", "game-1")
@@ -133,9 +137,9 @@ func TestWSActorRoundTrip(t *testing.T) {
 
 	targets := make(chan int64, 6)
 	ws := &network.Server{Protocol: network.WS, Address: listen, Options: network.Options{Codec: codec, WriteTimeout: time.Second, CloseTimeout: time.Second}}
-	g := gate.New(gate.Options{ID: "gate", Address: listen, Server: ws, Registry: r, Locator: l, Hooks: gate.Hooks{
-		Push: func(_ context.Context, k drpc.Session, id int64, _ bool, _ []byte) (bool, error) {
-			if k != drpc.Conn {
+	g := gate.New(gate.Options{ID: "gate", Address: listen, Server: ws, Members: r, Locator: l, Hooks: gate.Hooks{
+		Push: func(_ context.Context, k oneway.Session, id int64, _ bool, _ []byte) (bool, error) {
+			if k != oneway.Conn {
 				t.Error("回复未定向原连接")
 			}
 			targets <- id
@@ -144,7 +148,9 @@ func TestWSActorRoundTrip(t *testing.T) {
 	}})
 	check(g.Start(ctx))
 	defer func() { check(g.Close()) }()
-	for !n.Gates().HasGate("gate") {
+	commands.Serve(t, "gate", g.RegisterCommands)
+	view := n
+	for !view.HasGate("gate") {
 		select {
 		case <-ctx.Done():
 			t.Fatal("未发现 Gate", ctx.Err())
@@ -160,7 +166,7 @@ func TestWSActorRoundTrip(t *testing.T) {
 	}})
 	check(err)
 	cid := wait(t, connected)
-	check(n.Gates().BindGate(ctx, "gate", cid, uid))
+	check(view.BindGate(ctx, "gate", cid, uid))
 	send := func(seq int32, text string) {
 		t.Helper()
 		body, err := bon.Marshal(text)
@@ -199,8 +205,7 @@ func TestWSActorRoundTrip(t *testing.T) {
 	send(6, "未开工")
 	wait(t, queued)
 	check(n.Quiesce())
-	check(n.ReleaseNodeBindings())
-	if n.State() != drpc.Hang {
+	if n.State() != membership.Hang {
 		t.Fatal("已开工的 Handler 未阻止 Node 退出")
 	}
 	resume <- struct{}{}
@@ -219,7 +224,7 @@ func TestWSActorRoundTrip(t *testing.T) {
 	if g.ConnectionCount() != 0 || len(targets) != 0 || len(replies) != 0 {
 		t.Fatal("物理连接残留或产生了额外回复")
 	}
-	// 未申请短断保留资格。断开应清理物理绑定，解除退出等待不能清除实体归属。
+	// 未申请短断保留资格。断开应清理物理绑定，Node 退出仍保留实体归属。
 	gid, err := l.LocateGate(ctx, uid)
 	check(err)
 	owner, err = l.LocateNode(ctx, uid, "game")
